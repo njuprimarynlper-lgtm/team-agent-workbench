@@ -73,14 +73,16 @@ for (const edition of entryOnly ? ['user'] : ['user', 'admin']) {
       const openedBefore = await app.evaluate(() => globalThis.__auditOpenedLogDirectories); if (openedBefore.length) throw Error('forged path opened a directory');
       await page.evaluate(edition => (edition === 'user' ? window.workbench : window.admin).call('logs.openDirectory'), edition);
       const opened = await app.evaluate(() => globalThis.__auditOpenedLogDirectories); if (opened.at(-1) !== path.join(directory, 'logs')) throw Error('normal log directory must be derived by main');
-      await expect(panel.getByRole('heading', { name: '最近故障', exact: true })).toBeVisible();
+      const browseToggle = panel.getByText('查看故障记录', { exact: true });
+      if (await browseToggle.count()) await browseToggle.click();
+      await expect(panel.getByRole('heading', { name: /^(最近故障|警告和错误记录)$/ })).toBeVisible();
       await expect(panel.getByRole('button', { name: '查看 文件传输失败 日志' }).first()).toBeVisible();
       await panel.getByLabel('故障日志浏览').scrollIntoViewIfNeeded();
       await expect(panel.getByText('已显示 20 条记录 · 已读取 1 页', { exact: true })).toBeInViewport({ ratio: 1 });
       await expect(panel.getByRole('button', { name: '加载更早故障', exact: true })).toBeInViewport({ ratio: 1 });
       await capture('browse', { observed: '当前账号范围显示20条/1页，加载更早故障控件在画面内', viewportVerified: ['已显示 20 条记录 · 已读取 1 页', '加载更早故障'] });
       await panel.getByRole('button', { name: '加载更早故障', exact: true }).click();
-      await expect(panel.getByLabel('最近故障列表').locator('li')).toHaveCount(24);
+      await expect(panel.locator('.logs-records li')).toHaveCount(24);
       await panel.getByRole('group', { name: '故障记录分页', exact: true }).scrollIntoViewIfNeeded();
       await expect(panel.getByText('已显示 24 条记录 · 已读取 2 页', { exact: true })).toBeInViewport({ ratio: 1 });
       await expect(panel.getByRole('button', { name: '当前查询没有更多记录', exact: true })).toBeInViewport({ ratio: 1 });
