@@ -45,11 +45,16 @@ test('native error notifications update the visible session and recover only on 
     await runtime.prompt('fixture');
     runtime.rpc.emit('diagnostic', 'Reconnecting... 1/5\n'); assert.equal(s.cliConnection?.state, 'reconnecting'); assert.equal(s.status, 'running');
     runtime.rpc.emit('message', { method: 'error', params: { threadId: 'different', error: { message: 'HTTP 403 Forbidden' }, willRetry: false } }); assert.equal(s.cliConnection?.state, 'reconnecting');
-    runtime.rpc.emit('message', { method: 'error', params: { threadId: s.nativeId, willRetry: true, error: { message: 'HTTP 403 Forbidden' } } }); assert.equal(s.cliConnection?.httpStatus, 403); assert.equal(s.cliConnection?.state, 'reconnecting');
-    runtime.rpc.emit('message', { method: 'item/started', params: { threadId: s.nativeId, item: { id: 'command', type: 'commandExecution', command: 'pwd' } } }); assert.equal(s.cliConnection?.state, 'connected');
+    const systemCount = s.messages.filter(message => message.role === 'system').length;
+    for (const attempt of [1, 2, 3, 4, 5]) {
+      runtime.rpc.emit('message', { method: 'error', params: { threadId: s.nativeId, willRetry: true, error: { message: `Reconnecting... ${attempt}/5 (HTTP 403 Forbidden)` } } });
+      assert.equal(s.cliConnection?.httpStatus, 403); assert.equal(s.cliConnection?.state, 'reconnecting'); assert.equal(s.cliConnection?.attempt, attempt);
+      assert.equal(s.messages.filter(message => message.role === 'system').length, systemCount); assert.equal(s.failure, undefined);
+    }
+    runtime.rpc.emit('message', { method: 'item/started', params: { threadId: s.nativeId, item: { id: 'command', type: 'commandExecution', command: 'pwd' } } }); assert.equal(s.cliConnection?.state, 'connected'); assert.equal(s.messages.filter(message => message.role === 'system').length, systemCount);
     runtime.rpc.emit('diagnostic', 'Reconnecting... 1/5\n'); assert.equal(s.cliConnection?.state, 'reconnecting');
     runtime.rpc.emit('message', { method: 'item/agentMessage/delta', params: { threadId: s.nativeId, itemId: 'answer', delta: 'recovered' } }); assert.equal(s.cliConnection?.state, 'connected'); assert.equal(s.cliConnection?.httpStatus, undefined);
-    runtime.rpc.emit('message', { method: 'error', params: { threadId: s.nativeId, willRetry: false, error: { message: 'HTTP 403 Forbidden' } } }); assert.equal(s.status, 'error'); assert.equal(s.cliConnection?.state, 'failed'); assert.equal(s.cliConnection?.httpStatus, 403);
+    runtime.rpc.emit('message', { method: 'error', params: { threadId: s.nativeId, willRetry: false, error: { message: 'HTTP 403 Forbidden' } } }); assert.equal(s.status, 'error'); assert.equal(s.cliConnection?.state, 'failed'); assert.equal(s.cliConnection?.httpStatus, 403); assert.equal(s.messages.filter(message => message.role === 'system').length, systemCount + 1);
     assert(reports.some(value => value.state === 'reconnecting')); assert(reports.some(value => value.state === 'connected')); assert(reports.some(value => value.state === 'failed'));
     await runtime.prompt('another fixture');
     runtime.rpc.emit('message', { method: 'turn/completed', params: { threadId: s.nativeId, turn: { id: 'fake-turn', error: { codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 403 } } } } } });

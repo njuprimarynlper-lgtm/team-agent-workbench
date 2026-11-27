@@ -52,6 +52,10 @@ export class CodexAutoCompaction {
     this.discardPending(); this.armed = false;
   }
   discardPending() { this.pendingBytes = 0; this.rejection = undefined; }
+  canStartAtUpload(bytes: number, mandatory: boolean) {
+    return !this.job && !this.closed && !this.disabled && !this.uncertain && Date.now() >= this.retryAfter
+      && (mandatory || this.armed || this.attemptedBytes > 0 && bytes >= this.attemptedBytes * 1.2);
+  }
   startAtUpload(turnId: string, bytes: number) {
     this.pendingBytes = bytes;
     return this.start(turnId);

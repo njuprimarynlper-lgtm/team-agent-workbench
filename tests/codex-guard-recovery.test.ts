@@ -24,7 +24,7 @@ async function post(url: string, value: unknown, zstd = false, signal?: AbortSig
   });
 }
 
-type Scenario = 'recover' | 'mid-turn-zstd' | 'near-budget' | 'shrinking' | 'compact-refused' | 'retry-refused' | 'missing-input' | 'changed-input' | 'partial-tool' | 'unsupported' | 'ambiguous';
+type Scenario = 'recover' | 'mid-turn-zstd' | 'mid-turn-near-budget' | 'near-budget' | 'shrinking' | 'compact-refused' | 'retry-refused' | 'missing-input' | 'changed-input' | 'partial-tool' | 'unsupported' | 'ambiguous';
 class Native extends EventEmitter implements AgentRpc {
   calls: { method: string; params: any }[] = []; errors: unknown[] = []; records: any[] = [];
   base = ''; turns = 0; compactCount = 0; failureSeen = false; compactItemDone = false; closed = false;
@@ -35,7 +35,7 @@ class Native extends EventEmitter implements AgentRpc {
     { type: 'reasoning', encrypted_content: 'r'.repeat(700_000), vendor_state: 'DO_NOT_DROP_UNKNOWN_STATE' }, message('assistant', 'old result')];
   constructor(private upstream: string, readonly scenario: Scenario) {
     super();
-    if (scenario === 'mid-turn-zstd') this.history = [];
+    if (scenario === 'mid-turn-zstd' || scenario === 'mid-turn-near-budget') this.history = [];
   }
   event(method: string, params: any) { if (!this.closed) this.emit('message', { method, params: { threadId: 'native-guard', ...params } }); }
   async request(method: string, params: any = {}, _timeout?: number, written?: () => void): Promise<any> {
@@ -88,7 +88,7 @@ class Native extends EventEmitter implements AgentRpc {
       turn.items.push(item); this.event('item/started', { turnId: turn.id, item });
     }
     try {
-      const toolStep = this.scenario === 'mid-turn-zstd' && this.turns === 1;
+      const toolStep = ['mid-turn-zstd', 'mid-turn-near-budget'].includes(this.scenario) && this.turns === 1;
       if (toolStep) {
         const under = { model: 'fixture', input: this.history, instructions: '' };
         under.instructions = 'A'.repeat(799_999 - Buffer.byteLength(JSON.stringify(under)));
@@ -100,8 +100,9 @@ class Native extends EventEmitter implements AgentRpc {
       }
       const payload = { model: 'fixture', instructions: 'KEEP_SYSTEM',
         tools: [{ type: 'function', name: 'inspect', description: 'tool'.repeat(10_000), parameters: {} }], input: this.history };
-      if (toolStep) this.history.at(-1).output += 'Z'.repeat(802_134 - Buffer.byteLength(JSON.stringify(payload)));
-      await post(this.base + '/responses', payload, toolStep, inference.signal);
+      if (toolStep && this.scenario === 'mid-turn-zstd') this.history.at(-1).output += 'Z'.repeat(802_134 - Buffer.byteLength(JSON.stringify(payload)));
+      if (toolStep && this.scenario === 'mid-turn-near-budget') payload.instructions += 'A'.repeat(800_000 - Buffer.byteLength(JSON.stringify(payload)));
+      await post(this.base + '/responses', payload, this.scenario === 'mid-turn-zstd', inference.signal);
       if (this.closed || turn.status === 'interrupted') return;
       const item = { id: 'answer-' + turn.id, type: 'agentMessage', phase: 'final_answer', text: 'final answer' };
       turn.items.push(item); this.history.push(message('assistant', item.text));
@@ -162,7 +163,7 @@ async function fixture(scenario: Scenario, run: (value: {
   const runtime = new AgentRuntime(session, 'unused', { changed() {}, event: e => events.push(e), done() { done++; if (session.error && session.inputQueue) session.inputQueue.paused = true; } }, undefined,
     { HTTP_PROXY: 'http://127.0.0.1:9', HTTPS_PROXY: 'http://127.0.0.1:9', NO_PROXY: '*', no_proxy: '*' }, rpc, false, true);
   const queue = new SessionInputQueue({ session: () => session, save: async () => {}, changed() {}, blocked: s => ['starting', 'running', 'approval', 'error'].includes(s.status), send: async (_id, input, submitted) => runtime.prompt(input.text, { userText: input.text, context: { sourceIds: [] } as any, submitted }), steer: async () => false });
-  const latest = 'LATEST_KEEP_' + 'u'.repeat(scenario === 'mid-turn-zstd' ? 5 : scenario === 'near-budget' ? 100_000 : 280_000);
+  const latest = 'LATEST_KEEP_' + 'u'.repeat(['mid-turn-zstd', 'mid-turn-near-budget'].includes(scenario) ? 5 : scenario === 'near-budget' ? 100_000 : 280_000);
   try { await run({ rpc, runtime, session, queue, uploads, events, latest, done: () => done }); assert.deepEqual(rpc.errors, []); assert(uploads.every(item => item.bytes < 1_000_000)); }
   finally { await runtime.close(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
 }
@@ -180,15 +181,28 @@ test('zstd tool output over 80% stays in the same turn when its wire body fits',
   assert.equal(session.contextCompacting, undefined); assert.equal(session.messages.some(m => m.role === 'system'), false);
 }));
 
-test('a near-budget request uploads and completes before optional compaction blocks the FIFO', () => fixture('near-budget', async ({ rpc, runtime, session, queue, uploads, latest, done }) => {
+test('a single mid-turn request reaching 800k pauses before upload, compacts once, and resumes the saved input', () => fixture('mid-turn-near-budget', async ({ rpc, runtime, session, uploads, latest, done }) => {
   await runtime.prompt(latest); await until(() => rpc.compactCount === 1);
-  assert.equal(uploads[0].url, '/v1/responses'); assert(uploads[0].bytes < 1_000_000);
-  assert.equal(rpc.records[0].status, 'completed'); assert.equal(session.contextCompacting, true);
+  assert.equal(uploads.filter(upload => upload.url === '/v1/responses').length, 1);
+  assert.equal(uploads[0].bytes, 799_999);
+  assert.equal(rpc.records[0].status, 'interrupted');
+  rpc.compactStart.resolve(); rpc.compactEnd.resolve(); await until(() => done() === 1);
+  assert.equal(session.status, 'idle', session.error || 'expected automatic continuation');
+  assert.equal(rpc.turns, 2); assert.equal(rpc.compactCount, 1);
+  assert.equal(uploads.filter(upload => upload.url === '/v1/responses').length, 2);
+  assert.equal(rpc.records.flatMap(turn => turn.items).filter(item => item.id === 'cmd').length, 1);
+  assert.equal(session.messages.filter(item => item.role === 'user').length, 1);
+}));
+
+test('a near-budget request pauses before upload and compaction blocks the FIFO', () => fixture('near-budget', async ({ rpc, runtime, session, queue, uploads, latest, done }) => {
+  await runtime.prompt(latest); await until(() => rpc.compactCount === 1);
+  assert.equal(uploads.length, 0);
+  assert.equal(rpc.records[0].status, 'interrupted'); assert.equal(session.contextCompacting, true);
   await queue.enqueue(session.id, { text: 'NEXT', sourceIds: [], answers: {} }); await queue.pump(session.id);
   assert.equal(rpc.turns, 1); assert.equal(done(), 0);
   rpc.compactStart.resolve(); await until(() => rpc.compactItemDone); await queue.pump(session.id); assert.equal(rpc.turns, 1);
   rpc.compactEnd.resolve(); await until(() => done() === 1); await queue.pump(session.id); await until(() => done() === 2);
-  assert.equal(rpc.turns, 2); assert.equal(session.inputQueue?.items.length, 0); assert.equal(rpc.compactCount, 1);
+  assert.equal(rpc.turns, 3); assert.equal(session.inputQueue?.items.length, 0); assert.equal(rpc.compactCount, 1);
 }));
 
 test('an oversized request compacts once and its smaller continuation may upload above 80%', () => fixture('shrinking', async ({ rpc, runtime, session, latest, uploads, done }) => {

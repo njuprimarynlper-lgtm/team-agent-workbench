@@ -5,6 +5,10 @@ import { cliConnectionAdvice, cliConnectionLabel, type CliConnection } from '../
 
 export function CliConnectionNotice({ value, provider, configure }: { value?: CliConnection; provider?: string; configure?: () => void }) {
   if (!value || !['reconnecting', 'failed'].includes(value.state)) return null;
+  if (provider === 'codex' && value.state === 'reconnecting') {
+    const limit = value.retryLimit || 5, attempt = Math.min(value.attempt || 1, limit);
+    return <p className="cli-reconnect-line" role="status">重连 {attempt}/{limit}</p>;
+  }
   const retrying = value.state === 'reconnecting';
   return <div className={'cli-connection-notice ' + (retrying ? 'retrying' : 'failed')} role={retrying ? 'status' : 'alert'}>
     {retrying ? <RefreshCw size={17}/> : <CircleAlert size={17}/>}

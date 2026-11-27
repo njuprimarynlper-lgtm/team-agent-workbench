@@ -131,14 +131,14 @@ export function ResultDirectorySidebar({ state, value, change, items, manage = t
 }
 
 interface DestinationItem { id: string; title: string; category?: string; folderId?: string; kind?: string }
-interface DestinationRequest { scope: Scope; title?: string; items: DestinationItem[]; details?: React.ReactNode; confirmLabel?: string; updateContent?: { label: string; confirmLabel: string; change: (checked: boolean) => void } }
+interface DestinationRequest { scope: Scope; title?: string; items: DestinationItem[]; details?: React.ReactNode; confirmLabel?: string; updateContent?: { label: string; confirmLabel: string; initialChecked?: boolean; change: (checked: boolean) => void } }
 export function ResultDirectoryBreadcrumb({ id, directories }: { id: string; directories: ResultDirectory[] }) {
   return <span className="result-path-crumbs">{resultDirectoryPath(id, directories).map((node, index) => <React.Fragment key={node.id}>{index > 0 && <ChevronRight size={12} aria-hidden="true"/>}<span>{node.name}</span></React.Fragment>)}</span>;
 }
 function DestinationDialog({ projectId, request, finish }: { projectId: string; request: DestinationRequest; finish: (value?: Record<string, string>) => void }) {
   const state = useResultDirectories(projectId, request.scope);
   const [folders, setFolders] = useState<Record<string, string>>({}), [selected, setSelected] = useState(request.items[0].id);
-  const [updateContent, setUpdateContent] = useState(false);
+  const [updateContent, setUpdateContent] = useState(request.updateContent?.initialChecked || false);
   const selectedItem = request.items.find(item => item.id === selected)!;
   const folder = (item: DestinationItem) => folders[item.id] || resultItemFolder(item, state.directories);
   // Resolve original locations only once the directory snapshot has arrived.

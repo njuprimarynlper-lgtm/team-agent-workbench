@@ -25,7 +25,7 @@ class GuardSizeError extends Error {}
 export interface GuardRoute { port: number; secret: string }
 export interface GuardOptions { upstream: string; compression: boolean; env?: NodeJS.ProcessEnv; budget?: number; certificateFile?: () => string; proxyRetryDelayMs?: number; route?: GuardRoute; }
 export interface GuardStats { forwarded: number; summaries: number; summaryInputTokens: number; summaryOutputTokens: number; cacheHits: number; rejected: number; maxUploadBytes: number; }
-export interface GuardRequestSize { threadId: string; inputBytes: number; budget: number; rejected?: string; }
+export interface GuardRequestSize { threadId: string; inputBytes: number; uploadBytes?: number; budget: number; rejected?: string; }
 export interface GuardNetworkRetry { threadId: string; attempt: number; retryLimit: number; problem: GuardNetworkProblem; }
 export type GuardUploadCheck = (request: GuardRequestSize, decodedBody: Buffer) => Promise<void> | undefined;
 
@@ -437,11 +437,9 @@ export class CodexRequestGuard {
       let measured: GuardRequestSize | undefined;
       if (!compact && suffix === '/responses' && typeof session === 'string') {
         const raw = await decoded(body, encoding);
-        measured = { threadId: session, inputBytes: raw.length, budget: this.budget };
-        // The decoded context can be larger than the actual upload, especially
-        // when Codex already sent zstd. Interrupt only if lossless encoding
-        // cannot fit the hard wire limit; the 80% mark is not a send limit.
-        if (!await encodeGuardBody(body, encoding, this.options.compression, this.budget)) {
+        const lossless = await encodeGuardBody(body, encoding, this.options.compression, this.budget);
+        measured = { threadId: session, inputBytes: raw.length, uploadBytes: lossless?.bytes.length, budget: this.budget };
+        if (!lossless || lossless.bytes.length >= Math.floor(this.budget * 0.8)) {
           for (const check of this.uploadChecks.keys()) {
             const pause = check(measured, raw);
             if (!pause) continue;

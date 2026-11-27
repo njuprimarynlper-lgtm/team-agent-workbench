@@ -150,6 +150,25 @@ test('strict gateway receives 999,999 unchanged and automatically repaired bound
   assert.equal(guard.stats.maxUploadBytes, 999999);
 }, { compression: true }));
 
+test('pre-upload pause uses actual wire bytes at 80 percent, not decoded zstd bytes', () => fixture(async ({ url, received, guard }) => {
+  const checks: { inputBytes: number; uploadBytes?: number }[] = [];
+  const detach = guard.beforeUpload(request => { checks.push(request); return Promise.resolve(); });
+  const base = { model: 'test', instructions: '', input: [msg('user', text('KEEP'))] };
+  const sized = (bytes: number) => json({ ...base, instructions: 'x'.repeat(bytes - json(base).length) });
+  try {
+    assert.equal((await request(url, sized(799_999))).status, 200);
+    assert.equal(checks.length, 0);
+    assert.equal((await request(url, sized(800_000))).status, 400);
+    assert.deepEqual(checks.map(check => [check.inputBytes, check.uploadBytes]), [[800_000, 800_000]]);
+    assert.equal(received.length, 1);
+    const compressed = zstdCompressSync(sized(900_000));
+    assert(compressed.length < 800_000);
+    assert.equal((await request(url, compressed, { 'content-encoding': 'zstd' })).status, 200);
+    assert.equal(checks.length, 1);
+    assert.equal(received.length, 2);
+  } finally { detach(); }
+}, { compression: true }));
+
 test('unrepairable exact-limit and over-limit latest inputs never reach the upstream', () => fixture(async ({ url, received, guard }) => {
   const base = { model: 'test', input: [msg('user', text(''))] };
   for (const size of [1000000, 1000001]) {

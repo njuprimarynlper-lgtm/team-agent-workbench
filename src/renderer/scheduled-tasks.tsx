@@ -54,7 +54,7 @@ export function ScheduledTasksPage({ api, snapshot, projects, selectedProjectId,
   const visible = tasks.filter(task => !projectId || task.projectId === projectId);
   const currentRun = opened && (runs.find(run => run.id === opened.id) || opened);
   return <div className="workspace-page scheduled-page">
-    <div className="page-title"><div><h1><Clock3 size={23}/>定时任务</h1><p className="muted small">在本机自动执行，关闭窗口后可留在托盘继续运行。</p></div><button className="primary" onClick={() => setEditor({})} disabled={!projects.some(project => project.id !== PERSONAL_PROJECT_ID)}><Plus size={16}/>新建定时任务</button></div>
+    <div className="page-title"><div><h1><Clock3 size={23}/>定时任务</h1><p className="muted small">在本机自动执行；有待执行任务时，关闭窗口可选择留在托盘或退出工作台。</p></div><button className="primary" onClick={() => setEditor({})} disabled={!projects.some(project => project.id !== PERSONAL_PROJECT_ID)}><Plus size={16}/>新建定时任务</button></div>
     <div className="scheduled-filters"><label>项目<select aria-label="定时任务项目筛选" value={projectId} onChange={e => { setProjectId(e.target.value); setTaskId(''); setLimit(30); setOpened(undefined); setSelected([]); }}><option value="">全部项目</option>{projects.filter(project => project.id !== PERSONAL_PROJECT_ID).map(project => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label><span className="muted small">任务使用本机缓存的项目资料，无需连接中央节点。</span></div>
     {readError && <p className="inline-error" role="alert">{readError} <button className="text-button" onClick={() => void refresh()}>重新读取</button></p>}
     {error && <div className="inline-error" role="alert">{error}</div>}

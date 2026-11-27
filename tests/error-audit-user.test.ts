@@ -121,7 +121,7 @@ test('preparation retains explicit connection interruption and CLI exit without 
 });
 
 test('known reconnect cause and unreadable permission configuration remain understandable without technical details', () => {
-  const connection = renderToStaticMarkup(React.createElement(CliConnectionNotice, { provider: 'codex', value: { state: 'reconnecting', kind: 'authentication', httpStatus: 401, at: '2026-11-16T08:00:00Z' } }));
+  const connection = renderToStaticMarkup(React.createElement(CliConnectionNotice, { provider: 'cursor', value: { state: 'reconnecting', kind: 'authentication', httpStatus: 401, at: '2026-11-16T08:00:00Z' } }));
   assert.match(connection, /登录验证失败/); assert.match(connection, /自动重试/); assert.match(connection, /重新检测连接与登录/); assert.doesNotMatch(connection, /HTTP 401/);
   const report = { provider: 'cursor', source: 'config', sandbox: 'unknown', approval: 'unknown', warnings: ['无法读取 Cursor 权限配置：C:/private/cli.json'], checkedAt: '' } as PermissionReport;
   const permission = renderToStaticMarkup(React.createElement(PermissionSummary, { report }));

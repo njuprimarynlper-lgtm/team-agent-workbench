@@ -137,6 +137,7 @@ export function ConclusionLibrary({ project, username = '', projects = [], sessi
     const origin = conclusionPublicationOrigin(value);
     return shared.find(item => (origin?.contentId ? item.id === origin.contentId : item.path === origin?.path) && (item.author === username || !!value.publication));
   };
+  const needsTeamSync = (value: ProjectConclusion, original?: SharedContent) => conclusionUploadState(value).status !== 'done' || !!original && (original.description !== value.content || titleSubject(original.title) !== titleSubject(value.title) || uploadFilesKey(original.attachments) !== uploadFilesKey(value.localFiles));
   const publish = async (value: ProjectConclusion) => {
     if (publishing.current) return;
     publishing.current = true; setBusy(true); setError('');
@@ -146,12 +147,12 @@ export function ConclusionLibrary({ project, username = '', projects = [], sessi
       setTeamItems(shared);
       const original = publication(value, shared), sharedBefore = !!value.publication;
       if (sharedBefore && !original) throw new Error('团队中的原成果已不存在；本次未新增成果，请先核对团队成果');
-      let disclose: ResultReference[] = [], updateContent = false;
-      const dirty = conclusionUploadState(value).status !== 'done' || original && (original.description !== value.content || titleSubject(original.title) !== titleSubject(value.title) || uploadFilesKey(original.attachments) !== uploadFilesKey(value.localFiles));
-      const folders = await destination.choose({ scope: 'team', title: original ? '更改团队路径' : '分享至团队', confirmLabel: original ? '保存路径' : '分享至团队',
+      const dirty = needsTeamSync(value, original);
+      let disclose: ResultReference[] = [], updateContent = !!original && dirty;
+      const folders = await destination.choose({ scope: 'team', title: original ? dirty ? '同步修改到团队' : '更改团队路径' : '分享至团队', confirmLabel: original ? '仅保存路径' : '分享至团队',
         items: [{ id: value.id, title: conclusionTitle(value), category: original ? resultCategory(original) : resultCategory(value), folderId: original?.folderId }],
-        ...(original && dirty ? { updateContent: { label: '同时更新团队内容', confirmLabel: '更新内容并保存路径', change: (checked: boolean) => { updateContent = checked; } } } : {}),
-        details: original ? <p className="muted small">团队 v{original.revision} · 默认只更改路径{dirty ? '；勾选后以当前个人成果替换团队正文和附件。' : '，正文和附件保持原样。'}</p> : !!value.derivedFrom?.length && <SourceDisclosure references={value.derivedFrom} change={refs => { disclose = refs; }}/> });
+        ...(original && dirty ? { updateContent: { label: '同步个人修改到原团队成果（正文和附件）', confirmLabel: '同步修改到原团队成果', initialChecked: true, change: (checked: boolean) => { updateContent = checked; } } } : {}),
+        details: original ? <p className="muted small">团队 v{original.revision} · {dirty ? '确认后更新原团队成果，不新建条目；取消勾选则仅更改路径。' : '正文和附件保持原样。'}</p> : !!value.derivedFrom?.length && <SourceDisclosure references={value.derivedFrom} change={refs => { disclose = refs; }}/> });
       if (!folders || activeProject.current !== project.id) return;
       const folderId = folders[value.id];
       if (original && !updateContent) {
@@ -184,8 +185,11 @@ export function ConclusionLibrary({ project, username = '', projects = [], sessi
     if (editing && selected === value.id) return renderEditActions();
     const disabled = busy || editing || selectingDelete || !!selectedMergeItems.length;
     const uploadState = value.uploadState || conclusionUploadState(value);
+    const original = publication(value), syncPending = !!(original || value.publication) && needsTeamSync(value, original);
+    const shareDisabled = disabled || uploadState.status === 'running' || uploadState.status === 'queued';
     return <>
       {!value.archived && <button className="secondary compact" disabled={disabled} onClick={() => { open(value); setEditing(true); }}>编辑</button>}
+      {project.id !== PERSONAL_PROJECT_ID && !value.archived && syncPending && <button className="secondary compact" disabled={shareDisabled} onClick={() => void publish(value)}>{uploadState.status === 'running' ? '正在同步…' : uploadState.status === 'queued' ? '等待同步' : '同步修改到团队'}</button>}
       {value.archived && (value.supersededBy ? <span className="muted small">已由新成果替代</span> : <button className="secondary compact" disabled={disabled} onClick={() => void archive(value, false)}><RotateCcw size={14}/>恢复使用</button>)}
       <button className="secondary compact danger" disabled={disabled} onClick={() => { setPendingDelete([value]); setDeleteError(''); }}><Trash2 size={14}/>删除成果</button>
       <ResultMoreMenu disabled={disabled}>
@@ -194,7 +198,7 @@ export function ConclusionLibrary({ project, username = '', projects = [], sessi
         {!value.archived && resultCategory(value) === 'project_goal' && value.resultStatus !== 'confirmed' && <button className="secondary compact" disabled={disabled} onClick={() => void updateMetadata(value, value.category || 'project_goal', 'confirmed')}>确认目标</button>}
         {!!value.versions?.length && <button className="secondary compact" onClick={() => setHistoryItem(value)}>历史版本 · {value.versions.length}</button>}
         {!value.archived && <button className="secondary compact" disabled={disabled} title="暂时停用，保留内容，可随时恢复" onClick={() => void archive(value, true)}><Archive size={14}/>移入历史</button>}
-        {project.id !== PERSONAL_PROJECT_ID && !value.archived && <button className="secondary compact" disabled={disabled || uploadState.status === 'running' || uploadState.status === 'queued'} onClick={() => void publish(value)}>{uploadState.status === 'running' ? '正在分享…' : uploadState.status === 'queued' ? '等待分享' : publication(value) || value.publication ? '更改团队路径' : '分享至团队'}</button>}
+        {project.id !== PERSONAL_PROJECT_ID && !value.archived && !syncPending && <button className="secondary compact" disabled={shareDisabled} onClick={() => void publish(value)}>{uploadState.status === 'running' ? '正在分享…' : uploadState.status === 'queued' ? '等待分享' : original || value.publication ? '更改团队路径' : '分享至团队'}</button>}
         <button className="secondary compact" disabled={disabled || value.archived || !attachSessions.length} title={value.archived ? '请先恢复此成果' : !attachSessions.length ? '请先创建或重新打开当前项目的工作会话' : '选择会话使用这份成果'} onClick={() => { setAttaching(value); setAttachSelection([]); setAttachedIds([]); setError(''); }}>加入会话</button>
       </ResultMoreMenu>
     </>;

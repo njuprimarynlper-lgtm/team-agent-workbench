@@ -68,6 +68,19 @@ test('compact is scheduled at 80 percent with a 60 percent rearm threshold, not 
   } finally { f.compact.close(); }
 });
 
+test('pre-upload compaction skips redundant optional attempts but still permits mandatory recovery', async () => {
+  const f = setup();
+  try {
+    assert.equal(f.compact.canStartAtUpload(800, false), true);
+    const first = f.compact.startAtUpload('user-turn', 800)!;
+    assert.equal(f.compact.canStartAtUpload(900, false), false);
+    f.begin(); f.item(); f.end(); await first;
+    assert.equal(f.compact.canStartAtUpload(900, false), false);
+    assert.equal(f.compact.canStartAtUpload(960, false), true);
+    assert.equal(f.compact.canStartAtUpload(900, true), true);
+  } finally { f.compact.close(); }
+});
+
 test('local refusal is observable but never starts work from HTTP; recovery respects failure backoff', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
   const f = setup();

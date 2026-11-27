@@ -919,8 +919,7 @@ async function createWindow(preferredSlot?: number, fresh = false, reuse?: { pro
   window.on('close', event => {
     if (quitting || closingWindows.has(window)) return;
     event.preventDefault();
-    dismissWindow(window);
-    ensureTaskTray();
+    void requestWindowClose(window);
   });
   window.on('closed', () => {
     for (const current of contexts.values()) current.workbench.activity.removeWindow(String(window.id));
@@ -1003,11 +1002,39 @@ if (ownDataDirectory(latestWindow, queueLauncherWindow)) app.whenReady().then(as
 }).catch(async error => { applicationLogs.record('diagnostic', 'app.start_failed', {}, { level: 'error', detail: errorMessage(error), stack: error.stack }); await applicationLogs.close(); await showStartupFailure('工作台启动失败', error, app.getPath('userData')); app.quit(); });
 app.on('window-all-closed', () => { if (!closing && !taskTray) void finishQuit(); });
 let taskTray: Tray | undefined;
+let closePrompt: Promise<void> | undefined;
 app.whenReady().then(() => {
   const services = () => [...new Set([personalContext, ...contexts.values()].filter(Boolean).map(context => context!.workbench.scheduled))];
   powerMonitor.on('suspend', () => services().forEach(service => service.suspend()));
   powerMonitor.on('resume', () => services().forEach(service => void service.resumeAfterSleep().catch(error => applicationLogs.record('diagnostic', 'scheduled.resume', {}, { level: 'error', detail: errorMessage(error) }))));
 });
+function scheduledBackgroundCount() {
+  const services = new Set([...contexts.values(), personalContext].filter((context): context is DataContext => !!context).map(context => context.workbench.scheduled));
+  return [...services].reduce((count, service) => count + Math.max(service.list().filter(task => (!task.paused && !!task.nextRunAt) || !!task.activeRun).length, service.activeCount), 0);
+}
+async function closeWithoutBackground(window: BrowserWindow) {
+  if (![...windows].some(other => other !== window && !other.isDestroyed() && other.isVisible())) await finishQuit();
+  else await closeWindow(window);
+}
+async function requestWindowClose(window: BrowserWindow) {
+  if (closing || closePrompt || window.isDestroyed()) return;
+  const count = scheduledBackgroundCount();
+  if (!count) { await closeWithoutBackground(window); return; }
+  closePrompt = (async () => {
+    const choice = await dialog.showMessageBox(window, {
+      type: 'question', title: '关闭工作台', message: `有 ${count} 项定时任务仍需工作台运行`,
+      detail: '留在后台会关闭窗口并继续执行定时任务。退出工作台会停止任务，退出期间错过的计划不会补跑。',
+      buttons: ['留在后台继续运行', '退出工作台', '取消'], defaultId: 0, cancelId: 2, noLink: true,
+    });
+    if (window.isDestroyed() || choice.response === 2) return;
+    if (choice.response === 1) { await finishQuit(); return; }
+    if (choice.response === 0) {
+      if (!scheduledBackgroundCount()) await closeWithoutBackground(window);
+      else { dismissWindow(window); ensureTaskTray(); }
+    }
+  })().catch(error => { applicationLogs.record('diagnostic', 'app.close_prompt_failed', {}, { level: 'error', detail: errorMessage(error) }); }).finally(() => { closePrompt = undefined; });
+  await closePrompt;
+}
 function ensureTaskTray() {
   if (taskTray) return;
   // Electron nativeImage does not decode SVG consistently on Windows; use a small RGBA clock.
@@ -1021,7 +1048,7 @@ function ensureTaskTray() {
   taskTray.setToolTip('团队工作台 · 定时任务后台运行中');
   const open = () => { for (const window of windows) if (!window.isDestroyed()) { if (window.isMinimized()) window.restore(); window.show(); window.focus(); return; } void createWindow(); };
   taskTray.on('double-click', open);
-  taskTray.setContextMenu(Menu.buildFromTemplate([{ label: '打开工作台', click: open }, { type: 'separator' }, { label: '退出工作台', click: () => void finishQuit() }]));
+  taskTray.setContextMenu(Menu.buildFromTemplate([{ label: '打开工作台', click: open }, { type: 'separator' }, { label: '退出工作台（停止定时任务）', click: () => void finishQuit() }]));
 }
 function dismissWindow(window: BrowserWindow) {
   if (window.isDestroyed()) return;
