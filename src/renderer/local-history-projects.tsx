@@ -1,14 +1,14 @@
 import React from 'react';
-import type { AgentSession, Project, WorkbenchAPI } from '../shared/types';
+import type { Project, WorkbenchAPI } from '../shared/types';
 import { SidebarProjectItem } from './sidebar-project-item';
 
-export function LocalHistoryProjects({ projects, selectedId, select, settings, call, sessions = [] }: {
-  projects: Project[]; selectedId: string; select: (id: string) => void; settings: (id: string) => void; call: WorkbenchAPI['call']; sessions?: AgentSession[];
+export function LocalHistoryProjects({ projects, selectedId, select, settings, call }: {
+  projects: Project[]; selectedId: string; select: (id: string) => void; settings: (id: string) => void; call: WorkbenchAPI['call'];
 }) {
   if (!projects.length) return null;
   return <section className="workgroup" aria-label="本地历史项目">
     <div className="workgroup-title"><b>本地历史项目</b><span className="badge">仅本机</span></div>
-    {projects.map(project => <SidebarProjectItem key={project.id} project={project} historical count={sessions.filter(session => session.purpose === 'work' && !session.scheduledRun?.managed && !session.closedAt && session.binding?.project.id === project.id).length} selected={project.id === selectedId} select={() => select(project.id)} settings={() => settings(project.id)} call={call}/>)}
+    {projects.map(project => <SidebarProjectItem key={project.id} project={project} historical selected={project.id === selectedId} select={() => select(project.id)} settings={() => settings(project.id)} call={call}/>)}
   </section>;
 }
 

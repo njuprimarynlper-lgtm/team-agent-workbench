@@ -5,7 +5,7 @@ import http from 'node:http';
 import { randomBytes, randomUUID, createHash, timingSafeEqual } from 'node:crypto';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
-import { childEnv, stopCLI } from './rpc';
+import { childEnv, JsonRpc, stopCLI } from './rpc';
 import { WebSocketRpc } from './websocket-rpc';
 import type { CodexDesktopBridge } from './codex-desktop-bridge';
 import { WebSocket, WebSocketServer } from 'ws';
@@ -13,6 +13,8 @@ import { CodexApprovalRouter } from './codex-approval-router';
 import { processAlive, processIdentity, sameProcess, stopOwnedProcess, type ProcessIdentity } from './codex-process';
 import { sameNativePath } from './native-transcript';
 import { extractedCodexCli } from './codex-installation';
+import { CodexRequestGuard, createCodexRequestGuard, type GuardRoute } from './codex-request-guard';
+import { guardNetworkEnvironment } from './codex-guard-transport';
 
 const run = promisify(execFile);
 export async function installedCodexDesktopExecutable(fallback: string) {
@@ -37,12 +39,16 @@ export async function privateBridgeDirectory(parent: string) {
   return directory;
 }
 
-export interface BackendRecord { version: 1; endpoint: string; sourceHome: string; executable: string; port: number; token: string; process: ProcessIdentity }
+export interface BackendRecord { version: 1; endpoint: string; sourceHome: string; executable: string; port: number; token: string; process: ProcessIdentity;
+  guard?: { upstream: string; compression: boolean; route: GuardRoute; certificateFile?: string } }
 export async function readBackendRecord(directory: string, bridge: CodexDesktopBridge): Promise<BackendRecord> {
   const value: BackendRecord = JSON.parse(await fs.readFile(path.join(directory, 'backend.json'), 'utf8'));
   if (value.version !== 1 || value.endpoint !== bridge.endpoint || !sameNativePath(value.sourceHome, bridge.sourceHome) || !sameNativePath(value.executable, bridge.executable)
     || !Number.isInteger(value.port) || value.port < 1 || value.port > 65535 || !/^[a-f0-9]{64}$/.test(value.token)
-    || !Number.isInteger(value.process?.pid) || value.process.pid < 1 || !value.process.startedAt || !value.process.executable) throw new Error('无法核对原后台，已保留会话与连接记录');
+    || !Number.isInteger(value.process?.pid) || value.process.pid < 1 || !value.process.startedAt || !value.process.executable
+    || value.guard && (typeof value.guard.upstream !== 'string' || typeof value.guard.compression !== 'boolean'
+      || !Number.isInteger(value.guard.route?.port) || value.guard.route.port < 1 || value.guard.route.port > 65535
+      || !/^[a-f0-9]{48}$/.test(value.guard.route?.secret) || value.guard.certificateFile !== undefined && typeof value.guard.certificateFile !== 'string')) throw new Error('无法核对原后台，已保留会话与连接记录');
   return value;
 }
 async function savePrivate(file: string, value: unknown) {
@@ -50,7 +56,30 @@ async function savePrivate(file: string, value: unknown) {
   await fs.writeFile(pending, JSON.stringify(value), { mode: 0o600 });
   try { await fs.rename(pending, file); } finally { await fs.rm(pending, { force: true }); }
 }
-export async function startCodexSharedBackend(options: { executable: string; sourceHome: string; cwd: string; stateDirectory: string; env?: NodeJS.ProcessEnv; configArgs?: string[]; recover?: boolean }) {
+export function sharedGuardConfigArgs(config: Record<string, any>) {
+  const provider = config.model_provider as string;
+  const providerConfig = config[`model_providers.${provider}`];
+  const values: Record<string, string | boolean> = {
+    model_provider: provider,
+    'features.responses_websockets': false,
+    'features.responses_websockets_v2': false,
+    ...(config.openai_base_url ? { openai_base_url: config.openai_base_url } : {}),
+    ...(providerConfig ? { [`model_providers.${provider}.base_url`]: providerConfig.base_url,
+      [`model_providers.${provider}.supports_websockets`]: false,
+      [`model_providers.${provider}.supports_request_compression`]: false } : {}),
+  };
+  return Object.entries(values).flatMap(([key, value]) => ['-c', `${key}=${typeof value === 'string' ? JSON.stringify(value) : value}`]);
+}
+async function startSharedGuard(options: { executable: string; sourceHome: string; cwd: string; env?: NodeJS.ProcessEnv; certificateFile?: string }) {
+  const rpc = new JsonRpc(options.executable, ['app-server', '-c', 'sqlite_home=' + JSON.stringify(options.sourceHome)], options.cwd, true,
+    { ...options.env, CODEX_HOME: options.sourceHome, CODEX_SQLITE_HOME: options.sourceHome });
+  try {
+    await rpc.request('initialize', { clientInfo: { name: 'team_agent_guard_bootstrap', version: '1' } }, 10000);
+    rpc.notify('initialized');
+    return await createCodexRequestGuard(rpc, options.cwd, options.env || {}, options.certificateFile ? () => options.certificateFile! : undefined);
+  } finally { await rpc.close(); }
+}
+export async function startCodexSharedBackend(options: { executable: string; sourceHome: string; cwd: string; stateDirectory: string; env?: NodeJS.ProcessEnv; configArgs?: string[]; recover?: boolean; requestGuard?: { enabled: boolean; certificateFile?: string } }) {
   let prior: CodexDesktopBridge | undefined, record: BackendRecord | undefined;
   if (options.recover) {
     prior = JSON.parse(await fs.readFile(path.join(options.stateDirectory, 'bridge.json'), 'utf8'));
@@ -62,6 +91,7 @@ export async function startCodexSharedBackend(options: { executable: string; sou
   let backendPort = 0, backendToken = randomBytes(32).toString('hex');
   const route = previousUrl?.pathname || '/rpc/' + randomBytes(32).toString('hex');
   let child: ChildProcess | undefined, identity: ProcessIdentity | undefined, adopted = false;
+  let guard: CodexRequestGuard | undefined, guardArgs: string[] = [];
   let failure: Error | undefined, ready = false, probed = false, published = false, closing: Promise<void> | undefined;
   let descriptor: CodexDesktopBridge;
   let monitor: ReturnType<typeof setInterval> | undefined;
@@ -126,6 +156,7 @@ export async function startCodexSharedBackend(options: { executable: string; sou
       server.closeAllConnections();
       await new Promise<void>(resolve => server.close(() => resolve()));
       websocket.close();
+      await guard?.close();
       if (stop) { if (child) await stopCLI(child); else if (identity) await stopOwnedProcess(identity); }
       if (published && !preserveRecord) {
         const file = path.join(options.stateDirectory, 'bridge.json'), current = await fs.readFile(file, 'utf8').then(JSON.parse).catch(() => undefined);
@@ -140,12 +171,18 @@ export async function startCodexSharedBackend(options: { executable: string; sou
     if (record && alive === undefined) throw new Error('无法核对原后台，未启动另一份后台');
     if (record && alive) { backendPort = record.port; backendToken = record.token; identity = record.process; adopted = true; }
     else {
+      if (options.requestGuard?.enabled) {
+        const prepared = await startSharedGuard({ ...options, certificateFile: options.requestGuard.certificateFile });
+        guard = prepared.guard;
+        guardArgs = sharedGuardConfigArgs(prepared.config);
+      }
       backendPort = await availablePort();
-      const args = [ ...(options.configArgs || ['-c', 'features.code_mode_host=true', '-c', 'features.prefer_mxc=true']),
+      const args = [ ...(options.configArgs || ['-c', 'features.code_mode_host=true', '-c', 'features.prefer_mxc=true']), ...guardArgs,
         'app-server', '--listen', 'ws://127.0.0.1:' + backendPort, '--ws-auth', 'capability-token', '--ws-token-sha256', createHash('sha256').update(backendToken).digest('hex'),
         '-c', 'sqlite_home=' + JSON.stringify(options.sourceHome) ];
       const javascript = /\.[cm]?js$/i.test(options.executable);
       const env = childEnv({ ...options.env, CODEX_HOME: options.sourceHome, CODEX_SQLITE_HOME: options.sourceHome });
+      if (guard) for (const key of ['NO_PROXY', 'no_proxy'] as const) env[key] = [env[key], '127.0.0.1', 'localhost', '::1'].filter(Boolean).join(',');
       if (javascript && process.versions.electron) env.ELECTRON_RUN_AS_NODE = '1';
       // A WebSocket backend must survive the manager's exit; inherited pipes would close with that manager.
       child = spawn(javascript ? process.execPath : options.executable, javascript ? [options.executable, ...args] : args,
@@ -157,11 +194,20 @@ export async function startCodexSharedBackend(options: { executable: string; sou
       identity = await processIdentity(child.pid);
       if (!identity) throw new Error('共享 Codex 后台已退出');
     }
+    if (adopted && record?.guard) {
+      guard = new CodexRequestGuard({ upstream: record.guard.upstream, compression: record.guard.compression,
+        env: await guardNetworkEnvironment(options.env || {}), route: record.guard.route,
+        certificateFile: record.guard.certificateFile ? () => record.guard!.certificateFile! : undefined });
+      await guard.start();
+    }
     const runtimeExecutable = adopted ? record!.executable : options.executable;
     descriptor = { version: 1, endpoint: 'ws://127.0.0.1:' + port + route, approvalRoutingVersion: 1,
-      sourceHome: path.resolve(options.sourceHome), executable: runtimeExecutable, pid: process.pid, process: await processIdentity(process.pid), expiresAt: new Date(Date.now() + 86400000).toISOString() };
+      sourceHome: path.resolve(options.sourceHome), executable: runtimeExecutable, pid: process.pid, process: await processIdentity(process.pid), expiresAt: new Date(Date.now() + 86400000).toISOString(),
+      ...(guard ? { requestGuard: true as const } : {}) };
     // These are local transport capabilities, never model-account credentials. The enclosing directory is private.
-    await savePrivate(path.join(options.stateDirectory, 'backend.json'), { version: 1, endpoint: descriptor.endpoint, sourceHome: descriptor.sourceHome, executable: runtimeExecutable, port: backendPort, token: backendToken, process: identity } satisfies BackendRecord);
+    const certificateFile = adopted ? record?.guard?.certificateFile : options.requestGuard?.certificateFile;
+    await savePrivate(path.join(options.stateDirectory, 'backend.json'), { version: 1, endpoint: descriptor.endpoint, sourceHome: descriptor.sourceHome, executable: runtimeExecutable, port: backendPort, token: backendToken, process: identity,
+      ...(guard ? { guard: { ...guard.registration(), ...(certificateFile ? { certificateFile } : {}) } } : {}) } satisfies BackendRecord);
     const deadline = Date.now() + 20000;
     ready = true;
     while (!probed && Date.now() < deadline) {

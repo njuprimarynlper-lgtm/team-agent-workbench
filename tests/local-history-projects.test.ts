@@ -139,15 +139,15 @@ test('local history has a labelled navigation entry and no shared recommendation
   assert.match(notice, /本机会话、草稿与个人成果仍可使用/);
 });
 
-test('history stays separate from an active project in the same group, with closed chats reachable and accurate live counts', () => {
+test('history stays separate from an active project in the same group without project counts', () => {
   const current = { ...newProject, groupName: oldProject.groupName };
   const session = (id: string, project: Project, extra: Partial<AgentSession> = {}) => ({ id, purpose: 'work', binding: binding(project), ...extra } as AgentSession);
   const records = [session('old-open', oldProject), session('old-closed', oldProject, { closedAt: '2026-11-19' }), session('new-open', current), session('prepare', oldProject, { purpose: 'prepare' }), session('scheduled', oldProject, { scheduledRun: { managed: true } as AgentSession['scheduledRun'] })];
   const history = new Set([oldProject.id]);
   assert.deepEqual(projectWorkSessions(records, current, [oldProject, current], false, '*', history).map(item => item.id), ['new-open']);
   assert.deepEqual(projectWorkSessions(records, oldProject, [oldProject, current], false, '*', history).map(item => item.id), ['old-open', 'old-closed']);
-  const html = renderToStaticMarkup(React.createElement(LocalHistoryProjects, { projects: [oldProject], sessions: records, selectedId: oldProject.id, select() {}, settings() {}, call: async () => undefined as never }));
-  assert.match(html, /1 个未关闭会话/); assert.doesNotMatch(html, /2 个未关闭会话|AI推荐/);
+  const html = renderToStaticMarkup(React.createElement(LocalHistoryProjects, { projects: [oldProject], selectedId: oldProject.id, select() {}, settings() {}, call: async () => undefined as never }));
+  assert.doesNotMatch(html, /未关闭会话|AI推荐/);
 });
 
 test('historical project settings keep local editing and omit shared member and recommendation actions', () => {

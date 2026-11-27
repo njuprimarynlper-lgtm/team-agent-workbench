@@ -32,6 +32,7 @@ export class CodexDesktopRestartRequired extends Error {
 }
 export interface CodexDesktopIntegration {
   readonly sourceHome?: string;
+  configureRequestGuard?(settings: () => { enabled: boolean; certificateFile?: string }): void;
   readyToPrepare(): Promise<boolean>;
   prepare(session: AgentSession, privateHome: string, env: NodeJS.ProcessEnv): Promise<{ nativeId?: string; nativePath?: string }>;
   storage(session: AgentSession, executable: string, env: NodeJS.ProcessEnv): Promise<CodexStorage>;
@@ -83,6 +84,7 @@ type Options = { sourceHome?: string; parent?: string; workerFile?: string; priv
 /** Lazy, per-personal-profile service. Ordinary Workbench startup never calls ensure(). */
 export class CodexDesktopService implements CodexDesktopIntegration {
   private recovery?: { directory: string; bridge: CodexDesktopBridge };
+  private requestGuardSettings?: () => { enabled: boolean; certificateFile?: string };
   readonly sourceHome: string;
   readonly parent: string;
   constructor(private options: Options = {}) {
@@ -90,6 +92,12 @@ export class CodexDesktopService implements CodexDesktopIntegration {
     const base = path.join(process.env.LOCALAPPDATA || os.tmpdir(),'TeamAgentWorkbench','codex-desktop-beta');
     // Reuse the already verified legacy Beta backend for the default personal profile.
     this.parent = options.parent || (sameNativePath(this.sourceHome,path.join(os.homedir(),'.codex')) ? base : path.join(base,createHash('sha256').update(this.sourceHome.toLowerCase()).digest('hex').slice(0,24)));
+  }
+  configureRequestGuard(settings: () => { enabled: boolean; certificateFile?: string }) { this.requestGuardSettings = settings; }
+  private requireGuard(bridge: CodexDesktopBridge) {
+    if (this.requestGuardSettings?.().enabled && !bridge.requestGuard)
+      throw new Error('当前共享 Codex 后台未启用 1 MB 请求保护；不会中断现有桌面同步。请在任务结束后退出 Codex 桌面版和工作台，等待共享后台空闲退出，再重新开启同步。');
+    return bridge;
   }
   private desktopConnected(bridge: CodexDesktopBridge, pid: number) {
     return (this.options.desktopConnected || nativeDesktopConnected)(bridge, pid);
@@ -148,9 +156,9 @@ export class CodexDesktopService implements CodexDesktopIntegration {
   }
   async ensure(env:NodeJS.ProcessEnv={}):Promise<CodexDesktopBridge> {
     const key=path.resolve(this.parent).toLowerCase();
-    const previous=jobs.get(key);if(previous)return previous;
+    const previous=jobs.get(key);if(previous)return this.requireGuard(await previous);
     const job=this.establish(env);jobs.set(key,job);
-    try{return await job;}finally{if(jobs.get(key)===job)jobs.delete(key);}
+    try{return this.requireGuard(await job);}finally{if(jobs.get(key)===job)jobs.delete(key);}
   }
   /** Readiness only: never launches, closes, or writes a native conversation. */
   async readyToPrepare() {
@@ -205,7 +213,8 @@ export class CodexDesktopService implements CodexDesktopIntegration {
       const directory=recovery?.directory||await(this.options.privateDirectory||privateBridgeDirectory)(this.parent),inputFile=path.join(directory,'input.json');
       if(recovery)await fs.rm(path.join(directory,'failed.txt'),{force:true});
       await fs.writeFile(lockFile,JSON.stringify({pid:process.pid,nonce,at:Date.now(),directory}),{mode:0o600});
-      await fs.writeFile(inputFile,JSON.stringify({executable:target.executable,sourceHome:this.sourceHome,cwd:this.sourceHome,stateDirectory:directory,registryFile:path.join(this.parent,'active.json'),...(recovery?{recover:true}: {})}),{mode:0o600});
+      await fs.writeFile(inputFile,JSON.stringify({executable:target.executable,sourceHome:this.sourceHome,cwd:this.sourceHome,stateDirectory:directory,registryFile:path.join(this.parent,'active.json'),
+        ...(this.requestGuardSettings ? {requestGuard:this.requestGuardSettings()} : {}),...(recovery?{recover:true}: {})}),{mode:0o600});
       await fs.mkdir(this.sourceHome,{recursive:true});
       const worker=this.options.workerFile || path.join(__dirname,runtimeAssets,'codex-desktop-worker.cjs');
       if(this.options.launchWorker)await this.options.launchWorker(inputFile,env);

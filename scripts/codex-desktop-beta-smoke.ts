@@ -37,9 +37,13 @@ async function main() {
     emit('response.output_item.done', { output_index: 0, item }); emit('response.completed', { response: completed }); response.end();
   });
   await new Promise<void>(resolve => responses.listen(0, '127.0.0.1', resolve));
-  await fs.writeFile(path.join(personal, 'config.toml'), `model="beta-local"\nmodel_provider="beta_local"\n[model_providers.beta_local]\nname="Local fixture"\nbase_url="http://127.0.0.1:${(responses.address() as any).port}/v1"\nwire_api="responses"\nrequires_openai_auth=false\n`);
+  const builtin = process.env.BETA_GUARD_BUILTIN === '1';
+  await fs.writeFile(path.join(personal, 'config.toml'), builtin
+    ? `model_provider="openai"\nopenai_base_url="http://127.0.0.1:${(responses.address() as any).port}/v1"\n`
+    : `model="beta-local"\nmodel_provider="beta_local"\n[model_providers.beta_local]\nname="Local fixture"\nbase_url="http://127.0.0.1:${(responses.address() as any).port}/v1"\nwire_api="responses"\nrequires_openai_auth=false\n`);
   const directory = await privateBridgeDirectory(path.join(root, 'state'));
-  const backend = await startCodexSharedBackend({ executable: process.env.SYNC_DESKTOP_EXE || await installedCodexDesktopExecutable(await resolveProvider('codex')), sourceHome: personal, cwd: root, stateDirectory: directory, configArgs: process.env.BETA_CODE_MODE === '1' ? undefined : [], env: { HTTP_PROXY: '', HTTPS_PROXY: '', ALL_PROXY: '', NO_PROXY: '127.0.0.1,localhost' } });
+  const protectedShared = process.env.BETA_GUARD === '1' || builtin;
+  const backend = await startCodexSharedBackend({ executable: process.env.SYNC_DESKTOP_EXE || await installedCodexDesktopExecutable(await resolveProvider('codex')), sourceHome: personal, cwd: root, stateDirectory: directory, configArgs: process.env.BETA_CODE_MODE === '1' ? undefined : [], env: { HTTP_PROXY: '', HTTPS_PROXY: '', ALL_PROXY: '', NO_PROXY: '127.0.0.1,localhost' }, requestGuard: { enabled: protectedShared } });
   const peer = new WebSocketRpc(backend.descriptor.endpoint), prior = process.env.WORKBENCH_CODEX_DESKTOP_BRIDGE, priorHome = process.env.CODEX_HOME;
   let runtime: AgentRuntime | undefined;
   const turn = async (text: string, nativeId: string) => {
@@ -57,6 +61,12 @@ async function main() {
     const unauthorized = new WebSocketRpc('ws://127.0.0.1:' + backend.backendPort);
     await assert.rejects(unauthorized.request('initialize', { clientInfo: { name: 'unauthorized', version: '1' } }), /连接/); await unauthorized.close();
     await peer.request('initialize', { clientInfo: { name: 'desktop_fixture', version: '1' }, capabilities: { experimentalApi: true } }); peer.notify('initialized');
+    assert.equal(!!backend.descriptor.requestGuard, protectedShared);
+    if (protectedShared) {
+      const { config } = await peer.request('config/read', { includeLayers: false, cwd: root });
+      assert.match(builtin ? config.openai_base_url : config.model_providers.beta_local.base_url, /^http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]{48}$/);
+    }
+    if (builtin) { console.log('PASS: built-in OpenAI provider uses the shared guard without changing its provider ID.'); return; }
     const { thread } = await peer.request('thread/start', { cwd: root, model: 'beta-local', historyMode: 'paginated', approvalPolicy: 'never', sandbox: 'danger-full-access' });
     await turn('desktop first', thread.id);
     process.env.WORKBENCH_CODEX_DESKTOP_BRIDGE = path.join(directory, 'bridge.json');

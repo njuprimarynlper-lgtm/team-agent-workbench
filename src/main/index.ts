@@ -981,7 +981,12 @@ if (ownDataDirectory(latestWindow, queueLauncherWindow)) app.whenReady().then(as
       const observedSession = executing.workbench.store.sessions.find(item => item.id === payload?.sessionId || item.id === payload?.id || item.id === payload?.parentId);
       const related = [payload?.ids, payload?.results, payload?.selections].flatMap(value => Array.isArray(value) ? value.slice(0, 50).map(item => typeof item === 'string' ? item : item?.id || item?.reference?.id || item?.jobId) : []);
       finishLog = logOperation(app.getPath('userData'), executing.workbench.store.root, operation, { projectId: observedSession?.binding?.project.id || payload?.projectId, sessionId: observedSession?.id, provider: observedSession?.provider, route: observedSession?.networkRoute, entityId: payload?.contentId || payload?.conclusionId || payload?.recommendationId || payload?.jobId || (!observedSession ? payload?.id : undefined), relatedIds: related });
-      if ((switchingWindows.has(owner) || closingWindows.has(owner) || closing) && operation !== 'snapshot') throw new Error('正在登录或关闭窗口，请等待完成');
+      if ((closingWindows.has(owner) || closing) && operation !== 'snapshot') throw new Error('窗口正在关闭，请等待完成');
+      if (switchingWindows.has(owner) && operation !== 'snapshot') throw new Error('正在登录，请等待账号切换完成');
+      if (['session.input', 'session.input.flush'].includes(operation) && payload?.expectedAccountKey !== undefined) {
+        const profile = executing.workbench.store.settings.workspaceSnapshot?.profile;
+        if (!profile || accountIdentity(profile) !== payload.expectedAccountKey) throw new Error('账号已改变，输入未写入其他账号；请切回原账号重试');
+      }
       const value = await logContext.run({ operationId: finishLog.operationId }, () => executing.workbench.runAccountOperation(operation, () => dispatch(operation, payload, owner, preferPersonal)));
       if (!['snapshot', 'remote.connect', 'project.connection.open'].includes(operation) && contexts.get(owner) !== context) throw new Error('账号已改变，未返回上一个账号的操作结果，请刷新后重试');
       finishLog?.();

@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { sameNativePath } from './native-transcript';
 
-export interface CodexDesktopBridge { version: 1; endpoint: string; sourceHome: string; executable: string; pid: number; expiresAt: string; approvalRoutingVersion?: 1; process?: import('./codex-process').ProcessIdentity; }
+export interface CodexDesktopBridge { version: 1; endpoint: string; sourceHome: string; executable: string; pid: number; expiresAt: string; approvalRoutingVersion?: 1; requestGuard?: true; process?: import('./codex-process').ProcessIdentity; }
 export async function readCodexDesktopBridge(sourceHome: string): Promise<CodexDesktopBridge | undefined> {
   const file = process.env.WORKBENCH_CODEX_DESKTOP_BRIDGE;
   if (!file) return;

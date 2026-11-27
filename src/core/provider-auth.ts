@@ -72,10 +72,15 @@ export function cursorAuth(output: string, code: number | null, environmentCrede
   if (code !== 0 || result.status === 'error') return authFailure(result.message || 'Status check failed');
   if (result.status === 'authenticated' && result.isAuthenticated === true) {
     if (/unable to fetch/i.test(result.message || '')) return {
-      ...state('authenticated', '本机 Cursor 已保存登录凭据，尚未确认当前网络下的账号可用性。'), verifiedLocally: true,
+      ...state('authenticated', '本机 Cursor 已保存登录凭据，但当前无法读取在线账号信息，尚未确认当前网络下的账号可用性。'), verifiedLocally: true,
       connectionIssue: 'Cursor 在线账号查询失败，当前连接尚未验证成功。请点击“重新检测连接与登录”，查看网络出口检测结果。',
     };
-    return { ...state('authenticated', '正在使用 CLI 已登录的个人 Cursor 账号。'), identity: identityText(result.userInfo?.email) };
+    const userInfo = result.userInfo;
+    const name = identityText([identityText(userInfo?.firstName), identityText(userInfo?.lastName)].filter(Boolean).join(' '));
+    const userId = identityText(userInfo?.userId);
+    const identity = identityText(userInfo?.email) || name || (userId ? 'Cursor 用户 ' + userId : undefined);
+    const detail = identity ? '正在使用 CLI 已登录的个人 Cursor 账号。' : 'Cursor CLI 已确认登录，但未返回账号名称；无需重复登录。';
+    return { ...state('authenticated', detail), identity };
   }
   if (['unauthenticated', 'partially-authenticated'].includes(result.status) && result.isAuthenticated === false) {
     if (environmentCredential) return state('configured', '已配置 Cursor 环境变量凭据，尚未在线验证；实际服务可用性以任务结果为准。');

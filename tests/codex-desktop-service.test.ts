@@ -78,6 +78,17 @@ test('concurrent windows and sessions share exactly one lazy backend; reconnect 
     f.fail();await assert.rejects(resumed.ensure(),/连接暂时中断/);assert.equal(f.counts().starts,1,'an uncertain backend is never replaced with a second writer');
   }finally{await f.close();}
 });
+test('enabling protection never silently reuses an unguarded desktop backend', async () => {
+  const fixtureState = await fixture();
+  const service = new CodexDesktopService(fixtureState.options);
+  try {
+    await service.ensure();
+    service.configureRequestGuard(() => ({ enabled: true }));
+    await assert.rejects(service.ensure(), /共享 Codex 后台未启用 1 MB 请求保护/);
+    assert.equal(fixtureState.counts().starts, 1);
+    assert.equal(fixtureState.counts().desktopOpens, 0);
+  } finally { await fixtureState.close(); }
+});
 test('native open bypasses inherited proxies for the loopback bridge without changing other proxy settings',async()=>{
   const f=await fixture(),service=new CodexDesktopService(f.options),before=process.env.CODEX_APP_SERVER_WS_URL,priorNoProxy=process.env.NO_PROXY;
   try{

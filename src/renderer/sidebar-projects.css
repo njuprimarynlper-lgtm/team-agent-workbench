@@ -14,7 +14,6 @@
 .sidebar .project-settings-action:has(.inline-error){opacity:1}
 .sidebar .workgroup-project-details{display:block;min-width:0;margin:3px 3px 6px 20px;padding:0;border-left:0}
 .sidebar .workgroup-project-controls{display:flex;align-items:flex-start;gap:8px;min-width:0;padding-right:3px}
-.sidebar .project-session-count{flex:none;color:#8a978d;font-size:11px;font-variant-numeric:tabular-nums;min-width:12px;text-align:right;margin-right:3px}
 .sidebar-separated .sidebar-project-pane{display:flex;flex-direction:column;min-height:0;max-height:55%;flex:0 1 auto;overflow:hidden}
 .sidebar-separated .workgroup-list{max-height:none;min-height:80px;overflow:auto;flex:0 1 auto}
 .sidebar-separated>.project-session-panel{display:flex;flex-direction:column;flex:1;min-width:0;min-height:160px;margin:0;padding:0 9px 8px;overflow:hidden}

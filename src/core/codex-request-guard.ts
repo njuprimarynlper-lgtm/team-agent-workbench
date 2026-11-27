@@ -8,7 +8,7 @@ import type { AgentRpc } from './rpc';
 import { guardHeaders, guardRequest, guardNetworkEnvironment, guardProbe } from './codex-guard-transport';
 import { GuardNetworkError } from './codex-guard-trust';
 import type { GuardNetworkProblem } from '../shared/guard-network';
-import { guardHash, guardHistory, redactedMediaSummaryItem, replaceGuardHistory, summaryRequest, type ResponseBody } from './codex-guard-history';
+import { guardHash, guardHistory, redactedHistoricalSummaryItem, replaceGuardHistory, summaryRequest, type GuardHistoryLevel, type ResponseBody } from './codex-guard-history';
 import { compactToolReceipts, saveCompactReceipts, type CompactWorkspace } from './codex-tool-receipts';
 
 /** Exclusive limit for every outgoing HTTP body, including summary requests. */
@@ -22,7 +22,8 @@ type Encoded = { bytes: Buffer; encoding?: string };
 type CacheEntry = { scope: string; key: string; prefixHash: string; end: number; summary: string; bytes: number; used: number };
 class RetryableSummaryError extends Error {}
 class GuardSizeError extends Error {}
-export interface GuardOptions { upstream: string; compression: boolean; env?: NodeJS.ProcessEnv; budget?: number; certificateFile?: () => string; proxyRetryDelayMs?: number; }
+export interface GuardRoute { port: number; secret: string }
+export interface GuardOptions { upstream: string; compression: boolean; env?: NodeJS.ProcessEnv; budget?: number; certificateFile?: () => string; proxyRetryDelayMs?: number; route?: GuardRoute; }
 export interface GuardStats { forwarded: number; summaries: number; summaryInputTokens: number; summaryOutputTokens: number; cacheHits: number; rejected: number; maxUploadBytes: number; }
 export interface GuardRequestSize { threadId: string; inputBytes: number; budget: number; rejected?: string; }
 export interface GuardNetworkRetry { threadId: string; attempt: number; retryLimit: number; problem: GuardNetworkProblem; }
@@ -106,7 +107,7 @@ export class CodexRequestGuard {
   private requestObservers = new Set<(request: GuardRequestSize) => void>();
   private retryObservers = new Set<(retry: GuardNetworkRetry) => void>();
   private uploadChecks = new Map<GuardUploadCheck, ((threadId: string) => CompactWorkspace | undefined) | undefined>();
-  private readonly secret = randomBytes(24).toString('hex');
+  private readonly secret: string;
   private closed = false;
   private closeJob?: Promise<void>;
   private url = '';
@@ -116,6 +117,8 @@ export class CodexRequestGuard {
   constructor(private options: GuardOptions) {
     this.upstream = new URL(options.upstream);
     if (!['http:', 'https:'].includes(this.upstream.protocol) || this.upstream.username || this.upstream.password || this.upstream.hash) throw new Error('请求保护不支持此上游地址');
+    if (options.route && (!Number.isInteger(options.route.port) || options.route.port < 1 || options.route.port > 65535 || !/^[a-f0-9]{48}$/.test(options.route.secret))) throw new Error('请求保护入口无效');
+    this.secret = options.route?.secret || randomBytes(24).toString('hex');
     this.env = { ...process.env, ...options.env }; this.budget = options.budget ?? codexRequestBudget;
     this.server = http.createServer((req, res) => { void this.handle(req, res); });
     this.server.on('connection', socket => { this.sockets.add(socket); socket.once('close', () => this.sockets.delete(socket)); });
@@ -125,9 +128,13 @@ export class CodexRequestGuard {
   async start() {
     if (this.closed) throw new Error('请求保护已关闭');
     if (this.url) return this.url;
-    await new Promise<void>((resolve, reject) => { this.server.once('error', reject); this.server.listen(0, '127.0.0.1', () => { this.server.off('error', reject); resolve(); }); });
+    await new Promise<void>((resolve, reject) => { this.server.once('error', reject); this.server.listen(this.options.route?.port || 0, '127.0.0.1', () => { this.server.off('error', reject); resolve(); }); });
     this.url = `http://127.0.0.1:${(this.server.address() as import('node:net').AddressInfo).port}/${this.secret}`;
     return this.url;
+  }
+  registration() {
+    if (!this.url) throw new Error('请求保护尚未启动');
+    return { upstream: this.upstream.href, compression: this.options.compression, route: { port: Number(new URL(this.url).port), secret: this.secret } };
   }
   close() {
     if (this.closeJob) return this.closeJob;
@@ -260,7 +267,7 @@ export class CodexRequestGuard {
     return summary;
   }
   private async prepare(bodyBytes: Buffer, encoding: string | undefined, target: URL, headers: http.OutgoingHttpHeaders, signal: AbortSignal, scope: string, cacheable: boolean,
-    options: { workspace?: CompactWorkspace; retainedResults?: ReadonlySet<number> } = {}): Promise<Encoded> {
+    options: { workspace?: CompactWorkspace; retainedResults?: ReadonlySet<number>; nativeCompact?: boolean } = {}): Promise<Encoded> {
     const ready = await encodeGuardBody(bodyBytes, encoding, this.options.compression, this.budget);
     if (ready) { this.cache = this.cache.filter(entry => entry.scope !== scope); return ready; }
     let body: ResponseBody, raw: Buffer;
@@ -272,10 +279,14 @@ export class CodexRequestGuard {
     // Broaden only after the safer level cannot fit. Historical image bytes are
     // never sent to the summarizer; only verified text parts from their results are.
     const conservative = guardHistory(body, 'conservative', options.retainedResults), completed = guardHistory(body, 'completed', options.retainedResults),
-      completedMedia = guardHistory(body, 'completed_media', options.retainedResults);
+      completedMedia = guardHistory(body, 'completed_media', options.retainedResults), compactPruned = options.nativeCompact ? guardHistory(body, 'compact_pruned', options.retainedResults) : undefined;
     const hasSecondLevel = completed.omittedIndices.size > 0 || [...conservative.protectedIndices].some(index => !completed.protectedIndices.has(index));
     const hasThirdLevel = completedMedia.omittedIndices.size > completed.omittedIndices.size || [...completed.protectedIndices].some(index => !completedMedia.protectedIndices.has(index));
-    for (const [level, history] of [['conservative', conservative], ['completed', completed], ['completed_media', completedMedia]] as const) {
+    const hasFourthLevel = !!compactPruned && (compactPruned.omittedIndices.size > completedMedia.omittedIndices.size
+      || [...completedMedia.protectedIndices].some(index => !compactPruned.protectedIndices.has(index)));
+    const levels: [GuardHistoryLevel, ReturnType<typeof guardHistory>][] = [['conservative', conservative], ['completed', completed], ['completed_media', completedMedia]];
+    if (compactPruned && hasFourthLevel) levels.push(['compact_pruned', compactPruned]);
+    for (const [level, history] of levels) {
       if (level === 'completed' && !hasSecondLevel || level === 'completed_media' && !hasThirdLevel) continue;
       const lastCut = history.cuts.at(-1);
       const activeBytes = Buffer.byteLength(JSON.stringify(history.items.slice(history.activeStart)));
@@ -314,7 +325,8 @@ export class CodexRequestGuard {
           fallback = await encodeGuardBody(final, undefined, this.options.compression, this.budget) || fallback;
         }
         // Reserve half the summary budget when a broader level can retain less.
-        if (!summariesLeft || level !== 'completed_media' && hasThirdLevel && summariesLeft <= maxSummaries / 2
+        if (!summariesLeft || level !== 'compact_pruned' && hasFourthLevel && summariesLeft <= maxSummaries / 2
+          || level !== 'completed_media' && hasThirdLevel && summariesLeft <= maxSummaries / 2
           || level === 'conservative' && !hasThirdLevel && hasSecondLevel && summariesLeft <= maxSummaries / 2) break;
         let selected: { end: number; encoded: Encoded } | undefined;
         // Bounded candidate count avoids unbounded compression work for adversarial histories.
@@ -331,8 +343,10 @@ export class CodexRequestGuard {
             const material = history.items.slice(end, cut).flatMap((item, index) => {
               const position = end + index;
               if (history.protectedIndices.has(position)) return [];
-              if (history.omittedIndices.has(position)) return level === 'completed_media' && ['function_call_output', 'custom_tool_call_output'].includes(item?.type) && Array.isArray(item.output)
-                && item.output.some((part: any) => part?.type === 'input_image') ? [redactedMediaSummaryItem(item)] : [];
+              if (history.omittedIndices.has(position)) {
+                const redacted = redactedHistoricalSummaryItem(item);
+                return redacted ? [redacted] : [];
+              }
               return [item];
             });
             if (!material.length) { lo = mid + 1; continue; }
@@ -386,7 +400,7 @@ export class CodexRequestGuard {
       // With current tool results bounded, an older history prefix may now
       // be summarizable. Never re-enter the file fallback from prepare().
       if (count === receipts.length) prepared = await this.prepare(candidate, undefined, target, headers, signal, scope, true,
-        { retainedResults: new Set(receipts.map(receipt => receipt.index)) });
+        { retainedResults: new Set(receipts.map(receipt => receipt.index)), nativeCompact: true });
     }
     if (!prepared) return;
     try { await saveCompactReceipts(workspace, receipts.slice(0, count), signal); }
@@ -446,7 +460,7 @@ export class CodexRequestGuard {
         let prepared: Encoded | undefined;
         try {
           const workspace = compact && typeof session === 'string' ? this.compactWorkspace(session) : undefined;
-          prepared = suffix.startsWith('/responses') ? await this.prepare(body, encoding, this.target('/responses', local.search), headers, controller.signal, scope, !!session, { workspace })
+          prepared = suffix.startsWith('/responses') ? await this.prepare(body, encoding, this.target('/responses', local.search), headers, controller.signal, scope, !!session, { workspace, nativeCompact: compact })
             : await encodeGuardBody(body, encoding, this.options.compression, this.budget);
         } catch (error) {
           // Only a verified local size rejection can schedule recovery. Summary,

@@ -10,11 +10,10 @@ export function LocalWorkspaceNote({ project, groupId, groups, openResults }: { 
   return <div className="personal-side-note"><b>{title}</b>会话和整理成果保存在本机。<button className="text-button" onClick={openResults}>查看个人成果库</button></div>;
 }
 
-export function SidebarProjectItem({ project, selected, select, settings, call, recommendations, pending, conflict, connection, role, count = 0, historical = false }: {
+export function SidebarProjectItem({ project, selected, select, settings, call, recommendations, pending, conflict, connection, role, historical = false }: {
   project: { id: string; name: string }; selected: boolean;
   select: () => void; settings: () => void; call: WorkbenchAPI['call'];
-  connection?: React.ReactNode; recommendations?: () => void; pending?: number; conflict?: boolean; role?: GroupRole;
-  count?: number; historical?: boolean;
+  connection?: React.ReactNode; recommendations?: () => void; pending?: number; conflict?: boolean; role?: GroupRole; historical?: boolean;
 }) {
   const detailsId = 'project-controls-' + project.id;
   return <div className={'workgroup-project-item' + (selected ? ' is-selected' : '')}>
@@ -22,7 +21,6 @@ export function SidebarProjectItem({ project, selected, select, settings, call, 
       <button className={'workgroup-project' + (selected ? ' selected' : '')} data-project-id={project.id} aria-pressed={selected} onClick={select}>
         <SquareKanban size={14} aria-hidden="true"/><span title={project.name}>{project.name}</span>
       </button>
-      <span className="project-session-count" title="未关闭的工作会话（含子会话）" aria-label={`${count} 个未关闭会话`}>{count}</span>
       {role && role !== 'member' && <span className="badge">{groupRoleLabels[role]}</span>}
       {connection}
       <button className="icon project-settings-action" title={'项目设置：' + project.name} aria-label={'项目设置：' + project.name} onClick={settings}>{conflict ? <span className="inline-error" title="项目资料有分歧，点击处理">●</span> : <Settings size={14}/>}</button>

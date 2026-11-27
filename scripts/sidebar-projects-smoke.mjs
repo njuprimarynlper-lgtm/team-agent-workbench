@@ -48,12 +48,12 @@ try {
   await settings.focus(); await expect(settings).toHaveCSS('opacity', '1');
   await settings.press('Enter'); await expect(page.locator('#fixture-notice')).toHaveText('项目设置：旧版本本机项目');
   await expect(page.locator('.project-session-panel')).toHaveCount(1);
-  await expect(page.locator('[data-project-id="team"]').locator('..').locator('.project-session-count')).toHaveText('2');
+  await expect(page.locator('.project-session-count')).toHaveCount(0);
   const session = page.locator('[data-session-id="alternative"]');
   await session.dblclick(); await page.getByRole('textbox', { name: '会话名称', exact: true }).fill('重命名验证');
   await page.getByRole('textbox', { name: '会话名称', exact: true }).press('Enter'); await expect(session).toContainText('重命名验证');
   await session.click({ button: 'right' }); await page.getByRole('menuitem', { name: '关闭会话', exact: true }).click();
-  await expect(session).toHaveCount(0); await expect(page.locator('[data-project-id="team"]').locator('..').locator('.project-session-count')).toHaveText('1');
+  await expect(session).toHaveCount(0); await expect(page.locator('.project-session-count')).toHaveCount(0);
   await expect(page.getByRole('button', { name: '已关闭会话（1）', exact: true })).toBeVisible();
   await page.getByRole('button', { name: '展开会话菜单：量化转换方案比较', exact: true }).click();
   await page.getByRole('button', { name: '＋ 创建子会话', exact: true }).click(); await expect(page.locator('#fixture-notice')).toContainText('创建子会话：');
@@ -119,6 +119,6 @@ try {
   await page.locator('.sidebar').screenshot({ path: path.join(output, 'sidebar.png') });
   await page.screenshot({ path: path.join(output, 'conversation-and-projects.png') });
   assert.deepEqual(errors, []);
-  console.log('PASS: separated project/session selection, counts, rename/close/child actions, date/time, live timer/disclosure, compact rows, three widths, keyboard settings, project connection and AI controls.');
+  console.log('PASS: separated project/session selection, no project session counts, rename/close/child actions, date/time, live timer/disclosure, compact rows, three widths, keyboard settings, project connection and AI controls.');
   console.log(path.join(output, 'sidebar.png'));
 } finally { await browser.close(); }

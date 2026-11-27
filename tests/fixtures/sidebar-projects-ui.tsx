@@ -57,7 +57,7 @@ function Fixture() {
       <div className="workgroup-list" aria-label="项目列表" style={{ height: 236 }}>
         <PersonalSection groups={[{ id: 'notes', name: '资料研究' }]} sessions={personal} active={selected === 'personal'} selected="" select={() => select('personal')} move={() => {}} call={call} changed={async () => {}}/>
         {projects.map(project => <section className="workgroup project-card" key={project.id}>
-          <SidebarProjectItem count={project.id === 'team' ? sessions.filter(s => !s.closedAt).length + (many ? 40 : 0) : project.id === 'research' ? 1 : 0} project={project} selected={selected === project.id} select={() => select(project.id)} settings={() => setNotice('项目设置：' + project.name)} role={project.id === 'team' ? 'creator' : 'member'} call={call} pending={pending} recommendations={() => setNotice('AI推荐：' + project.name)} connection={<ProjectConnectionEntry local={project.id === 'legacy'} connected={project.id === 'team'} open={() => setNotice('中央节点：' + project.name)}/>}/>
+          <SidebarProjectItem project={project} selected={selected === project.id} select={() => select(project.id)} settings={() => setNotice('项目设置：' + project.name)} role={project.id === 'team' ? 'creator' : 'member'} call={call} pending={pending} recommendations={() => setNotice('AI推荐：' + project.name)} connection={<ProjectConnectionEntry local={project.id === 'legacy'} connected={project.id === 'team'} open={() => setNotice('中央节点：' + project.name)}/>}/>
         </section>)}
         <section className="workgroup project-card"><div className="workgroup-title"><b>尚未完善的项目资料</b></div><p>项目资料待完善</p><button className="text-button">完善项目资料</button></section>
       </div>

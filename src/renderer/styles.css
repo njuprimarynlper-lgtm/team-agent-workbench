@@ -259,3 +259,4 @@
 .project-connection-entry:hover { background:var(--surface-hover, #eef1f5); }
 .project-connection-state { margin-left:auto; white-space:nowrap; font-size:11px; }
 .project-connection-state.is-connected { color:#25774b; }
+.account-draft-warning { bottom:102px; background:#653d28; border-color:#906044; }

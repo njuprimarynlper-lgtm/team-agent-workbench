@@ -20,9 +20,51 @@ test('input subscribers are session/account scoped and synchronous; late save fa
   const latest = input('中文输入完成'); a.write('session', latest, async () => {});
   reject(Error('旧写入失败')); await tick();
   assert.equal(a.read('session'), latest); assert.equal(a.error('session'), ''); assert.equal(b.read('session').text, '');
-  a.write('session', latest, async () => { throw Error('磁盘不可用'); }); await tick();
+  let diskAvailable = false;
+  a.write('session', latest, async () => { if (!diskAvailable) throw Error('磁盘不可用'); }); await tick();
   assert.match(a.error('session'), /磁盘不可用/); assert.equal(a.read('session'), latest);
+  diskAvailable = true;
   await a.flush('session', async () => {}); assert.equal(a.error('session'), '');
+});
+
+test('login-transition input failures retry silently before flushing or showing an alert', async () => {
+  const drafts = new SessionInputDrafts(); let writes = 0, flushes = 0;
+  drafts.write('session', input('切换中输入'), async () => { if (++writes === 1) throw Error('正在登录，请等待账号切换完成'); });
+  await tick(); assert.equal(drafts.error('session'), '');
+  await drafts.flush('session', async () => { flushes++; });
+  assert.equal(writes, 2); assert.equal(flushes, 1); assert.equal(drafts.error('session'), '');
+  let attempts = 0;
+  await drafts.flush('other', async () => { if (++attempts === 1) throw Error('正在登录，请等待账号切换完成'); });
+  assert.equal(attempts, 2); assert.equal(drafts.error('other'), '');
+  await assert.rejects(drafts.flush('other', async () => { throw Error('窗口正在关闭，请等待完成'); }), /窗口正在关闭/);
+  assert.equal(drafts.error('other'), '');
+});
+
+test('a newer edit cancels an older login retry', async () => {
+  const drafts = new SessionInputDrafts(); let staleWrites = 0;
+  drafts.write('session', input('旧输入'), async () => { staleWrites++; throw Error('正在登录，请等待账号切换完成'); });
+  drafts.write('session', input('新输入'), async () => {});
+  await drafts.flush('session', async () => {});
+  await new Promise(resolve => setTimeout(resolve, 350));
+  assert.equal(staleWrites, 1); assert.equal(drafts.read('session').text, '新输入'); assert.equal(drafts.error('session'), '');
+});
+
+test('account changes and disk failures remain visible without discarding the latest draft', async () => {
+  const reported: string[] = [], drafts = new SessionInputDrafts({}, (_id, error) => reported.push(error)); let writes = 0;
+  const latest = input('必须保留的草稿');
+  drafts.write('session', latest, async () => {
+    if (++writes === 1) throw Error('正在登录，请等待账号切换完成');
+    throw Error('账号已改变，输入未写入其他账号；请切回原账号重试');
+  });
+  await assert.rejects(drafts.flush('session', async () => {}), /账号已改变/);
+  assert.equal(writes, 2); assert.match(drafts.error('session'), /账号已改变/);
+  assert.equal(drafts.read('session'), latest);
+  drafts.retainUnsettled(); assert.equal(drafts.read('session'), latest);
+  assert.match(reported.at(-1)!, /账号已改变/);
+  drafts.write('session', latest, async () => { throw Error('磁盘不可用'); });
+  await tick(); assert.match(drafts.error('session'), /磁盘不可用/);
+  drafts.write('saved', input('已保存'), async () => {}); await tick();
+  drafts.retainUnsettled(); assert.equal(drafts.read('saved').text, '');
 });
 
 test('isolated composers preserve optimistic failure recovery and never overwrite a newer draft', async () => {
@@ -97,9 +139,12 @@ test('failed input save preserves the old file and latest in-memory text; an exp
 test('the global save status follows failed drafts in this account and clears only after a durable retry', async () => {
   const drafts = new SessionInputDrafts(), otherAccount = new SessionInputDrafts();
   let notifications = 0; const stop = drafts.subscribeStatus(() => notifications++);
-  drafts.write('s', input('保留草稿'), async () => { throw Object.assign(Error('ENOSPC'), { code: 'ENOSPC' }); }); await tick();
+  let diskAvailable = false;
+  const save = async () => { if (!diskAvailable) throw Object.assign(Error('ENOSPC'), { code: 'ENOSPC' }); };
+  drafts.write('s', input('保留草稿'), save); await tick();
   assert.equal(drafts.unsavedCount(), 1); assert.equal(otherAccount.unsavedCount(), 0); assert(notifications > 0);
-  await assert.rejects(drafts.flush('s', async () => { throw Object.assign(Error('ENOSPC'), { code: 'ENOSPC' }); }));
+  await assert.rejects(drafts.flush('s', save));
   assert.equal(drafts.unsavedCount(), 1); assert.equal(drafts.read('s').text, '保留草稿');
-  await drafts.flush('s', async () => {}); assert.equal(drafts.unsavedCount(), 0); stop();
+  diskAvailable = true;
+  await drafts.flush('s', save); assert.equal(drafts.unsavedCount(), 0); stop();
 });

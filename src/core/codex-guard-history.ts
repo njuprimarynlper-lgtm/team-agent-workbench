@@ -8,7 +8,7 @@ const plainMessage = (item: any) => item && (!item.type || item.type === 'messag
   && !item.metadata && !item.annotations?.length;
 const callTypes = new Set(['function_call', 'custom_tool_call']);
 const resultTypes = new Set(['function_call_output', 'custom_tool_call_output']);
-export type GuardHistoryLevel = 'conservative' | 'completed' | 'completed_media';
+export type GuardHistoryLevel = 'conservative' | 'completed' | 'completed_media' | 'compact_pruned';
 const textOnlyToolOutput = (item: any) => Array.isArray(item.output) && item.output.every((part: any) => part && ['text', 'input_text', 'output_text'].includes(part.type)
   && typeof part.text === 'string' && !part.annotations?.length && Object.keys(part).every(key => ['type', 'text', 'annotations'].includes(key)));
 const mediaPart = (part: any) => part && part.type === 'input_image' && typeof part.image_url === 'string'
@@ -16,6 +16,15 @@ const mediaPart = (part: any) => part && part.type === 'input_image' && typeof p
   && Object.keys(part).every(key => ['type', 'image_url', 'detail'].includes(key));
 const mediaMetadataOnly = (metadata: unknown) => metadata === undefined || !!metadata && typeof metadata === 'object' && !Array.isArray(metadata)
   && Object.entries(metadata).every(([key, value]) => ['turn_id', 'create_time'].includes(key) && (typeof value === 'string' || typeof value === 'number'));
+const historicalUserImage = (item: any) => item?.type === 'message' && item.role === 'user' && Array.isArray(item.content)
+  && item.content.some(mediaPart) && item.content.every((part: any) => mediaPart(part) || part && part.type === 'input_text'
+    && typeof part.text === 'string' && !part.annotations?.length && Object.keys(part).every(key => ['type', 'text', 'annotations'].includes(key)))
+  && (item.internal_chat_message_metadata_passthrough === undefined || !!item.internal_chat_message_metadata_passthrough
+    && typeof item.internal_chat_message_metadata_passthrough === 'object' && !Array.isArray(item.internal_chat_message_metadata_passthrough)
+    && Object.entries(item.internal_chat_message_metadata_passthrough).every(([key, value]) =>
+      ['turn_id', 'create_time'].includes(key) ? typeof value === 'string' || typeof value === 'number'
+        : ['content_item_kinds', 'content_item_metadata'].includes(key) && Array.isArray(value)))
+  && Object.keys(item).every(key => ['type', 'id', 'role', 'content', 'internal_chat_message_metadata_passthrough'].includes(key));
 const completedMediaToolOutput = (item: any) => resultTypes.has(item?.type) && typeof item.call_id === 'string'
   && Array.isArray(item.output) && item.output.some(mediaPart)
   && item.output.every((part: any) => mediaPart(part) || part && ['text', 'input_text', 'output_text'].includes(part.type)
@@ -30,11 +39,23 @@ const noReadableReasoningSummary = (summary: unknown) => summary === undefined |
   && typeof part.text === 'string' && !part.text.trim() && Object.keys(part).every(key => ['type', 'text'].includes(key)));
 const reasoningTurnMetadataOnly = (metadata: unknown) => metadata === undefined || !!metadata && typeof metadata === 'object' && !Array.isArray(metadata)
   && Object.keys(metadata).every(key => key === 'turn_id') && (metadata as any).turn_id !== undefined && typeof (metadata as any).turn_id === 'string';
-const opaqueCompletedReasoning = (item: any) => item?.type === 'reasoning' && typeof item.encrypted_content === 'string'
-  && noReadableReasoningSummary(item.summary)
+const completedReasoning = (item: any) => item?.type === 'reasoning' && typeof item.encrypted_content === 'string'
+  && (item.summary === undefined || Array.isArray(item.summary) && item.summary.every((part: any) => part?.type === 'summary_text'
+    && typeof part.text === 'string' && Object.keys(part).every(key => ['type', 'text'].includes(key))))
   && reasoningTurnMetadataOnly(item.internal_chat_message_metadata_passthrough)
   && (item.status === undefined || item.status === 'completed')
   && Object.keys(item).every(key => ['type', 'id', 'status', 'summary', 'encrypted_content', 'internal_chat_message_metadata_passthrough'].includes(key));
+const opaqueCompletedReasoning = (item: any) => completedReasoning(item) && noReadableReasoningSummary(item.summary);
+
+export function redactedHistoricalSummaryItem(item: any) {
+  if (completedMediaToolOutput(item)) return redactedMediaSummaryItem(item);
+  if (historicalUserImage(item)) return { role: 'user', content: [...item.content.filter((part: any) => !mediaPart(part)),
+    { type: 'input_text', text: `[${item.content.filter(mediaPart).length} historical image(s) omitted from compact summary]` }] };
+  if (completedReasoning(item)) {
+    const summary = item.summary?.map((part: any) => part.text).filter((value: string) => value.trim());
+    if (summary?.length) return { type: 'reasoning_summary', summary };
+  }
+}
 
 /** Only closed tool groups may be crossed, including results arriving after other messages. */
 export function guardHistory(body: ResponseBody, level: GuardHistoryLevel = 'conservative', retainedResults?: ReadonlySet<number>) {
@@ -53,7 +74,8 @@ export function guardHistory(body: ResponseBody, level: GuardHistoryLevel = 'con
     }
     // Broader levels may discard only opaque reasoning from completed turns.
     // It is never sent to the summarizer, which cannot interpret ciphertext.
-    if (level !== 'conservative' && index < activeStart && opaqueCompletedReasoning(item)) omittedIndices.add(index);
+    if (level === 'compact_pruned' && index < activeStart && (completedReasoning(item) || historicalUserImage(item))) omittedIndices.add(index);
+    else if (level !== 'conservative' && index < activeStart && opaqueCompletedReasoning(item)) omittedIndices.add(index);
     else if (!(plainMessage(item) && !(item.role === 'user' && /<\/?[a-z_][^>]*>/i.test(text(item)))) && !callTypes.has(item?.type) && !resultTypes.has(item?.type)) protectedIndices.add(index);
   });
   items.forEach((item, index) => {
@@ -61,7 +83,7 @@ export function guardHistory(body: ResponseBody, level: GuardHistoryLevel = 'con
     const call = calls.get(item.call_id);
     if (!call || call.start >= index) throw new Error('工具结果缺少完整的调用记录，原推理请求未上传');
     call.end = index; call.results.push(index);
-    if (level === 'completed_media' && index < activeStart && completedMediaToolOutput(item)) omittedIndices.add(index);
+    if ((level === 'completed_media' || level === 'compact_pruned') && index < activeStart && completedMediaToolOutput(item)) omittedIndices.add(index);
     else if (typeof item.output !== 'string' && !(level !== 'conservative' && index < activeStart && textOnlyToolOutput(item))) protectedIndices.add(index);
   });
   let latestStart = activeStart;

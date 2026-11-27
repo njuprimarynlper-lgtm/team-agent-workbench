@@ -33,6 +33,7 @@ test('a project row displays its role and controls without a second group headin
   }));
   assert.match(html, /创建者/); assert.match(html, /data-project-id="local-project"/);
   assert.match(html, /aria-label="项目设置：算法研究"/);
+  assert.doesNotMatch(html, /project-session-count|未关闭会话/);
   assert.doesNotMatch(html, /工作组|未关联工作组|workgroup-title/);
 });
 

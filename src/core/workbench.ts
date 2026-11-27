@@ -301,7 +301,10 @@ export class Workbench {
     logsFor(root).on('pressure', this.logPressure);
     logsFor(root).on('trace-incomplete', this.traceIncomplete);
     this.assignmentUploads = new AssignmentUploads(root);
-    this.store = new Store(root); this.observeFullRecordSaves(); this.remote = new SharedFiles(() => this.broadcast()); this.remote.setProjectAccess(id => this.connectedProjects.has(id)); this.queue = new TransferQueue(this.store, this.remote, () => this.broadcast());
+    this.store = new Store(root); this.observeFullRecordSaves();
+    this.codexDesktop.configureRequestGuard?.(() => ({ enabled: this.store.settings.codexRequestGuard ?? true,
+      certificateFile: this.store.settings.codexCaCertificate || undefined }));
+    this.remote = new SharedFiles(() => this.broadcast()); this.remote.setProjectAccess(id => this.connectedProjects.has(id)); this.queue = new TransferQueue(this.store, this.remote, () => this.broadcast());
     this.inputQueue = new SessionInputQueue({
       setDraft: (id, draft) => { const side = [...this.sideChats.values()].find(entry => entry.view.session.id === id); if (side) { side.view.input = draft; side.view.draft = draft.text; side.view.pendingReferences = draft; } else this.store.inputs[id] = draft; },
       session: id => this.composerSession(id), save: () => this.store.save(), changed: () => this.broadcast(),

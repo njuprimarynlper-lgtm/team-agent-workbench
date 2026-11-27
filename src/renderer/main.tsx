@@ -208,6 +208,8 @@ function ConclusionMatchModal({ matches, close, confirm, skip }: { matches: Conc
 }
 function App() {
   const [state, setState] = useState<Snapshot>(), [error, setError] = useState('');
+  const [draftErrors, setDraftErrors] = useState<Record<string, { account: string; message: string }>>({});
+  const accountDrafts = useRef(new Map<string, SessionInputDrafts>()), previousAccount = useRef('');
   const stateRef = useRef<Snapshot | undefined>(undefined);
   const forceFullSnapshot = useRef(false);
   stateRef.current = state;
@@ -236,15 +238,32 @@ function App() {
     });
     return () => { events.cancel(); unsubscribe(); };
   }, []);
-  if (!state) return <div className="boot"><Layers size={34}/><p>{error || '正在启动团队工作台…'}</p>{error && <><button className="secondary" onClick={() => void refresh()}>重试启动</button><ErrorLogLink message={error}/></>}</div>;
   // A saved profile can change before login finishes writing its local snapshot.
   // Keep the login dialog mounted until that transition has committed.
-  if (!state.accountChanging) viewAccount.current = snapshotAccountKey(state);
+  if (state && !state.accountChanging) viewAccount.current = snapshotAccountKey(state);
+  const account = viewAccount.current;
+  useEffect(() => {
+    if (previousAccount.current !== account) accountDrafts.current.get(previousAccount.current)?.retainUnsettled();
+    previousAccount.current = account;
+  }, [account]);
+  if (!state) return <div className="boot"><Layers size={34}/><p>{error || '正在启动团队工作台…'}</p>{error && <><button className="secondary" onClick={() => void refresh()}>重试启动</button><ErrorLogLink message={error}/></>}</div>;
   // Remount the entire account view: selections, dialogs, previews and callbacks
   // from the previous account must not become state in the next account's view.
-  return <><AccountWorkspace key={viewAccount.current} state={state} refresh={refresh}/>{error && <div className="toast" role="alert" style={{ bottom: 'auto', top: 60, zIndex: 1200 }}><span>{error}</span><button className="secondary compact" onClick={() => void refresh()}>重新读取状态</button><ErrorLogLink message={error}/></div>}</>;
+  let inputDrafts = accountDrafts.current.get(account);
+  if (!inputDrafts) {
+    inputDrafts = new SessionInputDrafts({}, (id, message) => setDraftErrors(current => {
+      const next = { ...current }, key = account + ':' + id;
+      if (message) next[key] = { account, message }; else delete next[key];
+      return next;
+    }));
+    accountDrafts.current.set(account, inputDrafts);
+  }
+  const otherAccountError = Object.values(draftErrors).find(value => value.account !== account);
+  return <><AccountWorkspace key={account} state={state} refresh={refresh} inputDrafts={inputDrafts}/>
+    {error && <div className="toast" role="alert" style={{ bottom: 'auto', top: 60, zIndex: 1200 }}><span>{error}</span><button className="secondary compact" onClick={() => void refresh()}>重新读取状态</button><ErrorLogLink message={error}/></div>}
+    {otherAccountError && <div className="toast account-draft-warning" role="alert">另一个账号的输入尚未保存，草稿暂存在当前窗口。请切回原账号重试。{otherAccountError.message}</div>}</>;
 }
-function AccountWorkspace({ state, refresh }: { state: Snapshot; refresh: () => Promise<void> }) {
+function AccountWorkspace({ state, refresh, inputDrafts }: { state: Snapshot; refresh: () => Promise<void>; inputDrafts: SessionInputDrafts }) {
   const [questionPanel, setQuestionPanel] = useState('session');
   const [interactionTab, setInteractionTab] = useState<InteractionTab | ''>('');
   const openInteraction = (tab: InteractionTab) => { setInteractionTab(tab); setPreview(undefined); };
@@ -266,7 +285,7 @@ function AccountWorkspace({ state, refresh }: { state: Snapshot; refresh: () => 
   const [passwordOpen, setPasswordOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false); const [betaOpen, setBetaOpen] = useState(false); const [connectOpen, setConnectOpen] = useState(false); const [newOpen, setNewOpen] = useState(false); const [nativeProvider, setNativeProvider] = useState<'codex' | 'cursor' | ''>('');
   const [logsOpen, setLogsOpen] = useState(false);
-  const [busy, setBusy] = useState(false); const localInputs = useRef<Record<string, SessionInput>>({}); const [inputDrafts] = useState(() => new SessionInputDrafts(localInputs.current)); const [sendingIds, setSendingIds] = useState<string[]>([]); const submittingInputs = useRef(new Set<string>()); const swappingQueueDrafts = useRef(new Set<string>()); const matchingInputs = useRef(new Set<string>());
+  const [busy, setBusy] = useState(false); const localInputs = useRef(inputDrafts.inputs); const [sendingIds, setSendingIds] = useState<string[]>([]); const submittingInputs = useRef(new Set<string>()); const swappingQueueDrafts = useRef(new Set<string>()); const matchingInputs = useRef(new Set<string>());
   const [pendingMessages, setPendingMessages] = useState<Record<string, PendingMessage>>({});
   const [failedInputs, setFailedInputs] = useState<Record<string, { input: SessionInput; error: string; uncertain?: boolean }>>({});
   const [handoff, setHandoff] = useState<{ id: string; text: string }>(); const [handoffPickerId, setHandoffPickerId] = useState(''); const [journalId, setJournalId] = useState(''); const [deletingSession, setDeletingSession] = useState<AgentSession>(); const [history, setHistory] = useState<{ id: string; text: string }>();
@@ -442,7 +461,11 @@ function AccountWorkspace({ state, refresh }: { state: Snapshot; refresh: () => 
   useEffect(() => { if (!visibleSessions.some(s => s.id === sessionId)) setSessionId(visibleSessions.find(value => !subsessionParentId(value))?.id || visibleSessions[0]?.id || ''); }, [JSON.stringify(visibleSessions.map(s => s.id))]);
   const currentInput = localInputs.current[sessionId] || state?.inputs[sessionId] || { text: '', sourceIds: [], answers: {}, capabilities: [] };
   const selectedSources = currentInput.sourceIds;
-  const inputAction = (id: string, action: string, payload: unknown) => rawApi.call((isPersonalBinding(state.sessions.find(session => session.id === id)?.binding) ? 'personal:' : '') + action, payload);
+  const inputAction = (id: string, action: string, payload: { id: string; input?: SessionInput }) => {
+    const session = state.sessions.find(item => item.id === id);
+    return rawApi.call((isPersonalBinding(session?.binding) ? 'personal:' : '') + action,
+      { ...payload, expectedAccountKey: session?.binding ? accountIdentity(session.binding) : snapshotAccountKey(state) });
+  };
   const flushInput = (id: string) => inputDrafts.flush(id, () => inputAction(id, 'session.input.flush', { id }));
   useEffect(() => () => { if (sessionId) void flushInput(sessionId).catch(() => {}); }, [sessionId]);
   const editInput = (id: string, patch: Partial<SessionInput>) => {
@@ -668,9 +691,9 @@ function AccountWorkspace({ state, refresh }: { state: Snapshot; refresh: () => 
       {groupsError && <CentralConnectionError message={groupsError} reconnect={() => setCentralLoginRequest(value => value + 1)}/>}
 
       <div className="workgroup-list" id="sidebar-workgroup-list" aria-label="项目列表" ref={workgroupList} style={{ height: sidebarPanes.workgroups }}><PersonalSection groups={personalGroups} sessions={personalSessions.filter(item => item.binding?.project.id === PERSONAL_PROJECT_ID)} active={projectId === PERSONAL_PROJECT_ID} selected={personalGroup} select={groupId => { setProjectId(PERSONAL_PROJECT_ID); setPersonalGroup(groupId); setView('sessions'); }} move={setMoving} call={api.call} changed={refresh}/>
-        {[...localProjects, ...sharedTeamProjects].map(p => <section className="workgroup project-card" key={p.id}><SidebarProjectItem count={projectWorkSessions(state.sessions, p, sharedTeamProjects, localProjects.some(local => local.id === p.id), '*', historicalProjectIds).filter(item => !item.closedAt).length} project={p} role={workspaces.find(w => w.groupName === p.groupName)?.role} connection={<ProjectConnectionEntry local={localProjects.some(local => local.id === p.id)} connected={!!state.projectConnections?.[p.id]?.connected} state={state.projectConnections?.[p.id]} open={() => openProjectConnectionSettings(p.id)}/>} conflict={!!state.projectSync?.[p.id]?.conflict} selected={p.id === projectId} select={() => setProjectId(p.id)} settings={() => { setProjectId(p.id); const profile = localProjects.some(local => local.id === p.id) ? state.personal!.settings.workspaceSnapshot!.profile : teamDirectoryProfile!; setProjectSettings({ id: p.id, contextKey: projectDirectoryKey(profile, p.id) }); }} call={localProjects.some(local => local.id === p.id) ? api.call : rawApi.call} pending={p.id === projectId ? pendingRecommendations(recommendations.inbox) : 0} recommendations={() => openInteraction('recommendations')}/></section>)}
+        {[...localProjects, ...sharedTeamProjects].map(p => <section className="workgroup project-card" key={p.id}><SidebarProjectItem project={p} role={workspaces.find(w => w.groupName === p.groupName)?.role} connection={<ProjectConnectionEntry local={localProjects.some(local => local.id === p.id)} connected={!!state.projectConnections?.[p.id]?.connected} state={state.projectConnections?.[p.id]} open={() => openProjectConnectionSettings(p.id)}/>} conflict={!!state.projectSync?.[p.id]?.conflict} selected={p.id === projectId} select={() => setProjectId(p.id)} settings={() => { setProjectId(p.id); const profile = localProjects.some(local => local.id === p.id) ? state.personal!.settings.workspaceSnapshot!.profile : teamDirectoryProfile!; setProjectSettings({ id: p.id, contextKey: projectDirectoryKey(profile, p.id) }); }} call={localProjects.some(local => local.id === p.id) ? api.call : rawApi.call} pending={p.id === projectId ? pendingRecommendations(recommendations.inbox) : 0} recommendations={() => openInteraction('recommendations')}/></section>)}
         {workspaces.filter(w => !sharedTeamProjects.some(p => p.groupName === w.groupName)).map(w => <section className="workgroup project-card" key={w.groupName}><div className="workgroup-title"><b>{w.groupLabel || w.groupName}</b><span className="spacer"/><button className="icon" aria-label={'项目成员：' + (w.groupLabel || w.groupName)} disabled={!connection?.connected} onClick={() => setEmptyProjectMembers(w.groupName)}><Users size={14}/></button></div>{w.accessError ? <p className="inline-error">{w.accessError}</p> : <><p className="muted small">项目资料待完善</p>{!connection?.connected && <button className="text-button" onClick={() => connectProject(teamDirectoryProfile)}>连接中央节点</button>}{w.canCreateProject && connection?.connected && <button className="text-button" onClick={() => setOnboarding({ groupName: w.groupName!, contextKey: projectSetupIdentity(connection.profile, w.groupName!) })}>完善项目资料</button>}</>}</section>)}
-        <LocalHistoryProjects projects={historicalProjects} sessions={state.sessions} selectedId={projectId} select={id => { setProjectId(id); setView('sessions'); }} settings={id => { setProjectId(id); setProjectSettings({ id, contextKey: projectDirectoryKey(teamDirectoryProfile!, id) }); }} call={rawApi.call}/>
+        <LocalHistoryProjects projects={historicalProjects} selectedId={projectId} select={id => { setProjectId(id); setView('sessions'); }} settings={id => { setProjectId(id); setProjectSettings({ id, contextKey: projectDirectoryKey(teamDirectoryProfile!, id) }); }} call={rawApi.call}/>
       </div>
       {!personal && !historyOnly && SHOW_SIDEBAR_PROJECT_FILES && (project ? <><div className="path-row"><button className="icon" title="上一级" disabled={remoteDir === project.remoteRoot} onClick={() => setRemoteDir(remoteDir.slice(0, remoteDir.lastIndexOf('/')) || project.remoteRoot)}><ArrowLeft size={14}/></button><span title={remoteDir}>{remoteDir.replace(project.remoteRoot, '') || '/'}</span><button className="icon" title="上传文件到当前目录" onClick={() => void run(async () => { const count = await api.call<number>('remote.upload', { projectId, folder: remoteDir }); if (count > 0) { setNotice('文件已加入上传队列'); setView('transfers'); } })}><Upload size={15}/></button></div><label className="search"><Search size={14}/><input placeholder="筛选当前目录" value={search} onChange={e => setSearch(e.target.value)}/></label><div className="file-list" id="sidebar-file-list" ref={fileList} style={{ height: sidebarPanes.files }}>{fileError && <CentralConnectionError message={fileError} reconnect={openCentralPanel}/> }{!loadingFiles && !entries.length && !fileError && <div className="muted small pad">此目录还没有文件</div>}{entries.filter(f => f.name.toLowerCase().includes(search.toLowerCase())).map(f => <button key={f.path} className={'file-row ' + (preview?.path === f.path ? 'selected' : '')} onClick={() => void openFile(f)} title={f.path}>{f.kind === 'directory' ? <Folder size={17}/> : <FileText size={17}/>}<span>{f.name}</span>{f.kind === 'directory' ? <ChevronRight size={13}/> : <small>{bytes(f.size)}</small>}</button>)}</div><SidebarSplitter label="调整项目文件高度" controls="sidebar-file-list" value={sidebarPanes.files} fallback={DEFAULT_SIDEBAR_PANES.files} resize={(height, persist) => resizeSidebarPane('files', height, persist)} begin={event => beginSidebarResize('files', event)}/></> : <div className="remote-empty"><Server size={29}/><p>{connection?.connected ? groupsError ? '项目列表读取失败' : workspaces.length ? '选择项目' : '还没有加入项目' : '连接后显示项目'}</p>{connection?.connected && !groupsError && !workspaces.length && <span>请联系项目创建者添加此账号。<br/>加入后点击上方刷新即可。</span>}{connection?.connected && !teamProjects.length && <button className="primary" onClick={startProjectCreate}>创建项目</button>}{!connection?.connected && <button className="text-button central-connection-link" onClick={openCentralPanel}>查看连接</button>}</div>)}
       </div>

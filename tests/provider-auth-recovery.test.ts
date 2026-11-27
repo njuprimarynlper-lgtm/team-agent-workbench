@@ -5,12 +5,45 @@ import os from 'node:os';
 import path from 'node:path';
 import { renderToStaticMarkup } from 'react-dom/server';
 import React from 'react';
-import { authFailure, inspectAuth, codexLoginStatus } from '../src/core/provider-auth';
+import { authFailure, authReady, inspectAuth, codexLoginStatus, cursorAuth } from '../src/core/provider-auth';
 import { ProviderAuthPanel } from '../src/renderer/provider-auth';
 import type { WorkbenchAPI } from '../src/shared/types';
 // @ts-expect-error Local CLI protocol fixture, never starts a real model.
 import { authLauncher } from './fixtures/auth-launcher.mjs';
 const ssrApi = { call: async () => { throw Error('SSR must not call the desktop API'); }, subscribe: () => () => {} } as WorkbenchAPI;
+
+test('Cursor account identity falls back from email to name and user ID', () => {
+  for (const [userInfo, expected] of [
+    [{ email: 'fake@example.com', firstName: 'Example', lastName: 'User', userId: 'user_fixture' }, 'fake@example.com'],
+    [{ firstName: 'Example', lastName: 'User', userId: 'user_fixture' }, 'Example User'],
+    [{ lastName: 'User' }, 'User'],
+    [{ userId: 'user_fixture' }, 'Cursor 用户 user_fixture'],
+  ] as const) {
+    const auth = cursorAuth(JSON.stringify({ status: 'authenticated', isAuthenticated: true, userInfo }), 0);
+    assert.equal(auth.status, 'authenticated'); assert.equal(auth.identity, expected);
+    const html = renderToStaticMarkup(React.createElement(ProviderAuthPanel, { provider: 'cursor', auth, autoCheck: false }));
+    assert(html.includes(expected)); assert(!html.includes('CLI 未提供账号名称'));
+  }
+});
+
+test('Cursor login remains confirmed when the CLI omits account identity', () => {
+  for (const userInfo of [undefined, {}, { email: '\u001bPRIVATE_FIXTURE_TOKEN', firstName: '\n', userId: '\u0000' }]) {
+    const auth = cursorAuth(JSON.stringify({ status: 'authenticated', isAuthenticated: true, userInfo, message: 'Logged in (user details not available)' }), 0);
+    assert.equal(auth.status, 'authenticated'); assert.equal(authReady(auth), true);
+    assert.equal(auth.identity, undefined); assert(!auth.verifiedLocally);
+    const html = renderToStaticMarkup(React.createElement(ProviderAuthPanel, { provider: 'cursor', auth, autoCheck: false }));
+    assert.match(html, /已登录/); assert.match(html, /无需重复登录/);
+    assert(!html.includes('CLI 未提供账号名称')); assert(!html.includes('PRIVATE_FIXTURE_TOKEN'));
+  }
+});
+
+test('Cursor account lookup failure preserves saved login and displays a safe diagnostic', () => {
+  const auth = cursorAuth(JSON.stringify({ status: 'authenticated', isAuthenticated: true, message: 'Logged in (unable to fetch user details) PRIVATE_FIXTURE_TOKEN' }), 0);
+  assert.equal(auth.status, 'authenticated'); assert.equal(authReady(auth), true); assert.equal(auth.verifiedLocally, true);
+  const html = renderToStaticMarkup(React.createElement(ProviderAuthPanel, { provider: 'cursor', auth, autoCheck: false }));
+  assert.match(html, /已保存登录/); assert.match(html, /无法读取在线账号信息/); assert.match(html, /重新检测/);
+  assert(!html.includes('CLI 未提供账号名称')); assert(!html.includes('PRIVATE_FIXTURE_TOKEN'));
+});
 
 async function fixture(state: Record<string, unknown>) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'wb-auth-recovery-'));

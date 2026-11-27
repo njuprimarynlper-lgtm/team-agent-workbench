@@ -338,6 +338,58 @@ test('completed historical image tool results are redacted only at the last leve
   assert.deepEqual(body.input, input, 'saved native history is unchanged');
 }, { compression: true }));
 
+test('native compact alone summarizes old user images and readable reasoning without uploading their payloads', () => fixture(async ({ url, received, guard }) => {
+  const image = randomBytes(580_000).toString('base64');
+  const ciphers = Array.from({ length: 90 }, () => randomBytes(7_000).toString('base64'));
+  const old = ciphers.flatMap((cipher, index) => [msg('user', text(`old task ${index}`)),
+    { type: 'reasoning', id: `reasoning-${index}`, summary: [{ type: 'summary_text', text: `old finding ${index}` }], encrypted_content: cipher,
+      internal_chat_message_metadata_passthrough: { turn_id: `old-${index}` } }, msg('assistant', text(`old answer ${index}`))]);
+  const media = { type: 'message', id: 'old-user-image', role: 'user', content: [{ type: 'input_text', text: 'Inspect this old image.' },
+    { type: 'input_image', image_url: image }, { type: 'input_text', text: 'The inspection is complete.' }],
+    internal_chat_message_metadata_passthrough: { turn_id: 'old-image', create_time: 123, content_item_kinds: [], content_item_metadata: [] } };
+  const latest = msg('user', text('LATEST_KEEP'));
+  const body = { model: 'test', instructions: 'KEEP_SYSTEM', input: [msg('developer', text('KEEP_DEVELOPER')), media,
+    msg('assistant', text('Image inspected.')), ...old, latest] };
+  const previous = guardHistory(body, 'completed_media');
+  const pruned = guardHistory(body, 'compact_pruned');
+  assert(previous.protectedIndices.has(1));
+  assert(pruned.omittedIndices.has(1));
+  assert(pruned.omittedIndices.has(4));
+  assert(pruned.protectedIndices.has(0));
+  assert.equal(await encodeGuardBody(json(replaceGuardHistory(body, previous, previous.cuts.at(-1)!, 'old summary', false)), undefined, true), undefined);
+  assert.equal((await request(url, json(body))).status, 400, 'ordinary inference must not discard historical user media');
+  assert.equal(received.length, 0);
+  const result = await request(url + '/compact', json(body));
+  assert.equal(result.status, 200, result.body.toString());
+  assert(guard.stats.summaries > 0);
+  assert(received.every(item => item.bytes.length < codexRequestBudget));
+  const helpers = received.slice(0, -1).map(item => JSON.stringify(item.value));
+  assert(helpers.some(value => value.includes('Inspect this old image.') && value.includes('historical image(s) omitted')));
+  assert(helpers.some(value => value.includes('old finding 0')));
+  assert(helpers.every(value => !value.includes(image) && !value.includes(ciphers[0]) && !value.includes('encrypted_content')));
+  const final = received.at(-1)!.value;
+  assert.deepEqual(final.input[0], body.input[0]);
+  assert.deepEqual(final.input.at(-1), latest);
+  assert(!JSON.stringify(final).includes(image));
+  assert(!JSON.stringify(final).includes(ciphers[0]));
+  assert.deepEqual(body.input[1], media, 'the original native history remains untouched');
+}, { compression: true }));
+
+test('compact pruning retains unknown metadata and active media or reasoning', () => {
+  const unknownImage = { type: 'message', role: 'user', content: [{ type: 'input_image', image_url: 'OLD' }],
+    internal_chat_message_metadata_passthrough: { safety_flag: true } };
+  const unknownReasoning = { type: 'reasoning', encrypted_content: 'OLD', summary: [],
+    internal_chat_message_metadata_passthrough: { turn_id: 'old', safety_flag: true } };
+  const active = msg('user', [{ type: 'input_image', image_url: 'ACTIVE' }]);
+  const body = { input: [unknownImage, unknownReasoning, msg('assistant', text('done')), active,
+    { type: 'reasoning', encrypted_content: 'ACTIVE', summary: [], internal_chat_message_metadata_passthrough: { turn_id: 'active' } }] };
+  const parsed = guardHistory(body, 'compact_pruned');
+  assert(parsed.protectedIndices.has(0));
+  assert(parsed.protectedIndices.has(1));
+  assert(parsed.protectedIndices.has(3));
+  assert(parsed.protectedIndices.has(4));
+});
+
 test('first-level repair keeps completed reasoning when it can fit; oversized active turn reports counts and never uploads', () => fixture(async ({ url, received, guard }) => {
   const oldCipher = randomBytes(300).toString('base64');
   const body = { model: 'test', input: [msg('user', text('old task ' + randomBytes(3500).toString('base64'))), msg('assistant', text('first result')),
