@@ -17,8 +17,18 @@ export function isProtectedSessionSource(session: AgentSession, source: SourceFi
   return session.sources.some(item => protectedIds.has(item.id) && sourceIdentity(item) === sourceIdentity(source));
 }
 
+export function isSessionFileAttachment(session: AgentSession, source: SourceFile) {
+  if (isPathReference(source) || source.userAttachment) return true;
+  if (session.scheduledRun?.managed || source.contentRef || source.resultLink) return false;
+  const binding = session.binding;
+  // Plain downloads and older frozen local files predate explicit attachment metadata.
+  if (binding && source.sourcePath.startsWith(`${binding.username}@${binding.host}:${binding.port}/`)) return true;
+  const origin = source.sourcePath.replaceAll('\\', '/');
+  return /^(?:[a-z]:\/|\/)/i.test(origin) && origin.split('/').pop() === source.name;
+}
+
 export function isRemovableSessionReference(session: AgentSession, source: SourceFile) {
-  return !!(isPathReference(source) || source.contentRef || isRecommendationSource(source) || isConclusionSource(source) || isPersonalHandoffSource(source) || isLegacyTeamResultSource(session, source)) && !isProtectedSessionSource(session, source);
+  return !!(isSessionFileAttachment(session, source) || source.contentRef || isRecommendationSource(source) || isConclusionSource(source) || isPersonalHandoffSource(source) || isLegacyTeamResultSource(session, source)) && !isProtectedSessionSource(session, source);
 }
 
 // This is a view, not a deletion: retain frozen files and accepted conversation

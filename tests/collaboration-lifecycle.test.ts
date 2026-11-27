@@ -31,6 +31,25 @@ async function fixture() {
 }
 async function done(transfer: Transfer) { const end = Date.now() + 5000; while (['queued', 'running'].includes(transfer.status)) { if (Date.now() > end) throw new Error('queue stalled'); await new Promise(resolve => setTimeout(resolve, 20)); } }
 
+test('removing a file added from the shared browser leaves the project file available to other sessions', async () => {
+  const x = await fixture();
+  try {
+    const binding = x.alice.remote.binding(x.project.id), file = path.join(x.root, 'notes.txt');
+    const remotePath = binding.project.uploadPath + '/notes.txt';
+    await fs.writeFile(file, 'original shared notes');
+    await x.alice.remote.upload(binding, file, remotePath, () => {});
+    const session = await x.bob.createSession('codex', x.root, x.project.id);
+    const source = await x.bob.attachRemote(session.id, x.project.id, remotePath);
+    await x.bob.saveInput(session.id, { text: '继续', sourceIds: [source.id], answers: {} });
+    await x.bob.detachPendingSource(session.id, source.id);
+    assert(!session.sources.some(item => item.id === source.id));
+    assert.deepEqual(x.bob.store.inputs[session.id].sourceIds, []);
+    const other = await x.bob.createSession('codex', x.root, x.project.id);
+    const addedAgain = await x.bob.attachRemote(other.id, x.project.id, remotePath);
+    assert.equal(await fs.readFile(addedAgain.localPath, 'utf8'), 'original shared notes');
+  } finally { await x.close(); }
+});
+
 test('retracting an unsent team result removes the session reference but retains the personal copy and records the reversal', async () => {
   const x = await fixture();
   try {

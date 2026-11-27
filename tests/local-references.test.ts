@@ -53,6 +53,53 @@ test('a previously sent path can be selected again for a new round, and removing
     await f.wb.detachPendingSource(f.session.id, source.id);
     assert.equal(f.session.sources.length, 1); assert.equal(f.session.messages[0].text, input.text);
     assert.deepEqual(f.wb.store.inputs[f.session.id].sourceIds, []); assert.equal(await fs.readFile(f.file, 'utf8'), 'original');
+    f.session.nativeId = 'new-thread';
+    assert.deepEqual(pendingComposerReferences(f.session, []), [], 'a detached attachment stays off the composer after a native thread change');
+    const [again] = await f.wb.attachLocal(f.session.id, [f.file]);
+    assert.equal(again.id, source.id);
+    assert.equal(pendingComposerReferences(f.session, [again.id])[0].selected, true);
+  } finally { await f.close(); }
+});
+
+test('removing a pending attachment preserves the same file in an already queued message', async () => {
+  const f = await fixture();
+  try {
+    const [source] = await f.wb.attachLocal(f.session.id, [f.file]);
+    const queued = { text: 'queued earlier', sourceIds: [source.id], answers: {} };
+    f.session.inputQueue = { items: [{ id: randomUUID(), state: 'queued', input: queued }], paused: true };
+    f.wb.store.inputs[f.session.id] = { ...queued, text: 'new draft' };
+    await f.wb.detachPendingSource(f.session.id, source.id);
+    const draft = f.wb.store.inputs[f.session.id];
+    assert.equal(draft.text, 'new draft'); assert.deepEqual(draft.sourceIds, []);
+    assert.deepEqual(pendingComposerReferences(f.session, draft.sourceIds), []);
+    assert.deepEqual(sessionContext(f.session, draft.text, draft.sourceIds).sources, []);
+    assert.equal(sessionContext(f.session, queued.text, queued.sourceIds).sources[0].id, source.id);
+    const restored = new Workbench(f.wb.store.root, () => {}, () => {});
+    try {
+      await restored.store.init();
+      const session = restored.store.sessions.find(item => item.id === f.session.id)!;
+      assert.deepEqual(pendingComposerReferences(session, restored.store.inputs[session.id].sourceIds), []);
+      assert.deepEqual(session.inputQueue?.items[0].input.sourceIds, [source.id]);
+    } finally { await restored.close(); }
+  } finally { await f.close(); }
+});
+
+test('legacy shared file attachments and frozen local selections can be removed without modifying their originals', async () => {
+  const f = await fixture();
+  try {
+    const binding = f.session.binding!;
+    const remotePath = binding.project.remoteRoot + '/reference.txt';
+    const snapshots = path.join(f.wb.store.sessionDir(f.session.id), 'sources');
+    for (const origin of [f.file, `${binding.username}@${binding.host}:${binding.port}${remotePath}`]) {
+      const source = await freezeFile(f.file, snapshots);
+      source.sourcePath = origin;
+      f.session.sources.push(source);
+      assert.equal(pendingComposerReferences(f.session, [source.id])[0].removable, true);
+      await f.wb.detachPendingSource(f.session.id, source.id);
+      assert.deepEqual(pendingComposerReferences(f.session, []), []);
+      assert.deepEqual(sessionContext(f.session, 'continue', []).sources, []);
+      assert.equal(await fs.readFile(f.file, 'utf8'), 'original');
+    }
   } finally { await f.close(); }
 });
 

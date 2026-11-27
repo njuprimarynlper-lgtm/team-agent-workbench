@@ -22,7 +22,16 @@ for (const edition of ['user', 'admin']) {
       await page.waitForLoadState('domcontentloaded');
       await Promise.race([page.getByRole('button', { name: '跳过', exact: true }).waitFor(), page.getByRole('button', { name: '更多功能', exact: true }).waitFor()]);
       if (await page.getByRole('button', { name: '跳过', exact: true }).isVisible()) await page.getByRole('button', { name: '跳过', exact: true }).click();
-      await page.getByRole('button', { name: '更多功能', exact: true }).click(); await page.getByRole('menuitem', { name: /日志与分析/ }).click();
+      await page.getByRole('button', { name: '更多功能', exact: true }).click();
+      const menu = page.getByRole('menu'), logs = menu.getByRole('menuitem', { name: '日志与分析', exact: true });
+      const transfers = menu.getByRole('menuitem', { name: '传输记录', exact: true });
+      await expect(logs.locator('.rail-more-icon svg')).toBeVisible();
+      for (const selector of ['.rail-more-icon svg', '.rail-more-title', 'small']) {
+        const first = await logs.locator(selector).boundingBox(), next = await transfers.locator(selector).boundingBox();
+        assert(first && next && Math.abs(first.x - next.x) < 1, 'Log menu alignment: ' + selector);
+      }
+      await menu.screenshot({ path: path.join(output, 'user-more-menu.png') });
+      await logs.click();
     }
     else await page.getByRole('button', { name: '日志与分析', exact: true }).click();
     const panel = page.getByRole('dialog', { name: '日志与分析', exact: true }); await expect(panel).toBeVisible();

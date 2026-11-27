@@ -65,7 +65,7 @@ import { modeOption, type SessionMode } from '../shared/session-mode';
 import { codexHome, listNativeSessions as listProviderSessions, nativeRecordAllowed, resolveNativeSession } from './native-sessions';
 import { applyNativeTranscript, nativeTranscriptChanged, readCodexTranscript, readCursorTranscript, sameNativePath } from './native-transcript';
 import { migrateSessionContext, sessionContext } from './session-context';
-import { isProtectedSessionSource, isRemovableSessionReference, sessionWithAvailableReferences } from '../shared/session-result-references';
+import { isProtectedSessionSource, isRemovableSessionReference, isSessionFileAttachment, sessionWithAvailableReferences } from '../shared/session-result-references';
 import { reconcileTeamResultReferences } from './session-result-references';
 import { invalidateContentActivities } from './content-activity-lifecycle';
 import { assertContentReadable, missingContentFiles } from '../shared/content-files-state';
@@ -3243,7 +3243,10 @@ export class Workbench {
         if (!linked.some(item => item.id === existing?.id)) linked.push(existing || source);
       }
       if (s.closedAt) throw new Error('请选择未关闭的工作会话');
-      for (const source of linked) if (!s.sources.some(item => item.id === source.id)) s.sources.push(source);
+      for (const source of linked) {
+        delete source.hiddenFromComposer;
+        if (!s.sources.some(item => item.id === source.id)) s.sources.push(source);
+      }
       await this.store.save(); this.broadcast(); return linked;
     }, false);
   }
@@ -3254,7 +3257,7 @@ export class Workbench {
     this.remote.channel(s.binding);
     const sourceId = randomUUID(), localPath = path.join(s.cwd, '.workbench', 'sources', s.id, sourceId + '-' + safeFilename(path.posix.basename(remotePath)));
     await this.remote.download(binding, remotePath, localPath);
-    const source: SourceFile = { id: sourceId, name: path.posix.basename(remotePath), localPath, sourcePath: `${binding.username}@${binding.host}:${binding.port}${remotePath}`, sha256: await hashFile(localPath), size: (await fs.stat(localPath)).size, fetchedAt: new Date().toISOString() };
+    const source: SourceFile = { id: sourceId, userAttachment: true, name: path.posix.basename(remotePath), localPath, sourcePath: `${binding.username}@${binding.host}:${binding.port}${remotePath}`, sha256: await hashFile(localPath), size: (await fs.stat(localPath)).size, fetchedAt: new Date().toISOString() };
     if (s.closedAt) throw new Error('请选择未关闭的工作会话');
     s.sources.push(source); await this.store.save(); this.broadcast(); return source;
   }
@@ -3341,13 +3344,19 @@ export class Workbench {
       if (isProtectedSessionSource(session, source)) throw new Error('项目说明、任务资料或父会话继承内容不能在此撤销');
       if (!isRemovableSessionReference(session, source)) throw new Error('此参考资料不能在此撤销');
       const identity = sourceIdentity(source), matches = session.sources.filter(item => sourceIdentity(item) === identity);
-      if (isPathReference(source) && matches.some(item => sourceWasAccepted(session, item))) {
-        const removed = new Set(matches.map(item => item.id)), input = this.store.inputs[id];
+      const removed = new Set(matches.map(item => item.id));
+      const accepted = sourceWasAccepted(session, source);
+      const queue = session.inputQueue;
+      const stillReferenced = (input?: SessionInput) => input?.sourceIds.some(id => removed.has(id));
+      const queued = queue?.items.some(row => stillReferenced(row.input)) || queue?.removed?.some(row => stillReferenced(row.item.input)) || stillReferenced(queue?.editing?.previousDraft);
+      if (isSessionFileAttachment(session, source) && (accepted || queued)) {
+        // Queued messages and historical receipts keep their reference, even across native thread changes.
+        for (const item of matches) item.hiddenFromComposer = true;
+        const input = this.store.inputs[id];
         if (input) input.sourceIds = input.sourceIds.filter(item => !removed.has(item));
         await this.store.save(); this.broadcast(); return { sourceIds: [...removed] };
       }
-      if (matches.some(item => sourceWasAccepted(session, item))) throw new Error('这份参考内容已发送给模型，不能从当前对话历史中撤销');
-      const removed = new Set(matches.map(item => item.id));
+      if (accepted) throw new Error('这份参考内容已发送给模型，不能从当前对话历史中撤销');
       session.sources = session.sources.filter(item => !removed.has(item.id));
       for (const item of session.sources) if (item.supersededBy && removed.has(item.supersededBy)) {
         let successor = item.supersededBy; const seen = new Set<string>();

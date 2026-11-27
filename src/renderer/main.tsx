@@ -89,7 +89,7 @@ import { installFontSizeShortcuts } from './font-size-shortcuts';
 import { Markdown } from './markdown';
 import { editableTurnMessage } from '../shared/editable-turn';
 import { ConversationMessage } from './conversation-message';
-import { Users, Handshake, Bot, FolderInput, Folder, FolderOpen, FileText, Plus, ArrowUp, ArrowUpDown, ArrowLeft, RefreshCw, Upload, Download, Link, X, Check, ChevronRight, MessageSquare, Layers, Server, Unplug, Search, Square, ShieldCheck, FileArchive, PanelRightClose, Sparkles, Copy, Terminal, CircleHelp, BellRing, Puzzle, ClipboardList, Compass, Clock3, Ellipsis } from 'lucide-react';
+import { Users, Handshake, Bot, FolderInput, Folder, FolderOpen, FileText, Plus, ArrowUp, ArrowUpDown, ArrowLeft, RefreshCw, Upload, Download, Link, X, Check, ChevronRight, MessageSquare, Layers, Server, Unplug, Search, Square, ShieldCheck, FileArchive, PanelRightClose, Sparkles, Copy, Terminal, CircleHelp, BellRing, Puzzle, ClipboardList, Compass, Clock3, Ellipsis, ScrollText } from 'lucide-react';
 import { NativeSessionPicker } from './native-sessions';
 import './native-sessions.css';
 import type { AgentCapabilitySelection, AgentSession, Message, ConclusionMatch, ConnectionProfile, ContentUpdate, Draft, FilePreview, Project, Provider, ProviderAuth, RemoteEntry, Settings, Snapshot, WorkspaceAccess } from '../shared/types';
@@ -481,9 +481,8 @@ function AccountWorkspace({ state, refresh, inputDrafts }: { state: Snapshot; re
       const result = await api.call<{ sourceIds: string[] }>('session.detachPendingSource', { id, sourceId: source.id });
       const removed = new Set(result.sourceIds), current = localInputs.current[id] || state?.inputs[id];
       if (current) editInput(id, { sourceIds: current.sourceIds.filter(value => !removed.has(value)) });
-      setNotice(`已从会话撤销“${source.name}”，模型未收到这份参考内容`);
-    } catch (error) { setNotice(uiErrorMessage(error, { domain: 'local', operation: '撤销操作' })); throw error; }
-    finally { setDetachingSourceId(''); }
+      setNotice(`已从当前输入移除“${source.name}”`);
+    } finally { setDetachingSourceId(''); }
   };
   const setSelectedCapabilities = (capabilities: AgentCapabilitySelection[]) => editInput(sessionId, { capabilities });
   useEffect(() => { if (!projects.some(p => p.id === projectId)) setProjectId(projects[0]?.id || ''); }, [connection?.connected, JSON.stringify(projects)]);
@@ -676,7 +675,7 @@ function AccountWorkspace({ state, refresh, inputDrafts }: { state: Snapshot; re
       <button className={'rail-feature ' + (view === 'scheduled' ? 'active' : '')} title="定时任务" aria-label="定时任务" onClick={() => { setScheduledFocus(undefined); setView('scheduled'); }}><Clock3 size={22}/><span>定时任务</span></button>
       <div className="rail-more" ref={moreRoot}><button type="button" className={'rail-feature ' + (['drafts', 'transfers', 'directions'].includes(view) ? 'active' : '')} aria-label="更多功能" aria-expanded={moreOpen} aria-haspopup="menu" onClick={() => setMoreOpen(value => !value)}><Ellipsis size={23}/><span>更多</span>{(preparingCount > 0 || readyCount > 0) && <span className="preparation-nav-badge" aria-label="成果提醒">{preparingCount ? '整理中' : '待确认'}</span>}</button>{moreOpen && <div className="rail-more-menu" role="menu" onClick={event => { if ((event.target as HTMLElement).closest('button')) setMoreOpen(false); }}>
         <div className="rail-more-menu-heading">更多功能</div>
-        <button role="menuitem" onClick={() => setLogsOpen(true)}><span className="rail-more-copy"><span className="rail-more-title">日志与分析</span><small>收集故障诊断与工作流记录</small></span></button>
+        <button role="menuitem" aria-label="日志与分析" onClick={() => setLogsOpen(true)}><span className="rail-more-icon" aria-hidden="true"><ScrollText size={18}/></span><span className="rail-more-copy"><span className="rail-more-title">日志与分析</span><small>收集故障诊断与工作流记录</small></span></button>
         <button role="menuitem" className={view === 'drafts' ? 'active' : ''} aria-label="打开成果整理" onClick={() => { setDraftId(''); setDraftReturnToList(false); setView('drafts'); }}><span className="rail-more-icon"><FileArchive size={18}/></span><span className="rail-more-copy"><span className="rail-more-title">成果整理{(preparingCount > 0 || readyCount > 0) && <span className="rail-more-status">{preparingCount ? '整理中' : '待确认'}</span>}</span><small>查看整理进度与待确认成果</small></span></button>
         <button role="menuitem" aria-label="传输记录" className={view === 'transfers' ? 'active' : ''} onClick={() => setView('transfers')}><span className="rail-more-icon"><ArrowUpDown size={18}/></span><span className="rail-more-copy"><span className="rail-more-title">传输记录</span><small>查看上传、下载与处理进度</small></span></button>
         <button role="menuitem" aria-label="成员名片" className={view === 'directions' ? 'active' : ''} onClick={() => setView('directions')}><span className="rail-more-icon"><Compass size={18}/></span><span className="rail-more-copy"><span className="rail-more-title">成员名片</span><small>查看成员方向与协作信息</small></span></button>
