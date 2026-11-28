@@ -413,7 +413,7 @@ test('session picker shows Codex group and session names without inventing a gro
   assert.match(codexPicker, /可以勾选多条，一次导入/);
   assert.match(codexPicker, /导入所选/);
   assert.doesNotMatch(codexPicker, /Cursor/);
-  assert.match(cursorPicker, /接入 Cursor 会话/);
+  assert.match(cursorPicker, /接入 Cursor CLI 会话/);
   assert.match(cursorPicker, /导入已有 Cursor CLI 会话/);
   assert.doesNotMatch(cursorPicker, /Codex/);
 });

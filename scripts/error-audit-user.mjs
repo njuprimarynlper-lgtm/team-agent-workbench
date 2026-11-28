@@ -26,7 +26,7 @@ await fs.mkdir(output, { recursive: true }); await fs.mkdir(shots, { recursive: 
 const frozenImages = verificationOnly ? await Promise.all(['u50-after.png','u50-logs-after.png','u50-received-content-after.png'].map(async name => ({ name, sha256:createHash('sha256').update(await fs.readFile(path.join(shots,name))).digest('hex') }))) : [];
 const scenarios = [
   ['u01', '会话发送', 'Cursor入队请求的回执丢失，无法确定是否已入队', 'src/renderer/main.tsx', 'send'],
-  ['u02', '会话重连', 'Codex已明确报告登录失败，正在自动重试', 'src/renderer/cli-connection-notice.tsx', 'cli'],
+  ['u02', '会话重连', 'Codex 正在自动重连', 'src/renderer/cli-connection-notice.tsx', 'cli'],
   ['u03', '批准请求', '本机CLI已关闭，用户点击允许本次', 'src/renderer/main.tsx', 'approval'],
   ['u04', '新建会话选择模型', '本机CLI路径无效，模型列表读取失败', 'src/renderer/model-picker.tsx', 'model'],
   ['u05', '登录检测', 'Claude Code登录状态不是可识别JSON', 'src/core/provider-auth.ts', 'auth'],
@@ -80,7 +80,7 @@ const scenarios = [
 ];
 const changeReasons = {
  "u01": "上一轮只说送达待确认，用户不知道去哪看。现在把“在 Cursor 中打开”放在提示旁，说明看最后一条消息，并分别给已出现与确实没有时的动作；恢复草稿不会自动发送。",
- "u02": "上一轮要求检查网络和登录，却要用户自己找入口。现在直接提供“打开网络与登录”，同时指出输入框右下角的停止按钮。",
+ "u02": "自动重连期间显示当前重试次数。重连最终失败时，提示原因和可用的处理方式。",
  "u03": "上一轮把未提交、未批准、未执行等否定堆在一起。现在先说这次选择没交给 Codex，再给恢复连接按钮，并保留不会自动批准或重发的边界。",
  "u04": "上一轮仍用本机 CLI 泛称，普通用户不易对应程序。现在明确缺少 Codex 程序，并指向当前完整主界面左下角的 agent管理。",
  "u05": "上一轮“不能确认”没有直说在查登录，还暗示重新选择程序就能修好。现在明确查不到 Claude Code 是否登录，先重新检测，仍失败再交日志排查。",
@@ -147,7 +147,7 @@ const expected = {
   u19:/spawn EACCES/,u20:/initialize 超时/,u21:/EACCES:/,u22:/EPERM:/,u23:/EACCES:/,u24:/initialize 超时/,u25:/EIO:/,
  },
  after: {
-  u01:/送达待确认：尚未确认.*Cursor 等待队列/,u02:/登录验证失败/,u03:/批准或回答未提交/,u04:/CLI 路径无效/,u05:/暂时不能确认是否已登录/,
+  u01:/送达待确认：尚未确认.*Cursor 等待队列/,u02:/重连 2\/5/,u03:/批准或回答未提交/,u04:/CLI 路径无效/,u05:/暂时不能确认是否已登录/,
   u06:/连接方式已保存.*账号可用性暂未确认/,u07:/检测执行权限：本机未找到/,u08:/部分权限设置未能读取/,u09:/代码目录已保存，但暂未读取到会话切换状态/,
   u10:/暂不支持复制的文件/,u11:/无法访问/,u12:/Cursor 原生连接已过期/,u13:/中央节点未找到/,u14:/CLI 路径无效/,
   u15:/历史消息暂未读取成功/,u16:/消息已提交给 CLI，但本地会话记录暂未保存成功/,u17:/读取工作台状态：.*未能完成/,u18:/未能及时确认|超时/,
@@ -164,7 +164,7 @@ Object.assign(expected.before,{u50:/网络连接中断/,u51:/CLI 意外停止/})
 Object.assign(expected.after,{u50:/网络连接中断，整理结果尚未确认/,u51:/CLI 意外停止，整理尚未完成/});
 
 Object.assign(expected.after,{
- u01:/不知道这条消息有没有发到 Cursor/,u02:/Codex.*登录|登录.*Codex/,
+ u01:/不知道这条消息有没有发到 Cursor/,
  u03:/这次选择还没交给 Codex/,u04:/找不到本机 Codex 程序/,u05:/暂时查不到 Claude Code 是否已登录/,
  u06:/网络选项已保存/,u07:/工作目录找不到/,u08:/有些权限设置没读出来/,u09:/代码目录已保存，不用再保存一次/,
  u10:/有些文件暂时不能复制/,u11:/无法打开“result.md”.*Windows 拒绝读取/,u12:/Cursor.*连接.*失效|Cursor 原生连接已过期/,

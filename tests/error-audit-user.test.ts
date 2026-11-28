@@ -120,9 +120,12 @@ test('preparation retains explicit connection interruption and CLI exit without 
   for (const error of ['initialize timeout', 'turn/start 超时', 'Network timeout', 'CLI 登录检测超时']) assert.doesNotMatch(preparationErrorMessage(Error(error)), /网络连接中断|CLI 意外停止|登录已失效/);
 });
 
-test('known reconnect cause and unreadable permission configuration remain understandable without technical details', () => {
-  const connection = renderToStaticMarkup(React.createElement(CliConnectionNotice, { provider: 'cursor', value: { state: 'reconnecting', kind: 'authentication', httpStatus: 401, at: '2026-11-16T08:00:00Z' } }));
-  assert.match(connection, /登录验证失败/); assert.match(connection, /自动重试/); assert.match(connection, /重新检测连接与登录/); assert.doesNotMatch(connection, /HTTP 401/);
+test('connection notices show retry progress and the final reason without technical details', () => {
+  const value = { kind: 'authentication', httpStatus: 401, at: '2026-11-16T08:00:00Z' } as const;
+  const reconnecting = renderToStaticMarkup(React.createElement(CliConnectionNotice, { provider: 'cursor', value: { ...value, state: 'reconnecting' } }));
+  assert.match(reconnecting, /自动重试/); assert.doesNotMatch(reconnecting, /登录验证失败|重新检测连接与登录|HTTP 401/);
+  const failed = renderToStaticMarkup(React.createElement(CliConnectionNotice, { provider: 'cursor', value: { ...value, state: 'failed' } }));
+  assert.match(failed, /登录验证失败/); assert.match(failed, /重新检测连接与登录/); assert.doesNotMatch(failed, /自动重试|HTTP 401/);
   const report = { provider: 'cursor', source: 'config', sandbox: 'unknown', approval: 'unknown', warnings: ['无法读取 Cursor 权限配置：C:/private/cli.json'], checkedAt: '' } as PermissionReport;
   const permission = renderToStaticMarkup(React.createElement(PermissionSummary, { report }));
   assert.match(permission, /有些权限设置没读出来/); assert.doesNotMatch(permission, /C:\/private|cli.json/);

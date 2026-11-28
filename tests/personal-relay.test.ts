@@ -81,7 +81,7 @@ test('disconnected model relay does not block native listing, single/batch impor
     await assert.rejects(wb.send(first.id, '未连接时不能发送'), /请先连接中央节点/);
     assert.equal(executionChecks, 1);
     assert.deepEqual(first.messages, before);
-    await assert.rejects(wb.syncCodexDesktop(first.id), /当前使用管理端访问，暂不支持桌面同步/);
+    await assert.rejects(wb.syncCodexDesktop(first.id), /当前使用管理端访问，暂不支持与 Codex 桌面版同步/);
   } finally {
     await wb.close();
     if (previousHome === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = previousHome;
