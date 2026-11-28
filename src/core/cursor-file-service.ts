@@ -41,12 +41,12 @@ export class CursorFileService implements CursorDesktopIntegration {
     this.preparation = job.catch(() => {}); await job;
   }
   private async associate(session: AgentSession, launch: boolean, persist: (() => Promise<void>) | undefined, reveal: boolean) {
-    if (this.closed || session.closedAt || session.provider !== 'cursor' || session.purpose !== 'work' || session.networkRoute === 'management' || !session.cursorNative?.managed || !/^[0-9a-f-]{36}$/i.test(session.id)) throw Error('此会话不能关联 Cursor 原生窗口');
-    if (!session.nativeId) throw Error('请先在 Cursor 普通 IDE 中创建会话，再使用“导入 Cursor 会话”关联');
+    if (this.closed || session.closedAt || session.provider !== 'cursor' || session.purpose !== 'work' || session.networkRoute === 'management' || !session.cursorNative?.managed || !/^[0-9a-f-]{36}$/i.test(session.id)) throw Error('此会话不能关联 Cursor 桌面版窗口');
+    if (!session.nativeId) throw Error('请先在 Cursor 桌面版普通 IDE 中创建会话，再从会话区的 Cursor 接入入口选择“桌面版会话”关联');
     const nativeId = session.nativeId, cwd = session.cwd;
     // Existing saved history and a unique visible IDE target must both agree.
     const history = this.readHistory(this.database, nativeId, cwd);
-    if (history.issues.some(issue => issue.kind !== 'empty-native-checkpoint')) throw Error('Cursor 原生历史尚未完整保存，请稍后重新连接');
+    if (history.issues.some(issue => issue.kind !== 'empty-native-checkpoint')) throw Error('Cursor 桌面版历史尚未完整保存，请稍后重新连接');
     if(launch)await this.launcher.list(cwd,true);
     const client = await this.launcher.clientFor(cwd, launch);
     if (reveal) await client.focus(nativeId, cwd);
@@ -61,7 +61,7 @@ export class CursorFileService implements CursorDesktopIntegration {
         await new Promise(resolve => setTimeout(resolve, 100));
       }
     }
-    if (observation.sessionId !== nativeId) throw Error('Cursor 原生会话身份发生变化');
+    if (observation.sessionId !== nativeId) throw Error('Cursor 桌面版会话身份发生变化');
     if (this.closed || session.closedAt) throw Error('会话已关闭，未建立关联');
     const key = nativeId + '-' + createHash('sha256').update(path.resolve(cwd).toLowerCase()).digest('hex').slice(0,16);
     let bridge = this.bridges.get(key);
@@ -95,7 +95,7 @@ export class CursorFileService implements CursorDesktopIntegration {
   }
   private async snapshot(entry: { session: AgentSession; bridge: CursorFileBridge }) {
     const view = await entry.bridge.view(), history = view.history;
-    if (!history) throw Error('正在读取 Cursor 原生历史，请稍后重试');
+    if (!history) throw Error('正在读取 Cursor 桌面版历史，请稍后重试');
     const messages = cursorHistoryMessages(history);
     const requests: CursorQueuedRequest[] = view.requests.map(request => ({id:request.id,text:request.text,state:request.state,createdAt:request.createdAt,error:request.error,nativeMessageId:request.nativeMessageId,
       ...(request.state==='uncertain'?{candidates:cursorRequestCandidateIds(request,history)}:{})}));
@@ -119,7 +119,7 @@ export class CursorFileService implements CursorDesktopIntegration {
       }
       if(operation==='enqueue'){
         if(typeof body.text!=='string'||typeof body.id!=='string')throw Error('发送内容无效');
-        if(/^\s*\/(summarize|compact)(?:\s|$)/i.test(body.text))throw Error('请在 Cursor 原生窗口执行上下文压缩；压缩期间工作台的后续消息会等待');
+        if(/^\s*\/(summarize|compact)(?:\s|$)/i.test(body.text))throw Error('请在 Cursor 桌面版窗口执行上下文压缩；压缩期间工作台的后续消息会等待');
         const queued=await entry.bridge.enqueue(body.text,body.id);respond(200,{id:queued.id,state:queued.state});return;
       }
       if(operation==='cancel'){respond(200,{ok:true,cancelled:await entry.bridge.cancel(body.id,typeof body.text==='string'?body.text:undefined)});return;}
@@ -127,7 +127,7 @@ export class CursorFileService implements CursorDesktopIntegration {
       else if(operation==='reconcile')await entry.bridge.reconcile(body.id,body.nativeMessageId);
       else {const client=await this.launcher.clientFor(entry.session.cwd,false);if(operation==='focus')await client.focus(entry.session.nativeId!,entry.session.cwd);else {await entry.bridge.pauseQueue(true);await client.stop(entry.session.nativeId!,entry.session.cwd);}}
       respond(200,{ok:true});
-    }catch(error:any){respond(409,{message:error.message||'Cursor 原生连接暂不可用'});}
+    }catch(error:any){respond(409,{message:error.message||'Cursor 桌面版连接暂不可用'});}
   }
   async open(session:AgentSession,persist?:()=>Promise<void>){await this.schedule(session,true,persist,true);}
   async release(sessionId:string){for(const[token,entry]of this.entries)if(entry.owner===sessionId){this.entries.delete(token);await entry.bridge.pauseQueue();for(const request of await entry.bridge.requests())if(request.state==='queued')await entry.bridge.cancel(request.id);}}

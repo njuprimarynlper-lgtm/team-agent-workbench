@@ -112,9 +112,9 @@ test('a native model error stays visible across a reconnect and never changes CL
   const runtime=new AgentRuntime(f.session,'CLI_MUST_NOT_RUN',{changed(){},event(){},done(){},authFailed(){authFailures++;}});
   try{
     await runtime.ensureStarted();f.state.status='generating';await (runtime.rpc as CursorNativeRpc).snapshot();
-    f.state.status='error';await (runtime.rpc as CursorNativeRpc).snapshot();assert.equal(f.session.status,'error');assert.match(f.session.error!,/原生会话出现错误/);
+    f.state.status='error';await (runtime.rpc as CursorNativeRpc).snapshot();assert.equal(f.session.status,'error');assert.match(f.session.error!,/Cursor 桌面版会话出现错误/);
     f.unavailable(true);await assert.rejects((runtime.rpc as CursorNativeRpc).snapshot());
-    f.unavailable(false);await (runtime.rpc as CursorNativeRpc).snapshot();assert.equal(f.session.status,'error');assert.match(f.session.error!,/原生会话出现错误/);assert.equal(f.session.desktopSyncState,'connected');assert.equal(authFailures,0);
+    f.unavailable(false);await (runtime.rpc as CursorNativeRpc).snapshot();assert.equal(f.session.status,'error');assert.match(f.session.error!,/Cursor 桌面版会话出现错误/);assert.equal(f.session.desktopSyncState,'connected');assert.equal(authFailures,0);
   }finally{await runtime.close();await f.close();}
 });
 
@@ -122,7 +122,7 @@ test('binding an already failed native conversation preserves the native error w
   const f=await fixture();f.state.status='error';let authFailures=0;
   const runtime=new AgentRuntime(f.session,'CLI_MUST_NOT_RUN',{changed(){},event(){},done(){},authFailed(){authFailures++;}});
   try{
-    await runtime.ensureStarted();assert.equal(f.session.desktopSyncState,'connected');assert.equal(f.session.status,'error');assert.match(f.session.error!,/原生会话出现错误/);assert.equal(authFailures,0);assert.equal(f.calls.filter(x=>['send','stop'].includes(x)).length,0);
+    await runtime.ensureStarted();assert.equal(f.session.desktopSyncState,'connected');assert.equal(f.session.status,'error');assert.match(f.session.error!,/Cursor 桌面版会话出现错误/);assert.equal(authFailures,0);assert.equal(f.calls.filter(x=>['send','stop'].includes(x)).length,0);
   }finally{await runtime.close();await f.close();}
 });
 test('native descriptor rejects other identities, paths, routes, expired or remote endpoints with no CLI fallback',async()=>{
@@ -191,7 +191,7 @@ test('workbench blocks legacy linked sends before auth, context injection, state
     (wb as any).adoptLatestProjectBrief=async()=>{throw new Error('must not update references on a rejected send');};
     await assert.rejects(wb.send(s.id,'new task'),{code:'CURSOR_SHARED_SESSION_UNAVAILABLE'});
     assert.equal(JSON.stringify(s),before);assert.equal(f.calls.length,0);assert.equal((wb as any).runtimes.size,0);
-    await assert.rejects(wb.changeModel(s.id,'model'),/原生窗口/);await assert.rejects(wb.changePermissions(s.id,'full'),/原生窗口/);
+    await assert.rejects(wb.changeModel(s.id,'model'),/Cursor 桌面版窗口/);await assert.rejects(wb.changePermissions(s.id,'full'),/Cursor 桌面版窗口/);
     await wb.restoreDesktopSync(s.id);assert.equal(s.nativeId,f.session.nativeId);assert.equal(s.desktopSyncState,'connected');assert.equal(f.calls.filter(x=>['send','stop'].includes(x)).length,0);
   }finally{await wb.close();await f.close();}
 });

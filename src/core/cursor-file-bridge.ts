@@ -130,7 +130,7 @@ export class CursorFileBridge {
         }
       }
       for (const request of await this.requests()) {
-        if (request.state === 'sending') { request.state = 'uncertain'; request.error = '上次发送结果未确认，请核对原生窗口；不会重复发送'; await this.save(request); }
+        if (request.state === 'sending') { request.state = 'uncertain'; request.error = '上次发送结果未确认，请核对 Cursor 桌面版窗口；不会重复发送'; await this.save(request); }
         if (request.state === 'uncertain') await this.pause(true);
       }
       this.timer = setInterval(() => void this.refresh(), this.options.pollMs ?? 500); this.timer.unref(); await this.refresh();
@@ -190,7 +190,7 @@ export class CursorFileBridge {
       this.state = (this.options.readHistory || readCursorDesktopHistory)(this.database, this.binding.nativeId, this.binding.cwd);
       const observation = await this.client.snapshot(this.binding.nativeId, this.binding.cwd);
       if (this.closed) return;
-      if (observation.sessionId !== this.binding.nativeId) throw new Error('原生窗口会话已改变');
+      if (observation.sessionId !== this.binding.nativeId) throw new Error('Cursor 桌面版窗口中的会话已改变');
       this.nativeStatus = observation.status;
       this.settings = observation.settings;
       const stable = this.stableCheckpoint === this.state.checkpointSha256;
@@ -201,7 +201,7 @@ export class CursorFileBridge {
       else if (this.terminalObservation?.key !== terminalKey) this.terminalObservation = { key: terminalKey, since: now };
       const terminalStable = !!this.terminalObservation && now - this.terminalObservation.since >= 1500;
       this.lastError = undefined;
-      if (this.state.issues.some(issue => issue.kind !== 'empty-native-checkpoint')) { this.lastError = 'Cursor 原生历史尚未完整保存，等待保存后继续'; return; }
+      if (this.state.issues.some(issue => issue.kind !== 'empty-native-checkpoint')) { this.lastError = 'Cursor 桌面版历史尚未完整保存，等待保存后继续'; return; }
       // Manual/automatic native compaction has its own saved bubble. Its
       // composer can briefly look idle while the checkpoint is still changing.
       // That is neither a native Stop nor permission to dispatch another turn.
@@ -219,7 +219,7 @@ export class CursorFileBridge {
         if (stable && terminalStable && this.state.settled && turn.some(bubble => bubble.type === 2 && bubble.text?.trim())) {
           active.state = 'completed'; active.checkpoint = this.state.checkpointSha256; await this.save(active); this.current = undefined;
         } else if (terminalStable && (this.stopRequestId === active.id || this.state.checkpointSha256 !== active.beforeCheckpoint || turn.some(bubble => bubble.errorDetails)) && ['error', 'aborted'].includes(this.state.status) && ['completed', 'none', 'error', 'aborted', 'cancelled'].includes(observation.status)) {
-          active.state = turn.some(bubble => bubble.errorDetails) ? 'error' : 'aborted'; active.checkpoint = this.state.checkpointSha256; active.error = active.state === 'error' ? 'Cursor 原生执行失败，请在原生窗口处理' : 'Cursor 原生执行已停止'; await this.save(active); await this.pause(true); this.current = undefined;
+          active.state = turn.some(bubble => bubble.errorDetails) ? 'error' : 'aborted'; active.checkpoint = this.state.checkpointSha256; active.error = active.state === 'error' ? 'Cursor 桌面版执行失败，请在 Cursor 桌面版窗口处理' : 'Cursor 桌面版执行已停止'; await this.save(active); await this.pause(true); this.current = undefined;
         }
         return;
       }
@@ -235,7 +235,7 @@ export class CursorFileBridge {
           if (actual[change.kind]?.id === change.value) { this.settingsChange = undefined; await this.pause(this.paused); return; }
           if (change.state === 'error') return;
           if (change.state === 'confirming') {
-            if (now - this.settingsAttemptAt > 3000) { change.state = 'error'; change.error = 'Cursor 未确认此更改，请在原生窗口完成确认，或沿用当前设置'; await this.pause(this.paused); }
+            if (now - this.settingsAttemptAt > 3000) { change.state = 'error'; change.error = 'Cursor 桌面版未确认此更改，请在 Cursor 桌面版窗口完成确认，或沿用当前设置'; await this.pause(this.paused); }
             return;
           }
           if (!stable || !terminalStable || !this.state || !this.state.settled && !['aborted','error'].includes(this.state.status)) return;
@@ -262,7 +262,7 @@ export class CursorFileBridge {
           if(cursorRequestCandidateIds(next,history).includes(receipt.nativeMessageId)){persisted=true;break;}
           await new Promise(resolve=>setTimeout(resolve,100));
         }
-        if(!persisted)throw new Error('Cursor 原生消息尚未保存，送达状态待核对；不会重发');
+        if(!persisted)throw new Error('Cursor 桌面版消息尚未保存，送达状态待核对；不会重发');
         next.nativeMessageId = receipt.nativeMessageId; next.state = 'accepted'; await this.save(next);
       } catch (error: any) { next.state = 'uncertain'; next.error = error.message; await this.save(next); await this.pause(true); }
     } catch (error: any) { this.lastError = error.message || '原生连接暂不可用'; }

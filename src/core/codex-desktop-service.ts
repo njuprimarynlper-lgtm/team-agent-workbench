@@ -28,7 +28,7 @@ export function supportsCodexDesktopBridge(archive: string) {
   return scripts.some(file => asar.extractFile(archive, file.replace(/^[/\\]/, '')).includes('CODEX_APP_SERVER_WS_URL'));
 }
 export class CodexDesktopRestartRequired extends Error {
-  constructor() { super('Codex 当前以普通方式运行。首次联动请保存工作并退出 Codex，再重试；不会自动关闭你的聊天'); }
+  constructor() { super('Codex 桌面版当前以普通方式运行。首次联动请保存工作并退出 Codex 桌面版，再重试；不会自动关闭你的聊天'); }
 }
 export interface CodexDesktopIntegration {
   readonly sourceHome?: string;
@@ -39,7 +39,7 @@ export interface CodexDesktopIntegration {
   open(session: AgentSession, executable: string, env: NodeJS.ProcessEnv, options?: CodexDesktopOpenOptions): Promise<void>;
 }
 export async function codexDesktopTarget(): Promise<CodexDesktopTarget> {
-  if (process.platform !== 'win32') throw new Error('Codex 桌面联动暂仅支持 Windows');
+  if (process.platform !== 'win32') throw new Error('Codex 桌面版联动暂仅支持 Windows');
   const { stdout } = await run('powershell.exe', ['-NoProfile','-NonInteractive','-Command', '(Get-AppxPackage -Name OpenAI.Codex | Select-Object -First 1).InstallLocation'], { windowsHide: true, timeout: 15000 });
   const root = stdout.trim();
   if (!root) throw new Error('尚未安装 Codex 桌面版。可点击输入框上的同步标签，关闭“与 Codex 桌面版同步”，使用本机 Codex CLI 继续对话');
@@ -49,8 +49,8 @@ function codexDesktopRunning() {
   return userDesktopAppOpen('codex');
 }
 export function validateManagedBridge(value: CodexDesktopBridge, sourceHome: string, allowExpired = false) {
-  let endpoint: URL; try { endpoint = new URL(value.endpoint); } catch { throw new Error('Codex 联动连接记录不可用'); }
-  if(value.version!==1||endpoint.protocol!=='ws:'||endpoint.hostname!=='127.0.0.1'||!endpoint.port||endpoint.username||endpoint.password||endpoint.search||endpoint.hash||!/^\/rpc\/[a-f0-9]{64}$/.test(endpoint.pathname)||!sameNativePath(value.sourceHome,sourceHome)||!Number.isInteger(value.pid)||value.pid<=0||!Number.isFinite(Date.parse(value.expiresAt))||!allowExpired&&Date.parse(value.expiresAt)<=Date.now())throw new Error('Codex 联动连接已失效，请核对原生客户端后恢复同步');
+  let endpoint: URL; try { endpoint = new URL(value.endpoint); } catch { throw new Error('Codex 桌面版联动连接记录不可用'); }
+  if(value.version!==1||endpoint.protocol!=='ws:'||endpoint.hostname!=='127.0.0.1'||!endpoint.port||endpoint.username||endpoint.password||endpoint.search||endpoint.hash||!/^\/rpc\/[a-f0-9]{64}$/.test(endpoint.pathname)||!sameNativePath(value.sourceHome,sourceHome)||!Number.isInteger(value.pid)||value.pid<=0||!Number.isFinite(Date.parse(value.expiresAt))||!allowExpired&&Date.parse(value.expiresAt)<=Date.now())throw new Error('Codex 桌面版联动连接已失效，请核对桌面版后恢复同步');
 }
 function bridgeRequest(bridge: CodexDesktopBridge, operation: 'readyz' | 'renew') {
   const url = new URL(bridge.endpoint); url.protocol='http:';url.pathname+='/'+operation;
@@ -122,21 +122,21 @@ export class CodexDesktopService implements CodexDesktopIntegration {
       await pause(250);
     } while (Date.now() < deadline);
     if (!checked && processAlive(launchedPid) !== true) {
-      if (attachedPid) throw new Error('新的 Codex 窗口已退出，原窗口仍未连接本机共享后端。请退出 Codex 桌面版后重新点击“在 Codex 中打开”；共享会话已保留');
+      if (attachedPid) throw new Error('新的 Codex 桌面版窗口已退出，原窗口仍未连接本机共享后端。请退出 Codex 桌面版后重新点击“在 Codex 桌面版中打开”；共享会话已保留');
       throw new Error('Codex 桌面版启动后立即退出。共享会话已保留，请检查桌面版安装与启动日志后重试');
     }
-    throw new Error('Codex 桌面版已启动，但未连接本机共享后端。请检查本机代理或网络软件对 127.0.0.1 的拦截，退出 Codex 桌面版后重新点击“在 Codex 中打开”；共享会话已保留');
+    throw new Error('Codex 桌面版已启动，但未连接本机共享后端。请检查本机代理或网络软件对 127.0.0.1 的拦截，退出 Codex 桌面版后重新点击“在 Codex 桌面版中打开”；共享会话已保留');
   }
   private async active() {
     const activeFile = path.join(this.parent,'active.json');
     let record: {file:string; managed?: boolean};
     try { record=JSON.parse(await fs.readFile(activeFile,'utf8')); }
-    catch(e:any){if(e.code==='ENOENT')return;throw new Error('Codex 联动后台记录不可用，请保留记录后检查');}
+    catch(e:any){if(e.code==='ENOENT')return;throw new Error('Codex 桌面版联动后台记录不可用，请保留记录后检查');}
     const relative=typeof record.file==='string' ? path.relative(this.parent,record.file) : '..';
-    if(!relative||relative==='..'||relative.startsWith('..'+path.sep)||path.isAbsolute(relative))throw new Error('Codex 联动后台记录不属于当前用户');
+    if(!relative||relative==='..'||relative.startsWith('..'+path.sep)||path.isAbsolute(relative))throw new Error('Codex 桌面版联动后台记录不属于当前用户');
     let descriptor:CodexDesktopBridge;
     try { descriptor=JSON.parse(await fs.readFile(record.file,'utf8')); }
-    catch(e:any){if(e.code==='ENOENT')return;throw new Error('Codex 联动后台记录不可用');}
+    catch(e:any){if(e.code==='ENOENT')return;throw new Error('Codex 桌面版联动后台记录不可用');}
     validateManagedBridge(descriptor,this.sourceHome,true);
     let healthy = await ready(descriptor);
     if (!healthy) for (const delay of [150, 350]) { await pause(delay); if (await ready(descriptor)) { healthy = true; break; } }
@@ -147,7 +147,7 @@ export class CodexDesktopService implements CodexDesktopIntegration {
       await readBackendRecord(path.dirname(record.file),descriptor);
       this.recovery = { directory: path.dirname(record.file), bridge: descriptor }; return;
     }
-    if (descriptor.approvalRoutingVersion !== 1) throw new Error('联动后台需要更新。请结束当前任务、保存并退出 Codex，再从工作台恢复同步');
+    if (descriptor.approvalRoutingVersion !== 1) throw new Error('Codex 桌面版联动后台需要更新。请结束当前任务、保存并退出 Codex 桌面版，再从工作台恢复同步');
     if (Date.parse(descriptor.expiresAt) <= Date.now()) {
       if (!await bridgeRequest(descriptor, 'renew')) throw new Error('连接已到期，请恢复同步；原会话和正在运行的任务保留');
       descriptor=JSON.parse(await fs.readFile(record.file,'utf8')); validateManagedBridge(descriptor,this.sourceHome);
@@ -245,7 +245,7 @@ export class CodexDesktopService implements CodexDesktopIntegration {
     return prepareDesktopRollout(session, privateHome, this.sourceHome);
   }
   async storage(session:AgentSession,_executable:string,env:NodeJS.ProcessEnv) {
-    if(session.provider!=='codex'||session.purpose!=='work'||!session.codexDesktop||session.networkRoute==='management')throw new Error('此会话不能使用 Codex 桌面联动；当前联动仅支持本机网络');
+    if(session.provider!=='codex'||session.purpose!=='work'||!session.codexDesktop||session.networkRoute==='management')throw new Error('此会话不能使用 Codex 桌面版联动；当前联动仅支持本机网络');
     const bridge=await this.ensure(env);
     const resumePath=session.nativeId&&await findCodexRollout(this.sourceHome,session.nativeId);
     if(session.nativeId&&!resumePath)throw new Error('原 Codex 会话记录未找到，已保留会话与输入；不会另建会话');
@@ -257,7 +257,7 @@ export class CodexDesktopService implements CodexDesktopIntegration {
     try{await job;}finally{if(desktopJobs.get(key)===job)desktopJobs.delete(key);}
   }
   private async openWindow(session:AgentSession,env:NodeJS.ProcessEnv,options:CodexDesktopOpenOptions) {
-    if(!session.codexDesktop||session.provider!=='codex'||session.networkRoute==='management')throw new Error('请先创建启用桌面联动的 Codex 会话');
+    if(!session.codexDesktop||session.provider!=='codex'||session.networkRoute==='management')throw new Error('请先创建启用 Codex 桌面版联动的会话');
     const bridge=await this.ensure(env);
     const record=await fs.readFile(path.join(this.parent,'active.json'),'utf8').then(JSON.parse);
     const attachment=record.managed&&await fs.readFile(path.join(path.dirname(record.file),'desktop.json'),'utf8').then(JSON.parse).catch(()=>undefined);
@@ -265,7 +265,7 @@ export class CodexDesktopService implements CodexDesktopIntegration {
     const running=await(this.options.running||codexDesktopRunning)();
     if(record.managed&&running&&!attachedPid)throw new CodexDesktopRestartRequired();
     const attachedConnection=attachedPid ? await this.desktopConnected(bridge,attachedPid) : undefined;
-    if(attachedPid&&attachedConnection===false&&attachment?.connectionFailureAt)throw new Error('Codex 桌面版仍在运行，但没有连上本机共享后端。请先退出 Codex 桌面版，再点击“在 Codex 中打开”；共享会话和输入已保留');
+    if(attachedPid&&attachedConnection===false&&attachment?.connectionFailureAt)throw new Error('Codex 桌面版仍在运行，但没有连上本机共享后端。请先退出 Codex 桌面版，再点击“在 Codex 桌面版中打开”；共享会话和输入已保留');
     if(options.ifClosed&&attachedPid&&attachedConnection!==false)return;
     const target=await(this.options.discover||codexDesktopTarget)();
     if(target.archive&&!supportsCodexDesktopBridge(target.archive))throw new Error('当前 Codex 桌面版未检测到联动入口。请更新桌面版后重试；也可在输入框同步标签关闭“与 Codex 桌面版同步”，继续使用本机 Codex CLI');

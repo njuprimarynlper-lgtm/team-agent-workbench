@@ -66,7 +66,7 @@ export function cursorIdeSettings(root: HTMLElement, arg: { operation?: string; 
   if (result.model && result.mode && result.mode.id !== 'multitask' && result.permission && !modelContext?.state.multiModelMode && modelButton?.getAttribute('aria-busy') !== 'true') {
     result.state = 'ready';
     result.revision = JSON.stringify([selections, !!modelContext.state.maxMode, result.mode.id, result.permission.id, permissionOptions]);
-  } else result.error = '暂时无法确认 Cursor 的模型、模式或权限，请在原生会话中检查后刷新';
+  } else result.error = '暂时无法确认 Cursor 桌面版的模型、模式或权限，请在桌面版会话中检查后刷新';
   if (arg.operation === 'settingsOpenMode') {
     if (!modeButton || modeButton.classList.contains('disabled')) throw Error('Cursor 当前不能切换模式');
     if (!modeRows.length) modeButton.click();
@@ -77,7 +77,7 @@ export function cursorIdeSettings(root: HTMLElement, arg: { operation?: string; 
   if (result.state !== 'ready' || result.revision !== arg.revision) throw Error('Cursor 设置已经变化，请刷新后重新选择');
   if (arg.kind === 'model') {
     const option = modelOptions.find((value: any) => value.id === arg.value);
-    if (!option || option.disabled || (modelButton as HTMLButtonElement).disabled || modelContext.pendingMaxModeAction?.status === 'pending') throw Error('当前原生设置不允许选择此模型，请在 Cursor 中处理');
+    if (!option || option.disabled || (modelButton as HTMLButtonElement).disabled || modelContext.pendingMaxModeAction?.status === 'pending') throw Error('当前 Cursor 桌面版设置不允许选择此模型，请在桌面版中处理');
     if (result.model!.id !== arg.value) { if (arg.value === 'default') modelContext.setAutoMode(true); else modelContext.selectModel(arg.value); }
   } else if (arg.kind === 'permission') {
     const option = approval.availableAutorunModes.find((value: any) => permissionId(value) === arg.value);

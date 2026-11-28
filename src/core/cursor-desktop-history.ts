@@ -86,22 +86,22 @@ function checkpointBytes(encoded: unknown) {
  * write Cursor's database, generate summaries or promise CLI/desktop resumability.
  */
 export function readCursorDesktopHistory(file: string, nativeId: string, cwd: string): CursorDesktopHistory {
-  if (!uuid.test(nativeId)) throw new Error('Cursor 原生会话 ID 无效');
+  if (!uuid.test(nativeId)) throw new Error('Cursor 桌面版会话 ID 无效');
   const db = new DatabaseSync(file, { readOnly: true, timeout: 1500 });
   try {
     db.exec('BEGIN');
     const get = db.prepare('SELECT value FROM cursorDiskKV WHERE key=?');
     const row = get.get('composerData:' + nativeId);
-    if (!row) throw new Error('未找到关联的 Cursor 原生会话');
+    if (!row) throw new Error('未找到关联的 Cursor 桌面版会话');
     const root = jsonRecord(row.value);
-    if (root.composerId !== nativeId) throw new Error('Cursor 原生会话身份不匹配');
+    if (root.composerId !== nativeId) throw new Error('Cursor 桌面版会话身份不匹配');
     const uri = root.workspaceIdentifier?.uri;
     let actualCwd = '';
     try {
       const url = new URL(uri?.external);
       if (url.protocol === 'file:' && !url.host) actualCwd = fileURLToPath(url);
     } catch { /* Unknown and remote workspaces must not be inferred from titles. */ }
-    if (!cwd.trim() || !actualCwd || !sameNativePath(actualCwd, cwd)) throw new Error('Cursor 原生会话工作目录不匹配');
+    if (!cwd.trim() || !actualCwd || !sameNativePath(actualCwd, cwd)) throw new Error('Cursor 桌面版会话工作目录不匹配');
     const headers = root.fullConversationHeadersOnly;
     if (!Array.isArray(headers)) throw new Error('当前 Cursor 历史格式尚未适配');
     const bubbles: RecordValue[] = [], issues: CursorHistoryIssue[] = [], ids = new Set<string>();

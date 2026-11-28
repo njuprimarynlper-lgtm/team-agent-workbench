@@ -315,7 +315,7 @@ export class AgentRuntime {
     if (s.cursorNative) {
       await this.rpc.request('initialize');
       await this.rpc.request('session/load', { sessionId: s.nativeId });
-      s.permissions = { provider: 'cursor', checkedAt: now(), source: 'runtime', sandbox: 'native', approval: 'native', execution: 'unknown', allowedModes: ['inherit'], warnings: ['模型、权限及工具由 Cursor 原生窗口控制；授权或提问也在 Cursor 内处理。'] };
+      s.permissions = { provider: 'cursor', checkedAt: now(), source: 'runtime', sandbox: 'native', approval: 'native', execution: 'unknown', allowedModes: ['inherit'], warnings: ['模型、权限及工具由 Cursor 桌面版窗口控制；授权或提问也在 Cursor 桌面版中处理。'] };
     } else if (s.provider === 'codex') {
       await this.connectCodex();
       if (this.closing) return;
@@ -589,7 +589,7 @@ export class AgentRuntime {
     await this.rpc.request('config/mcpServer/reload', null, 20000);
   }
   async capabilities(forceRefresh = false, kind?: AgentCapabilityKind): Promise<AgentCapabilityCatalog> {
-    if (this.session.cursorNative) return { ...emptyCapabilityCatalog('cursor'), skillError: '请在 Cursor 原生会话中选择 Skill', pluginError: '请在 Cursor 原生会话中选择插件' };
+    if (this.session.cursorNative) return { ...emptyCapabilityCatalog('cursor'), skillError: '请在 Cursor 桌面版会话中选择 Skill', pluginError: '请在 Cursor 桌面版会话中选择插件' };
     if (this.closing) throw new Error('CLI 连接已关闭');
     if (this.session.provider === 'codex') {
       try { await this.connectCodex(); }
@@ -993,12 +993,12 @@ export class AgentRuntime {
       } else this.session.messages = mergeCursorNativeMessages(this.session.messages, snapshot.messages);
       if (snapshot.status === 'generating' && !this.timing.active) this.timing.begin(this.session.messages.findLast(message => message.role === 'user')?.id, undefined, true);
       for (const message of this.session.messages) if (!known.has(message.id)) this.timing.message(message);
-      if (snapshot.status === 'error') { this.finish('Cursor 原生会话出现错误，请在原生窗口查看并处理。'); return; }
+      if (snapshot.status === 'error') { this.finish('Cursor 桌面版会话出现错误，请在 Cursor 桌面版窗口查看并处理。'); return; }
       if (snapshot.status === 'generating') {
         if (!this.turnActive) this.sharedTurnOwned = false;
         this.turnActive = true; this.session.status = 'running';
       } else if (this.turnActive && !this.sharedTurnOwned) {
-        this.finish(snapshot.status === 'aborted' ? 'Cursor 原生会话已停止' : undefined); return;
+        this.finish(snapshot.status === 'aborted' ? 'Cursor 桌面版会话已停止' : undefined); return;
       }
       this.hooks.changed(); return;
     }

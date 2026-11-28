@@ -22,9 +22,8 @@ const errors = []; let app;
 const launch = async () => {
   app = await electron.launch({ args: ['--disable-gpu', application], cwd: root, env, timeout: 60000 });
   const page = await app.firstWindow(); page.on('pageerror', error => errors.push(error.message));
-  await expect(page.getByRole('heading', { name: '连接中央节点', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '连接中央节点', exact: true })).toBeVisible();
   await expect(page.getByLabel('代码目录（选填）')).toHaveCount(0);
-  await page.locator('.modal').getByRole('button', { name: '跳过', exact: true }).click();
   await page.locator('[data-project-id="' + offlineProjectId + '"]').click();
   assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().some(window => window.isVisible())), false);
   return page;
@@ -32,12 +31,11 @@ const launch = async () => {
 try {
   let page = await launch();
   const prompt = page.getByRole('dialog', { name: '设置项目代码目录', exact: true });
-  await expect(prompt).toBeVisible();
-  await prompt.getByRole('button', { name: '暂不设置', exact: true }).click(); await expect(prompt).toHaveCount(0);
+  await expect(prompt).toHaveCount(0);
   const snapshot = await page.evaluate(() => window.workbench.call('snapshot'));
   const profile = snapshot.settings.workspaceSnapshot.profile;
   const key = JSON.stringify([profile.mode || 'sftp', profile.host, profile.port, profile.localRoot || '', profile.username, profile.fingerprint, offlineProjectId]);
-  assert.equal(snapshot.settings.projectDirectories[key], '');
+  assert.equal(snapshot.settings.projectDirectories?.[key], undefined);
   await app.close(); app = undefined; page = await launch();
   await expect(page.getByRole('dialog', { name: '设置项目代码目录', exact: true })).toHaveCount(0);
   await page.getByTitle('新建会话', { exact: true }).click();
@@ -51,7 +49,6 @@ try {
   await page.getByRole('button', { name: '项目设置：测试项目', exact: true }).click();
   const projectSettings = page.getByRole('dialog', { name: '项目设置 · 测试项目', exact: true });
   await expect(projectSettings).toBeVisible();
-  await expect(projectSettings.getByText('只读，仅本组创建者或管理者可修改。', { exact: true })).toBeVisible();
   await expect(projectSettings.getByLabel('代码目录（选填）')).toBeEnabled();
   await projectSettings.getByLabel('代码目录（选填）').fill(data);
   await projectSettings.getByRole('button', { name: '保存代码目录', exact: true }).click();
@@ -84,14 +81,14 @@ try {
   await fs.writeFile(path.join(application, 'main.cjs'), originalMain.replaceAll(originalAssets, changed));
   await fs.writeFile(path.join(application, 'index.html'), '<h1>incompatible future UI</h1>');
   await page.reload();
-  await expect(page.getByRole('heading', { name: '连接中央节点', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '连接中央节点', exact: true })).toBeVisible();
   assert(new URL(page.url()).pathname.includes(originalAssets));
   const additional = app.waitForEvent('window');
   await app.evaluate(({ app }) => app.emit('second-instance'));
   const next = await additional;
-  await expect(next.getByRole('heading', { name: '连接中央节点', exact: true })).toBeVisible();
+  await expect(next.getByRole('button', { name: '连接中央节点', exact: true })).toBeVisible();
   assert(new URL(next.url()).pathname.includes(originalAssets), 'additional account windows must match their running main process');
   assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().some(window => window.isVisible())), false);
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify({ passed: true, data, cases: ['skip via production IPC', 'skip survives restart', 'member project settings available offline', 'two project directories remain independent', 'no duplicate initial dialog', 'global settings no longer contains project settings', 'no login/session directory fields', 'reload after rebuild keeps matching UI', 'additional window after rebuild keeps matching UI'], visibleWindows: 0, actualCLIs: 0 }));
+  console.log(JSON.stringify({ passed: true, data, cases: ['existing project opens without a directory prompt', 'no prompt after restart', 'member project settings available offline', 'two project directories remain independent', 'global settings no longer contains project settings', 'no login/session directory fields', 'reload after rebuild keeps matching UI', 'additional window after rebuild keeps matching UI'], visibleWindows: 0, actualCLIs: 0 }));
 } finally { if (app) await app.close(); }

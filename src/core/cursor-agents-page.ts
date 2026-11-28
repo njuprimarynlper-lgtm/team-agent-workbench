@@ -108,7 +108,7 @@ export function cursorAgentsPage(arg: { operation?: string; id?: string; cwd?: s
     const inputs=owned(root,'[contenteditable="true"][role="textbox"], [contenteditable="true"].tiptap');
     if(inputs.length!==1)throw new Error('Cursor Agents 输入框不可用');
     if(arg.operation==='prepareSend') {
-      if(result.status==='generating'||result.draft.trim())throw new Error('Cursor Agents 正在回复或已有输入草稿，请先在原生面板处理');
+      if(result.status==='generating'||result.draft.trim())throw new Error('Cursor 桌面版 Agents 窗口正在回复或已有输入草稿，请先在该窗口处理');
       const parent=root.closest<HTMLElement>('.ui-tiling-panel-content') || root.closest<HTMLElement>('[data-component="agent-panel"]');
       if(!parent || parent.querySelectorAll(panelSelector).length!==1)throw new Error('无法固定 Cursor Agents 送达面板');
       for(const [key,entry] of anchors)if(Date.now()-entry.at>60000)anchors.delete(key);

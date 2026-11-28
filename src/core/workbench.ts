@@ -1319,7 +1319,7 @@ export class Workbench {
   private async runtime(s: AgentSession, attaching = false) {
     const side = [...this.sideChats.values()].find(entry => entry.view.session.id === s.id);
     if (side) { this.composerSession(s.id); return side.runtime; }
-    if (this.attachingCodex.has(s.id) && !attaching) throw new Error('正在同步到 Codex，请稍后重试');
+    if (this.attachingCodex.has(s.id) && !attaching) throw new Error('正在同步到 Codex 桌面版，请稍后重试');
     this.providerEnvironment(s.networkRoute, s);
     const pending = this.runtimeJobs.get(s.id); if (pending) return pending;
     const existing = this.runtimes.get(s.id);
@@ -1410,7 +1410,7 @@ export class Workbench {
   }
   async focusCursorNative(id: string) {
     const s = this.session(id); this.assertCanWork(s.binding);
-    if (!s.cursorNative || s.closedAt) throw new Error('请选择打开的 Cursor 原生会话');
+    if (!s.cursorNative || s.closedAt) throw new Error('请选择打开的 Cursor 桌面版会话');
     if (s.cursorNative.managed) {
       try { await this.cursorDesktop.open(s, () => this.store.save()); await (await this.runtime(s)).ensureStarted(); }
       finally { await this.store.save(); this.broadcast(); }
@@ -1421,7 +1421,7 @@ export class Workbench {
   async openCodexDesktop(id: string) {
     const s=this.session(id);this.assertCanWork(s.binding);
     if(s.closedAt)throw new Error('此会话已关闭，请先重新打开');
-    if(!s.codexDesktop)throw new Error('此会话未启用 Codex 桌面联动');
+    if(!s.codexDesktop)throw new Error('此会话未启用 Codex 桌面版联动');
     const executable=await resolveProvider('codex',this.store.settings.providerPaths.codex);
     // Opening before the first send also provides the native login screen.
     if(!s.nativeId) {
@@ -1439,7 +1439,7 @@ export class Workbench {
   }
   async reconnectCodexDesktop(id: string) {
     const session = this.session(id); this.assertCanWork(session.binding);
-    if (!session.codexDesktop || session.closedAt) throw new Error('请选择打开的 Codex 联动会话');
+    if (!session.codexDesktop || session.closedAt) throw new Error('请选择打开的 Codex 桌面版联动会话');
     if (this.sending.has(id) || this.stoppingSessions.has(id)) throw new Error('这条会话仍在处理当前操作，请稍候');
     const current = this.runtimes.get(id);
     if (current && ['starting', 'running', 'approval'].includes(session.status)) throw new Error('这条会话仍在运行，无需重新连接');
@@ -1479,7 +1479,7 @@ export class Workbench {
   }
   private async cursorMcp(id: string) {
     const s = this.session(id); this.assertCanWork(s.binding);
-    if (s.cursorNative) throw new Error('请在 Cursor 原生窗口管理 MCP');
+    if (s.cursorNative) throw new Error('请在 Cursor 桌面版窗口管理 MCP');
     if (s.closedAt || s.purpose !== 'work' || s.provider !== 'cursor') throw new Error('请在打开的 Cursor 工作会话中管理 MCP');
     const executable = await resolveProvider('cursor', this.store.settings.providerPaths.cursor);
     return new CursorMcp(s.cwd, executable, this.providerEnvironment(s.networkRoute, s));
@@ -1607,9 +1607,9 @@ export class Workbench {
           let externalBusy = false;
           for (const peer of peers.filter(s => s.codexDesktop && s.nativeId && !s.closedAt)) {
             const runtime = await this.runtime(peer); await runtime.ensureStarted();
-            if (!(runtime instanceof AgentRuntime) || !runtime.sharedDesktop) throw new Error('尚未核对 Codex 桌面会话状态');
+            if (!(runtime instanceof AgentRuntime) || !runtime.sharedDesktop) throw new Error('尚未核对 Codex 桌面版会话状态');
             const { thread } = await runtime.rpc.request('thread/read', { threadId: peer.nativeId, includeTurns: false }, 10000);
-            if (!thread?.status?.type) throw new Error('Codex 尚未返回会话运行状态，目录切换将自动重试');
+            if (!thread?.status?.type) throw new Error('Codex 桌面版尚未返回会话运行状态，目录切换将自动重试');
             if (thread.status.type === 'active') externalBusy = true;
           }
           if (externalBusy) continue;
@@ -1677,6 +1677,17 @@ export class Workbench {
       this.broadcast(); return canonical;
     }, false);
     await this.flushProjectDirectories(); return canonical;
+  }
+  async dismissProjectDirectoryPrompt(projectId: string, contextKey: string) {
+    return this.edit('project-directory:' + contextKey, async () => {
+      const profile = this.localProfile();
+      if (!profile || projectDirectoryKey(profile, projectId) !== contextKey) throw new Error('账号或项目已改变');
+      const directories = this.store.settings.projectDirectories ||= {};
+      if (Object.hasOwn(directories, contextKey)) return;
+      directories[contextKey] = '';
+      try { await this.store.save(); } catch (error) { delete directories[contextKey]; throw error; }
+      this.broadcast();
+    }, false);
   }
   assertCanLeaveAccount() {
     this.assertAccountReady();
@@ -1858,7 +1869,7 @@ export class Workbench {
   }
   async changePermissions(id: string, mode: PermissionMode, _stop = false) {
     const s = this.composerSession(id);
-    if (s.cursorNative) throw new Error('请在 Cursor 原生窗口修改执行权限');
+    if (s.cursorNative) throw new Error('请在 Cursor 桌面版窗口修改执行权限');
     if (s.purpose !== 'work') throw new Error('成果整理固定使用完全访问权限');
     if (s.closedAt) throw new Error('此会话已关闭，请先重新打开');
     if (!['inherit', 'review', 'auto', 'full'].includes(mode)) throw new Error('无效权限模式');
@@ -1868,7 +1879,7 @@ export class Workbench {
   }
   async modes(id: string) {
     const s = this.composerSession(id); this.assertCanWork(s.binding);
-    if (s.cursorNative) throw new Error('请在 Cursor 原生窗口选择模式');
+    if (s.cursorNative) throw new Error('请在 Cursor 桌面版窗口选择模式');
     if (s.closedAt || s.purpose !== 'work' || s.provider === 'claude') throw new Error('此会话不支持模式切换');
     // Cursor's ACP modes are fixed. Choosing a mode must not initialize a native
     // conversation; installed CLI support is validated before the next prompt.
@@ -1981,8 +1992,8 @@ export class Workbench {
   }
   async changeNetworkRoute(id: string, route: SessionNetworkRoute, relayAccount?: string) {
     const s = this.session(id);
-    if(s.codexDesktop && route==='management')throw new Error('Codex 桌面联动当前仅支持本机网络；通过管理端访问请新建普通会话');
-    if (s.cursorNative) throw new Error('Cursor 原生会话使用桌面程序的网络设置');
+    if(s.codexDesktop && route==='management')throw new Error('Codex 桌面版联动当前仅支持本机网络；通过管理端访问请新建普通会话');
+    if (s.cursorNative) throw new Error('Cursor 桌面版会话使用桌面版的网络设置');
     if (s.purpose !== 'work') throw new Error('成果整理沿用来源会话的网络出口');
     if (s.closedAt) throw new Error('此会话已关闭，请先重新打开');
     if (route !== 'direct' && route !== 'management') throw new Error('无效的网络出口');
@@ -1993,7 +2004,7 @@ export class Workbench {
   }
   async changeModel(id: string, model: string, _stop = false) {
     const s = this.session(id);
-    if (s.cursorNative) throw new Error('请在 Cursor 原生窗口选择模型');
+    if (s.cursorNative) throw new Error('请在 Cursor 桌面版窗口选择模型');
     if (s.purpose !== 'work') throw new Error('成果整理使用来源会话的模型');
     if (s.closedAt) throw new Error('此会话已关闭，请先重新打开');
     model = model.trim();
@@ -2019,9 +2030,9 @@ export class Workbench {
     if (personalGroupId && (!this.personal || !this.store.settings.personalGroups?.some(group => group.id === personalGroupId))) throw new Error('个人分组已改变，请重新选择');
     if (desktopSync && provider === 'cursor') assertCursorSharedSessionAvailable();
     const route = purpose === 'prepare' && parentId ? this.session(parentId).networkRoute : networkRoute;
-    if(desktopSync && (purpose!=='work'||!['codex','cursor'].includes(provider)))throw new Error('只有工作会话可以启用桌面联动');
-    if(desktopSync && provider==='cursor'&&!this.betaFeatureEnabled('cursorDesktopSync'))throw new Error('请先在 Beta 功能中开启 Cursor 桌面联动');
-    if(desktopSync && (route || (this.store.settings.egress?.enabled?'management':'direct'))==='management')throw new Error('桌面联动当前仅支持本机网络；请选择本机网络或关闭桌面联动');
+    if(desktopSync && (purpose!=='work'||!['codex','cursor'].includes(provider)))throw new Error('只有工作会话可以启用桌面版联动');
+    if(desktopSync && provider==='cursor'&&!this.betaFeatureEnabled('cursorDesktopSync'))throw new Error('请先在 Beta 功能中开启 Cursor 桌面版联动');
+    if(desktopSync && (route || (this.store.settings.egress?.enabled?'management':'direct'))==='management')throw new Error('桌面版联动当前仅支持本机网络；请选择本机网络或关闭桌面版联动');
     if (route === 'management' && !this.store.settings.egress?.enabled) throw new Error('请先应用并检测管理端网络出口');
     const directoryProfile = this.localProfile();
     cwd = cwd.trim() || (purpose === 'work' && !deferRegistration && projectId && projectId !== PERSONAL_PROJECT_ID && directoryProfile && projectDirectory(this.store.settings, directoryProfile, projectId)) || await this.researchWorkspace();
@@ -2452,7 +2463,7 @@ export class Workbench {
   }
   async send(id: string, userText: string, sourceIds: string[] = [], capabilitySelections: AgentCapabilitySelection[] = [], submitted?: () => void, questionRunId?: string, agentNotice?: string, draft = false, edit?: { messageId: string; nativeId: string }) {
     this.assertWorkspace();
-    if (this.attachingCodex.has(id)) throw new Error('正在同步到 Codex，请完成后再发送');
+    if (this.attachingCodex.has(id)) throw new Error('正在同步到 Codex 桌面版，请完成后再发送');
     if (this.changingSettings.has(id)) throw new Error('正在切换会话设置，请稍后发送');
     if (!userText.trim()) throw new Error('请输入任务内容');
     if (this.store.sessions.find(s => s.id === id)?.directoryMove) await this.flushProjectDirectories();
@@ -2464,8 +2475,8 @@ export class Workbench {
       assertCursorSharedSessionAvailable(s);
       if (s.closedAt || this.closing || this.stoppingSessions.has(id)) throw new Error('会话已关闭或正在停止');
       if (this.sending.has(id)) throw new Error('上一条消息正在加入等待队列，请稍后发送');
-      if (sourceIds.length || capabilitySelections.length || questionRunId) throw new Error('请在 Cursor 原生窗口选择参考文件、Skill 和 MCP');
-      if(/^\s*\/(summarize|compact)(?:\s|$)/i.test(userText))throw new Error('请在 Cursor 原生窗口执行上下文压缩；压缩期间后续消息会等待');
+      if (sourceIds.length || capabilitySelections.length || questionRunId) throw new Error('请在 Cursor 桌面版窗口选择参考文件、Skill 和 MCP');
+      if(/^\s*\/(summarize|compact)(?:\s|$)/i.test(userText))throw new Error('请在 Cursor 桌面版窗口执行上下文压缩；压缩期间后续消息会等待');
       if(Buffer.byteLength(userText)>200*1024)throw new Error('消息过长，请缩短后再发送');
       if (s.cursorPendingSubmission && s.cursorPendingSubmission.text !== userText) throw new Error('上一条消息的入队结果尚未确认，请先核对等待队列');
       this.sending.add(id);
@@ -2501,7 +2512,7 @@ export class Workbench {
       if (this.changingSettings.has(id)) throw new Error('正在切换会话设置，请稍后发送');
       await this.adoptLatestProjectBrief(s);
       if (canceled()) return false;
-      if (this.attachingCodex.has(id)) throw new Error('正在同步到 Codex，请稍后发送；输入已保留');
+      if (this.attachingCodex.has(id)) throw new Error('正在同步到 Codex 桌面版，请稍后发送；输入已保留');
       s.status = 'starting'; this.changedSession(id);
       if (!s.cursorNative && !s.codexDesktop && !s.codexRemote) await this.requireAuth(s.provider, s.cwd, s.networkRoute);
       if (canceled()) return false;
@@ -2687,7 +2698,7 @@ export class Workbench {
     this.broadcast(); return true;
   }
   async stop(id: string) {
-    if (this.attachingCodex.has(id)) throw new Error('正在同步到 Codex，请同步完成后重试');
+    if (this.attachingCodex.has(id)) throw new Error('正在同步到 Codex 桌面版，请同步完成后重试');
     const s = this.session(id);
     if (s.purpose !== 'work') throw new Error('请在整理结果页停止整理');
     if (s.inputQueue) { s.inputQueue.paused = true; await this.store.save(); this.broadcast(); }
@@ -2711,7 +2722,7 @@ export class Workbench {
     finally { this.stoppingSessions.delete(id); }
   }
   async closeSession(id: string) {
-    if (this.attachingCodex.has(id)) throw new Error('正在同步到 Codex，请同步完成后关闭');
+    if (this.attachingCodex.has(id)) throw new Error('正在同步到 Codex 桌面版，请同步完成后关闭');
     const s = this.session(id); if (s.purpose !== 'work') throw new Error('请在整理结果页停止整理');
     if (s.inputQueue) s.inputQueue.paused = true;
     s.closedAt = new Date().toISOString();
@@ -2747,23 +2758,23 @@ export class Workbench {
   }
   async listCursorDesktopSessions(cwd: string, launch = false) {
     this.assertAccountReady(); this.assertWorkspace();
-    if (!this.betaFeatureEnabled('cursorDesktopSync')) throw new Error('请先开启 Cursor 桌面联动');
+    if (!this.betaFeatureEnabled('cursorDesktopSync')) throw new Error('请先开启 Cursor 桌面版联动');
     if (launch && (!path.isAbsolute(cwd) || !(await fs.stat(cwd)).isDirectory())) throw new Error('请先设置项目的本地工作目录');
     const chats = await this.cursorDesktop.list(cwd, launch);
     return { provider: 'cursor' as const, groups: [...new Set(chats.map(chat=>chat.cwd))].map((cwd,position)=>({id:cwd,name:cwd,position})), sessions: chats.map(chat=>({nativeId:chat.nativeId,name:chat.title,cwd:chat.cwd,groupId:chat.cwd,updatedAt:0,linkedSessionId:this.store.sessions.find(s=>s.cursorNative&&s.nativeId===chat.nativeId&&this.ownsLocal(s.binding))?.id})) };
   }
   async linkCursorDesktopSessions(nativeIds: string[], projectId: string): Promise<AgentSession[]> {
     this.assertAccountReady(); this.assertWorkspace();
-    if (!this.cursorDesktop.fileBridge) { assertCursorSharedSessionAvailable(); throw new Error('Cursor 原生联动不可用'); }
-    if (!this.betaFeatureEnabled('cursorDesktopSync')) throw new Error('请先开启 Cursor 原生联动 Beta');
+    if (!this.cursorDesktop.fileBridge) { assertCursorSharedSessionAvailable(); throw new Error('Cursor 桌面版联动不可用'); }
+    if (!this.betaFeatureEnabled('cursorDesktopSync')) throw new Error('请先开启 Cursor 桌面版联动 Beta');
     return this.edit('native-import', async () => {
       const ids = [...new Set(nativeIds.map(id=>id.toLowerCase()))];
-      if (!ids.length || ids.length>50 || ids.some(id=>!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id))) throw new Error('请选择有效的原生会话');
+      if (!ids.length || ids.length>50 || ids.some(id=>!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id))) throw new Error('请选择有效的 Cursor 桌面版会话');
       const catalog = await this.cursorDesktop.list('',false);
       const sources = ids.map(id=>{
         const existing=this.store.sessions.find(session=>session.provider==='cursor'&&[session.nativeId,session.nativeSourceId].some(value=>value?.toLowerCase()===id)&&this.ownsLocal(session.binding));
         if(existing)throw new Error('「'+existing.title+'」已在工作台，不能重复关联');
-        const source=catalog.find(chat=>chat.nativeId.toLowerCase()===id);if(!source)throw new Error('请在 Cursor 普通 IDE 中打开所选会话后刷新');return source;
+        const source=catalog.find(chat=>chat.nativeId.toLowerCase()===id);if(!source)throw new Error('请在 Cursor 桌面版普通 IDE 中打开所选会话后刷新');return source;
       });
       const added:AgentSession[]=[];
       try {
@@ -2788,7 +2799,7 @@ export class Workbench {
     if(action==='withdraw'&&!pending)throw new Error('没有待确认的提交');
     const runtime=await this.runtime(session);if(!(runtime instanceof AgentRuntime))throw new Error('原生 Cursor 运行器不匹配');await runtime.ensureStarted();
     const result=await runtime.rpc.request('cursor/nativeQueueAction',{sessionId:session.nativeId,action:action==='withdraw'?'cancel':action,id:action==='withdraw'?pending!.id:requestId,...(action==='withdraw'?{text:pending!.text}:{}),nativeMessageId});
-    if(action==='withdraw'){if(!result.cancelled)throw new Error('这条消息已送达原生窗口，无法撤回；需要中止时请停止当前任务');delete session.cursorPendingSubmission;await this.store.save();this.broadcast();}
+    if(action==='withdraw'){if(!result.cancelled)throw new Error('这条消息已送达 Cursor 桌面版窗口，无法撤回；需要中止时请停止当前任务');delete session.cursorPendingSubmission;await this.store.save();this.broadcast();}
     return result;
   }
   private nativeTranscriptFile(session: AgentSession) {
@@ -2984,9 +2995,9 @@ export class Workbench {
   async syncCodexDesktop(id: string) {
     const session = this.session(id); this.assertCanWork(session.binding);
     if (session.codexRemote) return this.restoreDesktopSync(id);
-    if (session.provider !== 'codex' || session.purpose !== 'work') throw new Error('只有 Codex 工作会话可以同步到桌面版');
+    if (session.provider !== 'codex' || session.purpose !== 'work') throw new Error('只有 Codex 工作会话可以与 Codex 桌面版同步');
     if (session.closedAt) throw new Error('此会话已关闭，请先重新打开');
-    if (session.networkRoute === 'management') throw new Error('当前使用管理端访问，暂不支持桌面同步');
+    if (session.networkRoute === 'management') throw new Error('当前使用管理端访问，暂不支持与 Codex 桌面版同步');
     if (this.attachingCodex.has(id) || this.sending.has(id) || this.steering.has(id) || this.stoppingSessions.has(id) || this.changingSettings.has(id) || this.runtimeJobs.has(id) || ['starting', 'running', 'approval'].includes(session.status)) throw new Error('请等当前会话操作结束后再同步');
     if (session.codexDesktop) return session.desktopSyncState === 'connected' ? session : this.reconnectCodexDesktop(id);
     let previous = structuredClone(session);
@@ -3037,7 +3048,7 @@ export class Workbench {
         try { await this.store.save(); }
         catch (saveError) { session.codexSyncRequest = previous.codexSyncRequest; throw saveError; }
         this.ensureDeferredCodexSync();
-        this.sessionNotice(session, '已安排同步。可继续工作；方便时退出 Codex，保持工作台打开。同步完成后，可按需点击“在 Codex 中打开”。');
+        this.sessionNotice(session, '已安排与 Codex 桌面版同步。可继续工作；方便时退出 Codex 桌面版，保持工作台打开。同步完成后，可按需点击“在 Codex 桌面版中打开”。');
         return session;
       }
       session.desktopSyncError = error.message;
@@ -3048,7 +3059,7 @@ export class Workbench {
   }
   async disableCodexDesktop(id: string) {
     const session = this.session(id); this.assertCanWork(session.binding);
-    if (session.provider !== 'codex' || session.purpose !== 'work' || session.codexRemote) throw new Error('只有本机 Codex 工作会话可以关闭桌面同步');
+    if (session.provider !== 'codex' || session.purpose !== 'work' || session.codexRemote) throw new Error('只有本机 Codex 工作会话可以关闭与 Codex 桌面版的同步');
     if (session.closedAt) throw new Error('此会话已关闭，请先重新打开');
     if (this.closing || this.attachingCodex.has(id) || this.sending.has(id) || this.steering.has(id) || this.stoppingSessions.has(id) || this.changingSettings.has(id) || this.runtimeJobs.has(id) || ['starting', 'running', 'approval'].includes(session.status)) throw new Error('请等当前会话操作结束后再关闭同步');
     if (!session.codexDesktop) { if (session.codexSyncRequest) await this.cancelCodexSync(id); return session; }
@@ -3060,7 +3071,7 @@ export class Workbench {
       // This recovery path requires neither an installed desktop nor a model
       // connection. An existing history must be frozen in full before detaching.
       snapshot = await snapshotDesktopRollout(session, path.join(this.store.root, 'codex-home'), this.codexDesktop.sourceHome || codexHome());
-      if (['starting', 'running', 'approval'].includes(session.status)) throw new Error('Codex 中的回复尚未结束，请结束后再关闭同步');
+      if (['starting', 'running', 'approval'].includes(session.status)) throw new Error('Codex 桌面版中的回复尚未结束，请结束后再关闭同步');
       const runtime = this.runtimes.get(id);
       if (runtime) { this.runtimes.delete(id); released = true; await runtime.close(); }
       if (this.closing) throw new Error('工作台正在关闭，请重新打开后再修改同步设置');
@@ -3120,7 +3131,7 @@ export class Workbench {
         try {
           await this.syncCodexDesktop(s.id);
           if (s.codexDesktop && !this.closing) {
-            this.sessionNotice(s, `“${s.title}”已与 Codex 同步。需要时可在“…”中点击“在 Codex 中打开”。`);
+            this.sessionNotice(s, `“${s.title}”已与 Codex 桌面版同步。需要时可在“更多”中点击“在 Codex 桌面版中打开”。`);
           }
         } catch (error: any) {
           if (s.codexSyncRequest) s.codexSyncRequest.error = error.message;
@@ -3442,7 +3453,7 @@ export class Workbench {
     this.store.drafts.unshift(draft); await this.runPreparation(draft); return draft;
   }
   private async createPreparation(id: string, extraFiles: string[], requestedCategories: ContributionCategory[], scope: PreparationScope = 'full', source?: Draft, directions?: PreparationDirections) {
-    if (this.session(id).cursorNative) throw new Error('此 Beta 暂不支持从 Cursor 原生会话整理成果');
+    if (this.session(id).cursorNative) throw new Error('此 Beta 暂不支持从 Cursor 桌面版会话整理成果');
     const parent = this.session(id); if (parent.purpose !== 'work') throw new Error('请从工作会话创建整理结果');
     this.assertCanWork(parent.binding);
     if (!parent.binding) throw new Error('请先绑定项目');

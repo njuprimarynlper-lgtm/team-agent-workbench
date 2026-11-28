@@ -3,7 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { CliConnectionTracker, classifyCliError } from '../src/core/cli-connection';
+import { cliConnectionLabel } from '../src/shared/cli-connection';
+import { CliConnectionNotice } from '../src/renderer/cli-connection-notice';
 import { AgentRuntime } from '../src/core/agents';
 import type { AgentSession } from '../src/shared/types';
 // @ts-expect-error Shared protocol fixture.
@@ -12,6 +16,8 @@ import { authLauncher } from './fixtures/auth-launcher.mjs';
 test('CLI diagnostics classify reconnects and HTTP failures without copying payloads or misreading ordinary counts', () => {
   const value = classifyCliError('Reconnecting... 2/5 (unexpected status code: 403 Forbidden) Bearer PRIVATE');
   assert.deepEqual(value, { state: 'reconnecting', kind: 'forbidden', httpStatus: 403, attempt: 2, retryLimit: 5 });
+  assert.equal(cliConnectionLabel(value!), 'CLI 正在重连');
+  assert.equal(cliConnectionLabel({ ...value!, state: 'failed' }), '服务拒绝访问 · CLI 请求失败');
   assert.equal(classifyCliError('completed 403 checks'), undefined);
   assert.equal(classifyCliError({ message: 403 }), undefined);
   assert.equal(classifyCliError('HTTP 401 Unauthorized')?.kind, 'authentication');
@@ -34,6 +40,15 @@ test('CLI diagnostics classify reconnects and HTTP failures without copying payl
   tracker.error('HTTP 403 Forbidden'); tracker.finish('request failed'); assert.equal(s.cliConnection?.httpStatus, 403);
   assert(!JSON.stringify(reports).includes('PRIVATE')); tracker.stop(); assert.equal(s.cliConnection?.state, 'failed', 'cleanup must preserve the failure until the next attempt');
   tracker.begin(); tracker.stop(); assert.equal(s.cliConnection?.state, 'stopped');
+});
+
+test('reconnect notices omit synthesized 403 details for Codex and Cursor', () => {
+  const reconnecting = { state: 'reconnecting' as const, kind: 'forbidden' as const, httpStatus: 403, at: '2026-11-12T00:00:00Z' };
+  for (const provider of ['codex', 'cursor']) {
+    const html = renderToStaticMarkup(React.createElement(CliConnectionNotice, { value: reconnecting, provider }));
+    assert.doesNotMatch(html, /403|拒绝访问/);
+    assert.match(html, /重试|重连/);
+  }
 });
 
 test('native error notifications update the visible session and recover only on service activity', async () => {

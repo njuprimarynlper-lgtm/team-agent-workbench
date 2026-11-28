@@ -36,7 +36,7 @@ export function cursorAgentsLaunchArgs(cwd: string, port: number) {
   return ['--glass', '--remote-debugging-address=127.0.0.1', `--remote-debugging-port=${port}`, cwd];
 }
 async function launchCursor(cwd: string, port: number, surface: 'ide' | 'agents' = 'agents') {
-  if (process.platform !== 'win32') throw new Error('Cursor 桌面联动暂仅支持 Windows');
+  if (process.platform !== 'win32') throw new Error('Cursor 桌面版联动暂仅支持 Windows');
   const candidates = [path.join(process.env.LOCALAPPDATA || '', 'Programs', 'cursor', 'Cursor.exe'), path.join(process.env.ProgramFiles || '', 'Cursor', 'Cursor.exe')];
   let executable: string | undefined;
   for (const file of candidates) if (await fs.stat(file).then(s => s.isFile()).catch(() => false)) { executable = file; break; }
@@ -50,7 +50,7 @@ async function launchCursor(cwd: string, port: number, surface: 'ide' | 'agents'
 async function discover(port: number) {
   const value: any = await (await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(1500), redirect: 'error' })).json();
   const endpoint = new URL(value.webSocketDebuggerUrl);
-  if (endpoint.protocol !== 'ws:' || endpoint.hostname !== '127.0.0.1' || endpoint.port !== String(port) || !/^\/devtools\/browser\/[\w-]+$/.test(endpoint.pathname) || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) throw new Error('Cursor 联动地址不匹配');
+  if (endpoint.protocol !== 'ws:' || endpoint.hostname !== '127.0.0.1' || endpoint.port !== String(port) || !/^\/devtools\/browser\/[\w-]+$/.test(endpoint.pathname) || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) throw new Error('Cursor 桌面版联动地址不匹配');
   return endpoint.href;
 }
 
@@ -72,7 +72,7 @@ export class CursorDesktopService implements CursorDesktopIntegration {
   private connect(endpoint: string) { return (this.options.connect || (value => new CursorDesktopCdp(value, this.options.surface || 'agents')))(endpoint); }
   private launch(cwd: string, port: number) { return (this.options.launch || ((directory, value) => launchCursor(directory, value, this.options.surface || 'agents')))(cwd, port); }
   private async ensure(launch: boolean, cwd: string) {
-    if (this.closed) throw new Error('Cursor 联动已关闭');
+    if (this.closed) throw new Error('Cursor 桌面版联动已关闭');
     if (this.connecting) return this.connecting;
     const job = this.establish(launch, cwd); this.connecting = job;
     try { return await job; } finally { if (this.connecting === job) this.connecting = undefined; }
@@ -84,19 +84,19 @@ export class CursorDesktopService implements CursorDesktopIntegration {
     }
     const activeFile = path.join(this.parent, 'active.json');
     let registry: { file: string } | undefined;
-    try { registry = JSON.parse(await fs.readFile(activeFile, 'utf8')); } catch (error: any) { if (error.code !== 'ENOENT') throw new Error('Cursor 联动记录不可用，请保留记录后检查'); }
+    try { registry = JSON.parse(await fs.readFile(activeFile, 'utf8')); } catch (error: any) { if (error.code !== 'ENOENT') throw new Error('Cursor 桌面版联动记录不可用，请保留记录后检查'); }
     if (registry) {
       const relative = typeof registry.file === 'string' ? path.relative(this.parent, registry.file) : '..';
-      if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('Cursor 联动记录不属于当前用户');
+      if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('Cursor 桌面版联动记录不属于当前用户');
       let saved: { endpoint: string } | undefined;
-      try { saved = JSON.parse(await fs.readFile(registry.file, 'utf8')); } catch (error: any) { if (error.code !== 'ENOENT') throw new Error('Cursor 联动记录不可用'); }
+      try { saved = JSON.parse(await fs.readFile(registry.file, 'utf8')); } catch (error: any) { if (error.code !== 'ENOENT') throw new Error('Cursor 桌面版联动记录不可用'); }
       if (saved) {
         try { const client = this.connect(saved.endpoint); this.client = client; await client.list(); this.port = Number(new URL(saved.endpoint).port); return client; }
         catch { this.client?.close(); this.client = undefined; }
       }
     }
-    if (!launch) throw new Error(this.options.surface === 'ide' ? 'Cursor 连接已断开，点击“在 Cursor 中打开”重新连接' : 'Cursor 联动窗口尚未打开，点击“在 Cursor Agents 中打开”连接');
-    if (await (this.options.running || (() => userDesktopAppOpen('cursor')))()) throw new Error('请先保存并退出已打开的 Cursor，再从工作台打开桌面联动；不会关闭或改写现有窗口');
+    if (!launch) throw new Error(this.options.surface === 'ide' ? 'Cursor 桌面版连接已断开，点击“在 Cursor 桌面版中打开”重新连接' : 'Cursor 桌面版联动窗口尚未打开，点击“在 Cursor Agents 中打开”连接');
+    if (await (this.options.running || (() => userDesktopAppOpen('cursor')))()) throw new Error('请先保存并退出已打开的 Cursor 桌面版，再从工作台打开桌面版联动；不会关闭或改写现有窗口');
     await fs.mkdir(this.parent, { recursive: true });
     // A failed/uncertain launch is not automatically repeated by another Workbench instance.
     let lock;
@@ -112,7 +112,7 @@ export class CursorDesktopService implements CursorDesktopIntegration {
         }
       } catch { /* A live or unverifiable launcher must not be replaced. */ }
       finally { if (reaper) { await reaper.close(); await fs.unlink(path.join(this.parent, 'launch.reap')).catch(() => {}); } }
-      throw new Error('Cursor 正在建立联动，请稍后从工作台重新打开');
+      throw new Error('Cursor 桌面版正在建立联动，请稍后从工作台重新打开');
     }
     try {
       await lock.writeFile(JSON.stringify({ pid: process.pid }));
@@ -121,7 +121,7 @@ export class CursorDesktopService implements CursorDesktopIntegration {
       await this.launch(cwd, port);
       let endpoint: string | undefined;
       for (let i = 0; i < 50 && !this.closed; i++) { try { endpoint = await (this.options.discover || discover)(port); break; } catch { await pause(200); } }
-      if (!endpoint) throw new Error('Cursor 已启动但联动尚未就绪，请保存并退出 Cursor 后重新连接');
+      if (!endpoint) throw new Error('Cursor 桌面版已启动但联动尚未就绪，请保存并退出 Cursor 桌面版后重新连接');
       const record = path.join(this.directory, 'desktop.json');
       await fs.writeFile(record, JSON.stringify({ endpoint }), { mode: 0o600 });
       await fs.writeFile(activeFile, JSON.stringify({ file: record }), { mode: 0o600 });
@@ -129,19 +129,19 @@ export class CursorDesktopService implements CursorDesktopIntegration {
       this.port = port;
       // Window initialization may lag behind the debug endpoint. Do not create a chat in another workspace.
       for (let i = 0; i < 50; i++) { if (await this.client.hasWorkspace(cwd)) return this.client; await pause(200); }
-      throw new Error('Cursor 工作目录尚未就绪，请在原生窗口完成登录或信任工作区后重新打开联动');
+      throw new Error('Cursor 桌面版工作目录尚未就绪，请在桌面版窗口完成登录或信任工作区后重新打开联动');
     } finally { await lock.close(); await fs.unlink(path.join(this.parent, 'launch.lock')).catch(() => {}); }
   }
   private async workspace(client: CursorDesktopClient, cwd: string) {
     if (await client.hasWorkspace(cwd)) return;
-    if (!this.port) throw new Error('Cursor 联动记录无效');
+    if (!this.port) throw new Error('Cursor 桌面版联动记录无效');
     await this.launch(cwd, this.port);
     for (let i = 0; i < 50; i++) { if (await client.hasWorkspace(cwd)) return; await pause(200); }
     throw new Error(this.options.surface === 'ide' ? 'Cursor 工作目录尚未打开，请在普通 IDE 中打开原工作目录后重试' : 'Cursor Agents 项目尚未就绪，请在侧栏添加并展开对应本地目录');
   }
   async list(cwd: string, launch = false) { const client=await this.ensure(launch,cwd); if(launch)await this.workspace(client,cwd);return client.list(); }
   async prepare(session: AgentSession, launch = true, persist?: () => Promise<void>) {
-    if (!session.cursorNative?.managed || !/^[0-9a-f-]{36}$/i.test(session.id) || session.provider !== 'cursor' || session.purpose !== 'work' || session.networkRoute === 'management' || session.closedAt) throw new Error('此会话不能使用 Cursor 桌面联动');
+    if (!session.cursorNative?.managed || !/^[0-9a-f-]{36}$/i.test(session.id) || session.provider !== 'cursor' || session.purpose !== 'work' || session.networkRoute === 'management' || session.closedAt) throw new Error('此会话不能使用 Cursor 桌面版联动');
     if (!session.nativeId) assertCursorSharedSessionAvailable();
     if(persist)this.persistence.set(session.id,persist);
     const existing = this.associations.get(session.id); if (existing) return existing;
@@ -188,7 +188,7 @@ export class CursorDesktopService implements CursorDesktopIntegration {
       if (operation === 'snapshot') { respond(200, await client.snapshot(entry.id, entry.cwd)); return; }
       if (operation === 'focus') await client.focus(entry.id, entry.cwd); else await client.stop(entry.id, entry.cwd);
       respond(200, { ok: true });
-    } catch (error: any) { respond(409, { message: error.message || 'Cursor 原生窗口暂时不可用' }); }
+    } catch (error: any) { respond(409, { message: error.message || 'Cursor 桌面版窗口暂时不可用' }); }
   }
   async open(session: AgentSession, persist?: () => Promise<void>) { await this.prepare(session,true,persist); await this.client!.focus(session.nativeId!, session.cwd); }
   release(sessionId: string) { for(const [token,entry] of this.entries)if(entry.owner===sessionId)this.entries.delete(token);this.persistence.delete(sessionId); }

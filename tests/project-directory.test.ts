@@ -18,12 +18,14 @@ async function fixture(run: (wb: Workbench, root: string) => Promise<void>) {
   finally { await wb.close(); await fs.rm(root, { recursive: true, force: true }); }
 }
 
-test('project directories and explicit skips survive restart without leaking between projects or accounts', async () => fixture(async (wb, root) => {
+test('skipping the first directory prompt is local, works offline, and survives restart', async () => fixture(async (wb, root) => {
   const profile = wb.store.settings.workspaceSnapshot!.profile;
   const other = { ...profile.projects[0], id: 'second-project', name: '第二个项目' }; profile.projects.push(other);
   assert.equal(projectDirectory(wb.store.settings, profile, offlineProjectId), undefined);
   await wb.saveProjectDirectory(offlineProjectId, root, projectDirectoryKey(profile, offlineProjectId));
-  await wb.saveProjectDirectory(other.id, '', projectDirectoryKey(profile, other.id));
+  await wb.dismissProjectDirectoryPrompt(other.id, projectDirectoryKey(profile, other.id));
+  await wb.dismissProjectDirectoryPrompt(offlineProjectId, projectDirectoryKey(profile, offlineProjectId));
+  assert.equal(projectDirectory(wb.store.settings, profile, offlineProjectId), await fs.realpath(root));
   const restored = new Workbench(wb.store.root, () => {}, () => {});
   try {
     await restored.store.init();
@@ -86,7 +88,7 @@ test('legacy project paths migrate only for the remembered account and never bor
 
 test('ordinary members can edit their local directory even when shared project settings are read-only', async () => fixture(async wb => {
   const profile = wb.store.settings.workspaceSnapshot!.profile, project = profile.projects[0];
-  const props = { projectId: project.id, projectName: project.name, contextKey: projectDirectoryKey(profile, project.id), directory: '', saved: async () => {} };
+  const props = { projectId: project.id, projectName: project.name, contextKey: projectDirectoryKey(profile, project.id), directory: '', saved: async () => {}, skip: () => {} };
   const initial = renderToStaticMarkup(createElement(ProjectDirectoryDialog, props));
   assert.match(initial, /暂不设置/); assert.match(initial, /保存并进入项目/);
   const settings = renderToStaticMarkup(createElement(ProjectSettingsDialog, { project, admin: false, contextKey: props.contextKey, directory: 'D:/project/code', directorySaved: async () => {}, briefSaved: async () => {}, close: () => {} }));

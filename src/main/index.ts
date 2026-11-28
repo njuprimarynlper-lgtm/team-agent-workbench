@@ -40,7 +40,7 @@ import { accountIdentity } from '../shared/account-data';
 import { scopeAccountSnapshot } from '../shared/account-scope';
 import { compactSnapshotContent } from '../shared/snapshot-content';
 import { settingsSchema, profileSchema } from '../core/config';
-import { historyMarkdown, packageDraft, freezeFile } from '../core/artifacts';
+import { historyMarkdown, packageDraft, freezeFile, hashFile } from '../core/artifacts';
 import { safeFilename } from '../core/paths';
 import type { WorkbenchEvent, Snapshot } from '../shared/types';
 import { projectBriefSchema } from '../shared/project-brief';
@@ -54,7 +54,15 @@ import { taskbarAttention, taskbarShouldAlert, type TaskbarAttention } from '../
 import { planExecuteSchema, planReviseSchema } from '../shared/session-mode';
 type DataContext = { workbench: Workbench; egress: EgressClientProxy; egressSecretFile: string; broadcast: () => void; notice: (message: string, failure?: import('../shared/user-failure').UserFailure) => void };
 type SidebarPanes = { workgroups?: number; files?: number; sessions?: number };
-type WindowContext = DataContext & { projectLinkTarget?: string; projectCreation?: ProjectCreationIntent; selectedProjectId?: string; slot: number; sidebarProjectHeight?: number; sidebarPanes?: SidebarPanes; release: () => Promise<void> };
+type WindowContext = DataContext & { projectLinkTarget?: string; projectDirectorySetupTarget?: string; projectCreation?: ProjectCreationIntent; selectedProjectId?: string; slot: number; sidebarProjectHeight?: number; sidebarPanes?: SidebarPanes; release: () => Promise<void> };
+async function saveFrozenAttachment(owner: BrowserWindow, file: { name: string; localPath: string; sha256: string; size: number }) {
+  const stat = await fs.lstat(file.localPath);
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.size !== file.size || await hashFile(file.localPath) !== file.sha256) throw new Error('附件快照已缺失或变化，无法下载');
+  const selected = await dialog.showSaveDialog(owner, { defaultPath: safeFilename(file.name) });
+  if (!selected.filePath) return false;
+  await fs.copyFile(file.localPath, selected.filePath);
+  return true;
+}
 const windows = new Set<BrowserWindow>(), contexts = new Map<BrowserWindow, WindowContext>(), activeSlots = new Set<number>(), closingWindows = new Set<BrowserWindow>();
 function liveConnectionContexts() { return [...contexts.entries()].filter(([window, context]) => !switchingWindows.has(window) && !closingWindows.has(window) && context.workbench.remote.connected).map(([, context]) => context); }
 function broadcastConnections() { for (const window of windows) if (!window.isDestroyed()) window.webContents.send('workbench:event', { type: 'state' }); }
@@ -145,7 +153,7 @@ async function dispatch(action: string, raw: unknown, owner: BrowserWindow, pref
   const { workbench, egress, broadcast, notice } = context;
   if (context === personalContext && active) await alignPersonalRelay(active, action, raw);
   if (!['snapshot', 'remote.connect', 'project.connection.open'].includes(action)) workbench.assertAccountReady();
-  const setupActions = new Set(['project.create', 'project.connection.setup.dismiss', 'project.connection.disconnect', 'project.connection.retry', 'snapshot', 'workspace.select', 'local.move', 'project.creation.dismiss', 'group.control', 'team.cache.read', 'content.updates', 'content.updates.read', 'content.updates.clear', 'content.updates.dismiss', 'settings.save', 'settings.agent.save', 'layout.sidebar', 'providers.detect', 'provider.auth', 'provider.login.cancel', 'choose.directory', 'choose.executable', 'choose.certificate', 'guard.connection.test', 'server.identity.forget', 'remote.connect', 'project.connection.open', 'remote.disconnect', 'provider.login', 'open.data', 'open.link', 'copy', 'session.stop', 'session.completion.read', 'remote.manifest', 'session.history', 'handoff.read', 'egress.configure', 'egress.test']);
+  const setupActions = new Set(['project.create', 'project.connection.setup.dismiss', 'project.directory.prompt.dismiss', 'project.connection.disconnect', 'project.connection.retry', 'snapshot', 'workspace.select', 'local.move', 'project.creation.dismiss', 'group.control', 'team.cache.read', 'content.updates', 'content.updates.read', 'content.updates.clear', 'content.updates.dismiss', 'settings.save', 'settings.agent.save', 'layout.sidebar', 'providers.detect', 'provider.auth', 'provider.login.cancel', 'choose.directory', 'choose.executable', 'choose.certificate', 'guard.connection.test', 'server.identity.forget', 'remote.connect', 'project.connection.open', 'remote.disconnect', 'provider.login', 'open.data', 'open.link', 'copy', 'session.stop', 'session.completion.read', 'remote.manifest', 'session.history', 'handoff.read', 'egress.configure', 'egress.test']);
   if (!setupActions.has(action)) workbench.assertWorkspace();
   switch (action) {
     case 'workspace.select': {
@@ -197,7 +205,7 @@ async function dispatch(action: string, raw: unknown, owner: BrowserWindow, pref
       const known = z.object({ accountKey: z.string(), sessions: z.record(z.string(), z.string().max(100)).optional() }).optional().parse(raw);
       const snapshot = switchingWindows.has(owner) ? scopeAccountSnapshot({ ...workbench.snapshot(), accountChanging: true }) : workbench.snapshot();
       const local = personalContext?.workbench.snapshot();
-      const full = { ...snapshot, projectLinkTarget: active!.projectLinkTarget, projectSync: { ...snapshot.projectSync, ...local?.projectSync }, workspaceReady: true, selectedProjectId: active!.selectedProjectId, projectCreation: active!.projectCreation,
+      const full = { ...snapshot, projectLinkTarget: active!.projectLinkTarget, projectDirectorySetupTarget: active!.projectDirectorySetupTarget, projectSync: { ...snapshot.projectSync, ...local?.projectSync }, workspaceReady: true, selectedProjectId: active!.selectedProjectId, projectCreation: active!.projectCreation,
         reusableConnections: reusableProjectConnections(liveConnectionContexts().map(value => value.workbench.remote.profile!)),
         sideChats: [...(local?.sideChats || []), ...(snapshot.sideChats || [])], sessions: [...(local?.sessions || []), ...snapshot.sessions], drafts: [...(local?.drafts || []), ...snapshot.drafts],
         inputs: { ...snapshot.inputs, ...local?.inputs }, activeTurns: { ...snapshot.activeTurns, ...local?.activeTurns },
@@ -211,6 +219,7 @@ async function dispatch(action: string, raw: unknown, owner: BrowserWindow, pref
     case 'project.connection.retry': { const p = z.object({ projectId: z.string().min(1) }).parse(raw); await workbench.connectProject(p.projectId); return true; }
     case 'project.connection.disconnect': { const p = z.object({ projectId: z.string().min(1) }).parse(raw); await workbench.disconnectProject(p.projectId); return true; }
     case 'project.connection.setup.dismiss': { active!.projectLinkTarget = undefined; return true; }
+    case 'project.directory.prompt.dismiss': { const p = z.object({ projectId: z.string().min(1), contextKey: z.string().max(4096), skip: z.boolean().default(false) }).parse(raw); active!.projectDirectorySetupTarget = undefined; if (p.skip) await workbench.dismissProjectDirectoryPrompt(p.projectId, p.contextKey); return true; }
     case 'project.creation.dismiss': { const p = z.object({ id: z.string() }).parse(raw); if (active!.projectCreation?.id === p.id) { active!.projectCreation = undefined; broadcast(); } return true; }
     case 'egress.configure': {
       await applyClientEgress(context, await prepareClientEgress(context, userEgressInputSchema.parse(raw)));
@@ -476,6 +485,10 @@ async function dispatch(action: string, raw: unknown, owner: BrowserWindow, pref
       const { previewSessionFile } = await import('../core/session-files');
       return { ...await previewSessionFile({ cwd: path.dirname(file.localPath), outputFiles: [], messages: [] } as any, file.localPath), name: file.name };
     }
+    case 'conclusion.file.download': {
+      const p = z.object({ id: id.optional(), fileId: id }).parse(raw);
+      return saveFrozenAttachment(owner, workbench.conclusionFile(p.id, p.fileId));
+    }
     case 'conclusion.save': { const p = z.object({ id, title: z.string().trim().min(1).max(200), content: text.min(1), category: contributionCategorySchema.optional(), resultStatus: resultStatusSchema.optional(), version: z.number().int().positive().optional(), resultOwner: z.string().max(160).optional() }).parse(raw); return workbench.saveConclusion(p.id, p.title, p.content, p.category, p.resultStatus, p.version, p.resultOwner); }
     case 'conclusion.alias.save': { const p = z.object({ id, alias: z.string().trim().max(200) }).parse(raw); return workbench.saveConclusionAlias(p.id, p.alias); }
     case 'content.deletion.conclusions': return workbench.deletedContentConclusions(z.object({ eventId: z.string() }).parse(raw).eventId);
@@ -611,6 +624,11 @@ async function dispatch(action: string, raw: unknown, owner: BrowserWindow, pref
       if (!file) throw new Error('附件不存在');
       const { previewSessionFile } = await import('../core/session-files');
       return { ...await previewSessionFile({ cwd: path.dirname(file.localPath), outputFiles: [], messages: [] } as any, file.localPath), name: file.name };
+    }
+    case 'draft.attachment.download': {
+      const p = z.object({ id, fileId: id }).parse(raw), draft = workbench.draft(p.id), file = draft.files.find(file => file.id === p.fileId);
+      if (!file) throw new Error('附件不存在');
+      return saveFrozenAttachment(owner, file);
     }
     case 'content.attachment.preview':
     case 'content.attachment.download': {
@@ -753,6 +771,7 @@ async function loginWindow(window: BrowserWindow, profile: import('../shared/typ
       if (separateProjectWindow(currentProfile, result)) { destination = await createWindow(undefined, true); previous = contexts.get(destination)!; switchingWindows.add(destination); }
       acquired = await accountWorkspaces.acquire(result, seedRoot);
       const target = acquired.value;
+      const firstAccountLink = !target.workbench.store.settings.workspaceSnapshot;
       // Apply login choices to the authenticated account, never to the account
       // whose window happened to open the login dialog.
       if (requestedEgress) await applyClientEgress(target, requestedEgress);
@@ -767,7 +786,7 @@ async function loginWindow(window: BrowserWindow, profile: import('../shared/typ
       await atomicJson(windowStateFile(previous.slot), { profile: target.workbench.remote.profile || result, sidebarProjectHeight: previous.sidebarProjectHeight, sidebarPanes: previous.sidebarPanes, selectedProjectId: localProjectId || selection.projectId });
       try { await previous.release(); }
       catch (error) { await atomicJson(windowStateFile(previous.slot), { profile: previous.workbench.store.settings.workspaceSnapshot?.profile, sidebarProjectHeight: previous.sidebarProjectHeight, sidebarPanes: previous.sidebarPanes, selectedProjectId: previous.selectedProjectId }); throw error; }
-      contexts.set(destination, { ...target, projectLinkTarget: localProjectId, projectCreation: createProject ? { id: randomUUID(), ...createProject } : undefined, slot: previous.slot, selectedProjectId: localProjectId || selection.projectId, sidebarProjectHeight: previous.sidebarProjectHeight, sidebarPanes: previous.sidebarPanes, release: acquired.release }); acquired = undefined;
+      contexts.set(destination, { ...target, projectLinkTarget: localProjectId, projectDirectorySetupTarget: firstAccountLink ? selection.projectId : undefined, projectCreation: createProject ? { id: randomUUID(), ...createProject } : undefined, slot: previous.slot, selectedProjectId: localProjectId || selection.projectId, sidebarProjectHeight: previous.sidebarProjectHeight, sidebarPanes: previous.sidebarPanes, release: acquired.release }); acquired = undefined;
       const signedIn = target.workbench.remote.profile || result;
       if (signedIn.mode !== 'local' && signedIn.host) await rememberServerEndpoint(signedIn.host, signedIn.port);
       target.broadcast();

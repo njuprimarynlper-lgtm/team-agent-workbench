@@ -42,13 +42,15 @@ test('result actions keep archive and delete outside a more menu', async () => {
   assert.match(html, /class="result-more-menu"/);
 });
 
-test('attachment review renders explicit unchecked suggestions and no conclusion-download control without opening windows', async () => {
+test('attachment review renders explicit unchecked suggestions and download controls', async () => {
   (globalThis as any).window = { workbench: { call: async () => true } };
-  const { DraftAttachments, SharedAttachments } = await import('../src/renderer/attachments');
+  const { DraftAttachments, ConclusionAttachments, SharedAttachments } = await import('../src/renderer/attachments');
   const artifact = { id: 'a', title: '【项目结论】 可复用结果', attachments: [{ fileId: 'f', selected: false }] } as DraftArtifact;
   const draft = { files: [{ id: 'f', name: 'report.csv', size: 32 }] } as Draft;
   const html = renderToStaticMarkup(createElement(DraftAttachments, { draft, artifact, locked: false, run: async fn => fn() }));
-  assert.match(html, /report.csv/); assert.match(html, /预览/); assert.match(html, /添加本地文件/); assert.doesNotMatch(html, /checked=""/);
+  assert.match(html, /report.csv/); assert.match(html, /预览/); assert.match(html, /下载附件/); assert.match(html, /添加本地文件/); assert.doesNotMatch(html, /checked=""/);
+  const personal = renderToStaticMarkup(createElement(ConclusionAttachments, { files: [{ id: 'f', name: 'report.csv', size: 32 }], locked: false, preview: async () => undefined, download: async () => true }));
+  assert.match(personal, /下载附件/);
   const shared = renderToStaticMarkup(createElement(SharedAttachments, { projectId: 'p', item: { id: 'r', attachments: [{ name: 'report.csv', path: '/p/blob', sha256: 'a'.repeat(64), size: 32 }] } as any }));
   assert.match(shared, /下载附件/); assert.match(shared, /32 B/);
   delete (globalThis as any).window;

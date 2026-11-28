@@ -19,7 +19,7 @@ const exactOperationNames: Record<string, string> = {
   'session.mcp.add':'添加 MCP 服务', 'session.mcp.update':'修改 MCP 服务', 'session.mcp.remove':'删除 MCP 服务', 'session.mcp.toggle':'切换 MCP 服务开关',
   'session.plan.execute':'执行计划', 'session.plan.revise':'修改计划', 'session.plan.confirmRetry':'确认计划未执行', 'session.connection.restore':'恢复会话连接',
   'session.native.list':'读取可导入会话', 'session.native.link':'导入会话', 'session.native.linkMany':'批量导入会话', 'session.native.refresh':'同步原生会话消息',
-  'session.codexDesktop.open':'在 Codex 中打开会话', 'session.codexDesktop.sync':'开启 Codex 桌面同步', 'session.desktopSync.restore':'恢复桌面同步',
+  'session.codexDesktop.open':'在 Codex 桌面版中打开会话', 'session.codexDesktop.sync':'开启 Codex 桌面版同步', 'session.desktopSync.restore':'恢复桌面版同步',
   'assignment.create':'派发任务', 'assignment.update':'修改任务', 'assignment.members':'读取任务负责人', 'assignment.file.download':'下载任务附件',
   'content.edit':'保存团队成果', 'content.download':'下载团队文件', 'content.delete':'删除团队成果',
   'conclusion.save':'保存个人成果', 'conclusion.delete':'删除个人成果', 'conclusion.upload':'上传个人成果',

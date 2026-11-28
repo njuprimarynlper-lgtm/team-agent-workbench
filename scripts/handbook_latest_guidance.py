@@ -165,7 +165,7 @@ def latest_guidance(source):
     source = source.replace('设为项目组管理员或取消项目组管理员', '**设为管理者**或**取消管理者**（项目组管理员身份）')
     source = source.replace('从来源会话的“AI 参考内容 → 查看阶段摘要”', '从来源会话的“更多会话操作 → AI 参考内容 → 查看阶段摘要”')
     source = source.replace('工作台优先查找系统 PATH 中的 CLI，再查找内置版本、项目依赖和常见安装目录。', 'Codex 使用本机已安装的 CLI 或桌面版携带的 CLI；工作台会检测可用路径。Cursor 和 Claude Code 按各自的检测结果配置。')
-    source = source.replace('首次发送会启动或复用后台；需要原生界面时', '首次发送会启动或复用后台，并自动打开对应的 Codex 桌面会话；需要返回原生界面时')
+    source = source.replace('首次发送会启动或复用后台；需要原生界面时', '首次发送会启动或复用后台，并自动打开对应的 Codex 桌面版会话；需要返回 Codex 桌面版界面时')
     source = source.replace('使用期间保持管理员版运行；', '使用期间保持管理端运行。关闭窗口后会驻留系统托盘，出口继续运行；通过托盘的**退出并停止转发**结束。注销、关机或结束进程会停止转发；')
     source = source.replace('再按“入口、步骤、完成标志”操作', '再按入口和步骤操作')
     source = re.sub(r'^完成标志[^\n]*\n?', '', source, flags=re.M)

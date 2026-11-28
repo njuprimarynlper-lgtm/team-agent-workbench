@@ -188,7 +188,7 @@ export function QuestionDetail({ question: q, inbox, username, sessions, session
       const autoNow = autoOn || pendingAuto;
       const turns = [...(q.followUps || []).filter(item => !item.target || item.target === r.username).map(item => ({ id: item.id, at: item.createdAt, mine: author, who: author ? '我' : q.authorName, body: item.body, files: item.files, answerId: undefined as string | undefined })), ...r.answers.map(item => ({ id: item.id, at: item.createdAt, mine: !author, who: author ? r.name : '我', body: item.body, files: item.files, answerId: item.id }))].sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
       const savedFill = (author ? inbox.fills?.[q.id]?.[r.username] : r.username === username ? inbox.fills?.[q.id]?.[`answer:${username}`] : '')?.trim() || '';
-      const autoBlockedReason = !targetSession ? '请先点页面中央的“新建工作会话”，创建本项目会话后再开启自动对话。' : targetSession.closedAt ? '关联会话已关闭，请重新打开工作会话。' : targetSession.cursorNative ? '此 Cursor 桌面接入暂不支持自动对话，请选择其他工作会话。' : otherAuto ? '该会话已在与另一位成员自动对话，请先停止原自动对话。' : !author && (active || own?.state === 'running') ? '当前求助答复尚未处理完成，请等待后再开启自动对话。' : busy ? '当前求助操作尚未完成，请等待结果。' : '';
+      const autoBlockedReason = !targetSession ? '请先点页面中央的“新建工作会话”，创建本项目会话后再开启自动对话。' : targetSession.closedAt ? '关联会话已关闭，请重新打开工作会话。' : targetSession.cursorNative ? '此 Cursor 桌面版接入暂不支持自动对话，请选择其他工作会话。' : otherAuto ? '该会话已在与另一位成员自动对话，请先停止原自动对话。' : !author && (active || own?.state === 'running') ? '当前求助答复尚未处理完成，请等待后再开启自动对话。' : busy ? '当前求助操作尚未完成，请等待结果。' : '';
       const fillTitle = savedFill ? (author ? '把 AI 生成的追问填进输入框' : '把 AI 生成的回答填进输入框') : (author ? '还没有 AI 生成的追问' : '还没有 AI 生成的回答');
       const lane = laneFiles[r.username] || [];
       const sendMessage = () => {

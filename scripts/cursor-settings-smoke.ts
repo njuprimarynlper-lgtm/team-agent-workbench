@@ -69,13 +69,13 @@ async function main(){
   await ui.goto(pathToFileURL(path.join(output,'index.html')).href);
   const catalog={state:'ready',revision:'native-revision',model:{id:'auto',label:'Auto',options:[{id:'auto',label:'Auto'},{id:'next',label:'Next native model'},{id:'disabled',label:'Policy disabled model',disabled:true}]},mode:{id:'plan',label:'Plan',options:[{id:'plan',label:'Plan'}]},permission:{id:'ask',label:'Ask Every Time',options:[]}};
   const show=async(extra:object={})=>ui.evaluate(({catalog,extra})=>{(window as any).catalog=catalog;(window as any).showSession({id:'session',desktopSyncState:'connected',cursorSettings:catalog,...extra});},{catalog,extra});
-  await show();await ui.getByRole('button',{name:'Cursor 模型',exact:true}).click();await expect(ui.getByRole('button',{name:'Policy disabled model'})).toBeDisabled();await ui.getByRole('button',{name:'Next native model'}).click();
-  await expect(ui.getByRole('button',{name:'Cursor 模型',exact:true})).toContainText('Auto');
+  await show();await ui.getByRole('button',{name:'Cursor 桌面版模型',exact:true}).click();await expect(ui.getByRole('button',{name:'Policy disabled model'})).toBeDisabled();await ui.getByRole('button',{name:'Next native model'}).click();
+  await expect(ui.getByRole('button',{name:'Cursor 桌面版模型',exact:true})).toContainText('Auto');
   const commands=await ui.evaluate(()=>(window as any).calls);assert.deepEqual(commands[1],{action:'session.cursorNative.settings',payload:{id:'session',kind:'model',value:'next',revision:'native-revision'}});
-  await show({cursorSettings:{...catalog,pending:{kind:'model',label:'Next native model',state:'waiting'}}});await expect(ui.getByRole('status')).toContainText('等待本轮结束');await expect(ui.getByRole('button',{name:'Cursor 模型',exact:true})).toBeDisabled();await ui.getByRole('button',{name:'取消更改',exact:true}).click();
-  await show({cursorSettings:{...catalog,pending:{kind:'permission',state:'error',error:'Native confirmation pending'}}});await expect(ui.getByRole('status')).toContainText('Native confirmation pending');await ui.getByRole('button',{name:'沿用 Cursor 当前设置'}).click();
-  await show({desktopSyncState:'disconnected'});await expect(ui.getByRole('button',{name:'Cursor 模式',exact:true})).toBeDisabled();
-  await ui.getByRole('button',{name:'在 Cursor 中打开'}).click();assert.deepEqual((await ui.evaluate(()=>(window as any).calls)).at(-1),{action:'session.cursorNative.focus',payload:{id:'session'}});assert.deepEqual(errors,[]);
+  await show({cursorSettings:{...catalog,pending:{kind:'model',label:'Next native model',state:'waiting'}}});await expect(ui.getByRole('status')).toContainText('等待本轮结束');await expect(ui.getByRole('button',{name:'Cursor 桌面版模型',exact:true})).toBeDisabled();await ui.getByRole('button',{name:'取消更改',exact:true}).click();
+  await show({cursorSettings:{...catalog,pending:{kind:'permission',state:'error',error:'Native confirmation pending'}}});await expect(ui.getByRole('status')).toContainText('Native confirmation pending');await ui.getByRole('button',{name:'沿用 Cursor 桌面版当前设置'}).click();
+  await show({desktopSyncState:'disconnected'});await expect(ui.getByRole('button',{name:'Cursor 桌面版模式',exact:true})).toBeDisabled();
+  await ui.getByRole('button',{name:'在 Cursor 桌面版中打开'}).click();assert.deepEqual((await ui.evaluate(()=>(window as any).calls)).at(-1),{action:'session.cursorNative.focus',payload:{id:'session'}});assert.deepEqual(errors,[]);
   console.log('Cursor settings passed: committed native handlers, native catalogs/disabled policies, read-back, stale parameters, Plan, single-executor guard, busy/modal barrier, no optimistic selection, cancellation and scoped UI IPC. Synthetic only.');
  }finally{await browser.close();}
 }

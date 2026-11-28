@@ -15,13 +15,14 @@ export const cliReportSchema = z.object({
 export type CliConnectionReport = z.infer<typeof cliReportSchema> & { username: string; address: string; updatedAt: string };
 
 export function cliConnectionLabel(value: Pick<CliConnection, 'state' | 'kind' | 'httpStatus' | 'attempt' | 'retryLimit'>) {
+  if (value.state === 'reconnecting') return 'CLI 正在重连';
   const reason = value.kind === 'authentication' || value.httpStatus === 401 ? '登录验证失败' : value.kind === 'forbidden' || value.httpStatus === 403 ? '服务拒绝访问' : value.kind === 'rate_limit' || value.httpStatus === 429 ? '请求暂时受限' : value.kind === 'network' ? '网络异常' : value.kind === 'service' || value.httpStatus && value.httpStatus >= 500 ? '模型服务异常' : '';
-  if (value.state === 'reconnecting') return `CLI 正在重连${reason ? ' · ' + reason : ''}`;
   if (value.state === 'failed') return reason ? `${reason} · CLI 请求失败` : 'CLI 请求失败';
   return value.state === 'connecting' ? '等待 CLI 服务响应' : value.state === 'stopped' ? '已停止' : 'CLI 服务已响应';
 }
 export function cliConnectionAdvice(value: Pick<CliConnection, 'kind' | 'state' | 'httpStatus'>) {
   const retry = value.state === 'reconnecting' ? '工作台会自动重试；你也可以点输入框右下角的停止按钮。' : '';
+  if (value.state === 'reconnecting') return retry;
   const advice = value.httpStatus === 403 || value.kind === 'forbidden' ? '打开“网络与登录”检查账号和连接方式，或换一个可用模型。'
     : value.httpStatus === 401 || value.kind === 'authentication' ? '打开“网络与登录”，点“重新检测连接与登录”检查账号。'
     : value.httpStatus === 429 || value.kind === 'rate_limit' ? '请求频率或额度受限，请稍后重试并检查账号额度。'

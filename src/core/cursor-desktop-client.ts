@@ -31,30 +31,30 @@ export class CursorCdpConnection {
   private ready: Promise<void>;
   constructor(endpoint: string) {
     this.socket = new WebSocket(endpoint, { handshakeTimeout: 5000, maxPayload: 16 * 1024 * 1024 });
-    this.ready = new Promise((resolve, reject) => { this.socket.once('open', resolve); this.socket.once('error', reject); this.socket.once('close', () => reject(new Error('Cursor 窗口连接已关闭'))); });
+    this.ready = new Promise((resolve, reject) => { this.socket.once('open', resolve); this.socket.once('error', reject); this.socket.once('close', () => reject(new Error('Cursor 桌面版窗口连接已关闭'))); });
     void this.ready.catch(() => {});
     this.socket.on('message', raw => {
       let value: any; try { value = JSON.parse(raw.toString()); } catch { return; }
       const job = this.pending.get(value.id); if (!job) return;
       this.pending.delete(value.id); clearTimeout(job.timer);
-      value.error ? job.reject(new Error('Cursor 窗口操作失败')) : job.resolve(value.result);
+      value.error ? job.reject(new Error('Cursor 桌面版窗口操作失败')) : job.resolve(value.result);
     });
-    this.socket.on('close', () => { for (const job of this.pending.values()) { clearTimeout(job.timer); job.reject(new Error('Cursor 窗口连接已关闭')); } this.pending.clear(); });
+    this.socket.on('close', () => { for (const job of this.pending.values()) { clearTimeout(job.timer); job.reject(new Error('Cursor 桌面版窗口连接已关闭')); } this.pending.clear(); });
   }
   get closed() { return this.socket.readyState >= WebSocket.CLOSING; }
   async call(method: string, params: object = {}) {
     await this.ready;
-    if (this.closed) throw new Error('Cursor 窗口连接已关闭');
+    if (this.closed) throw new Error('Cursor 桌面版窗口连接已关闭');
     const id = ++this.next;
     return new Promise<any>((resolve, reject) => {
-      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error('Cursor 窗口响应超时')); }, 8000);
+      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error('Cursor 桌面版窗口响应超时')); }, 8000);
       this.pending.set(id, { resolve, reject, timer });
       this.socket.send(JSON.stringify({ id, method, params }), error => { if (error) { clearTimeout(timer); this.pending.delete(id); reject(error); } });
     });
   }
   async evaluate<T>(fn: (arg: any) => T | Promise<T>, arg?: unknown): Promise<T> {
     const result = await this.call('Runtime.evaluate', { expression: `(() => { const __name = fn => fn; return (${fn.toString()})(${JSON.stringify(arg) ?? 'undefined'}); })()`, awaitPromise: true, returnByValue: true });
-    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description?.split('\n')[0] || 'Cursor 窗口状态不可用');
+    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description?.split('\n')[0] || 'Cursor 桌面版窗口状态不可用');
     return result.result?.value;
   }
   close() { this.socket.close(); }
@@ -77,7 +77,7 @@ export class CursorDesktopCdp implements CursorDesktopClient {
   private async windows() {
     const url=new URL(this.browserEndpoint);url.protocol='http:';url.pathname='/json/version';
     const version:any=await(await fetch(url,{signal:AbortSignal.timeout(2500),redirect:'error'})).json();
-    if(version.webSocketDebuggerUrl!==this.browserEndpoint)throw new Error('Cursor 窗口已经更换，请重新打开联动');
+    if(version.webSocketDebuggerUrl!==this.browserEndpoint)throw new Error('Cursor 桌面版窗口已经更换，请重新打开联动');
     url.pathname='/json/list';
     const targets:any[]=await(await fetch(url,{signal:AbortSignal.timeout(2500),redirect:'error'})).json();
     const allowed=targets.filter(target=>target.type==='page' && typeof target.url==='string' && /\/workbench(?:\.html|\/)/.test(target.url) && typeof target.webSocketDebuggerUrl==='string');
@@ -86,11 +86,11 @@ export class CursorDesktopCdp implements CursorDesktopClient {
     const workspaces=new Set<string>();
     for(const target of allowed){
       const endpoint=new URL(target.webSocketDebuggerUrl);
-      if(endpoint.protocol!=='ws:'||endpoint.host!==new URL(this.browserEndpoint).host||endpoint.username||endpoint.password||endpoint.search||endpoint.hash||!endpoint.pathname.startsWith('/devtools/page/'))throw new Error('Cursor 窗口连接地址无效');
+      if(endpoint.protocol!=='ws:'||endpoint.host!==new URL(this.browserEndpoint).host||endpoint.username||endpoint.password||endpoint.search||endpoint.hash||!endpoint.pathname.startsWith('/devtools/page/'))throw new Error('Cursor 桌面版窗口连接地址无效');
       let page=this.pages.get(target.id);
       if(!page||page.closed){page=new CursorCdpConnection(endpoint.href);this.pages.set(target.id,page);}
       const configuration=await page.evaluate(async()=> { const c=await (window as any).vscode?.context?.resolveConfiguration();return {glass:c?.glass===true,workspace:c?.workspace}; });
-      if(this.surface==='ide'&&configuration.glass)throw new Error('请先关闭独立的 Cursor Agents 窗口，联动会话使用普通 IDE 窗口，避免两个后台各自执行');
+      if(this.surface==='ide'&&configuration.glass)throw new Error('请先关闭独立的 Cursor 桌面版 Agents 窗口，联动会话使用普通 IDE 窗口，避免两个后台各自执行');
       if(this.surface==='ide'){
         const directory=cursorWorkspacePath(configuration.workspace);
         if(directory){const key=directory.replace(/\\/g,'/').replace(/\/$/,'').toLowerCase();if(workspaces.has(key))throw new Error('同一 Cursor 工作目录打开了多个 IDE 窗口，请保留一个后继续联动');workspaces.add(key);}
@@ -155,11 +155,11 @@ export class CursorDesktopCdp implements CursorDesktopClient {
   create(cwd:string){return this.serial(async()=>{
     const matches:CursorCdpConnection[]=[];
     for(const page of await this.windows())if((await this.read(page,'catalog')).workspaces.some((directory:string)=>sameNativePath(directory,cwd)))matches.push(page);
-    if(matches.length!==1)throw new Error('请在 Cursor Agents 中添加对应本地项目，并关闭重复的项目窗口');
+    if(matches.length!==1)throw new Error('请在 Cursor 桌面版 Agents 窗口中添加对应本地项目，并关闭重复的项目窗口');
     const page=matches[0];await this.read(page,'canCreate',{cwd});
     let previousIds:string[];
     try{previousIds=(await this.read(page,'create',{cwd})).previousIds;}
-    catch{throw Object.assign(new Error('Cursor Agents 新建结果未确认，请在原生窗口核对后关联已有会话'),{code:'CURSOR_CREATE_UNCONFIRMED'});}
+    catch{throw Object.assign(new Error('Cursor 桌面版 Agents 窗口的新建结果未确认，请在该窗口核对后关联已有会话'),{code:'CURSOR_CREATE_UNCONFIRMED'});}
     for(let i=0;i<40;i++){
       await pause(150);
       const catalog=await this.read(page,'catalog').catch(()=>undefined);
@@ -167,7 +167,7 @@ export class CursorDesktopCdp implements CursorDesktopClient {
       if(created.length===1)return created[0];
       if(created.length>1)break;
     }
-    throw Object.assign(new Error('Cursor Agents 新建结果未确认，请在原生窗口核对后关联已有会话'),{code:'CURSOR_CREATE_UNCONFIRMED'});
+    throw Object.assign(new Error('Cursor 桌面版 Agents 窗口的新建结果未确认，请在该窗口核对后关联已有会话'),{code:'CURSOR_CREATE_UNCONFIRMED'});
   });}
   send(id:string,cwd:string,text:string){return this.serial(async()=>{
     const page=await this.target(id,cwd),token=randomUUID();
@@ -185,14 +185,14 @@ export class CursorDesktopCdp implements CursorDesktopClient {
           if(receipt.received)return {submitted:true as const,sessionId:receipt.state.sessionId as string,...(receipt.nativeMessageId ? { nativeMessageId: receipt.nativeMessageId as string } : {})};
         }
       }catch{/* A lost acknowledgement must never cause another click or a repeat send. */}
-      throw new Error('Cursor 送达状态未确认，请核对原生窗口；不会自动重复发送');
+      throw new Error('Cursor 桌面版送达状态未确认，请核对桌面版窗口；不会自动重复发送');
     }finally{await this.read(page,'release',{token}).catch(()=>{});}
   });}
   stop(id:string,cwd:string){return this.serial(async()=>{
     const page=await this.target(id,cwd);await this.read(page,'stop',{id,cwd});
     if(this.surface==='ide'){
       for(let i=0;i<30;i++){const state=await this.read(page,'snapshot',{id,cwd});if(state.status!=='generating')return;await pause(150);}
-      throw new Error('停止结果尚未确认，请在 Cursor 原生窗口查看；等待队列已暂停');
+      throw new Error('停止结果尚未确认，请在 Cursor 桌面版窗口查看；等待队列已暂停');
     }
   });}
   close(){for(const page of this.pages.values())page.close();this.pages.clear();}

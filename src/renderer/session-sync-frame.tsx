@@ -11,24 +11,25 @@ import { ComposerReferenceTabs, type ComposerReferenceControls } from './compose
 function syncPresentation(session: AgentSession) {
   let tone = 'independent', label = '非同步会话', detail = '当前仅在工作台继续对话。';
   const linked = session.codexDesktop || session.codexRemote || isCursorFileSession(session);
+  const desktop = session.provider === 'cursor' ? 'Cursor 桌面版' : 'Codex 桌面版';
   if (session.cursorNative && !isCursorFileSession(session)) {
     label = '仅查看'; detail = cursorSharedSessionUnavailable;
   } else if (linked || session.codexSyncRequest || session.provider === 'codex' && session.desktopSyncState === 'connecting') {
     tone = 'waiting';
     if (session.codexSyncRequest && !session.codexDesktop) {
-      label = session.codexSyncRequest.error ? '同步待处理' : '同步待连接';
-      detail = session.codexSyncRequest.error || '已安排同步，可继续工作。退出 Codex 后，在当前回复结束时接入；需要时由你打开 Codex。';
+      label = session.codexSyncRequest.error ? `${desktop}同步待处理` : `${desktop}同步待连接`;
+      detail = session.codexSyncRequest.error || '已安排同步，可继续工作。退出 Codex 桌面版后，在当前回复结束时接入；需要时由你打开 Codex 桌面版。';
     } else if (session.desktopSyncState === 'disconnected') {
-      label = '同步已断开'; detail = '连接已断开，可点击“恢复同步”重新连接。';
+      label = session.codexRemote ? '远程会话已断开' : `${desktop}同步已断开`; detail = session.codexRemote ? '远程会话连接已断开，可点击“连接远程会话”重新连接。' : `${desktop}连接已断开，可点击“恢复同步”重新连接。`;
     } else if (session.desktopSyncState === 'connecting') {
-      label = '同步连接中'; detail = '正在连接，尚未确认同步完成。';
+      label = session.codexRemote ? '远程会话连接中' : `${desktop}连接中`; detail = session.codexRemote ? '正在连接远程会话。' : `正在连接 ${desktop}，尚未确认同步完成。`;
     } else if (session.desktopSyncPending) {
-      label = '补齐记录中'; detail = '已连接，正在补齐完整对话记录。';
+      label = session.codexRemote ? '远程会话记录补齐中' : `${desktop}记录补齐中`; detail = session.codexRemote ? '已连接远程会话，正在补齐完整对话记录。' : `已连接 ${desktop}，正在补齐完整对话记录。`;
     } else if (session.desktopSyncState === 'connected') {
-      tone = 'connected'; label = '同步会话';
-      detail = session.codexRemote ? `已连接远程会话：${session.codexRemote.hostName}。` : `当前与 ${session.provider === 'cursor' ? 'Cursor' : 'Codex'} 原生会话同步。`;
+      tone = 'connected'; label = session.codexRemote ? '远程会话已连接' : `与 ${desktop}同步`;
+      detail = session.codexRemote ? `已连接远程会话：${session.codexRemote.hostName}。` : `当前与 ${desktop}的会话同步。`;
     } else {
-      label = '同步待连接'; detail = '已开启同步，尚未建立连接。';
+      label = `${desktop}同步待连接`; detail = `已开启与 ${desktop} 同步，尚未建立连接。`;
     }
   }
   return { tone, label, detail };
@@ -51,7 +52,7 @@ export function SessionSyncFrame({ session, api, changed, locked = false, refere
   const unavailable = !enabled && session.networkRoute === 'management';
   const disabled = busy || active || connecting || unavailable;
   const note = busy ? '正在更新同步设置…' : active && localCodex ? '当前操作结束后可更改同步。'
-    : connecting ? detail : localCodex && unavailable ? '当前使用管理端访问，暂不支持桌面同步。'
+    : connecting ? detail : localCodex && unavailable ? '当前使用管理端访问，暂不支持与 Codex 桌面版同步。'
     : localCodex && session.codexDesktop ? `${detail} 关闭后两端各自继续，已有记录保留。`
     : localCodex && !enabled ? '开启后可在工作台与 Codex 桌面版继续同一条对话。' : detail;
   const perform = async (work: () => Promise<unknown>) => {
@@ -69,7 +70,7 @@ export function SessionSyncFrame({ session, api, changed, locked = false, refere
   };
   return <div className="session-sync-frame" data-state={tone} aria-label="输入框同步状态">
     <div className="session-composer-tabs">
-    <button ref={trigger} type="button" className="session-sync-tab composer-edge-tab" aria-expanded={open} aria-controls={panelId} aria-label={`${label}，${localCodex ? '调整桌面同步' : '查看同步状态'}`} title={detail} onClick={() => setOpen(value => !value)}>
+    <button ref={trigger} type="button" className="session-sync-tab composer-edge-tab" aria-expanded={open} aria-controls={panelId} aria-label={`${label}，${localCodex ? '调整与 Codex 桌面版的同步' : '查看同步状态'}`} title={detail} onClick={() => setOpen(value => !value)}>
       <span className="session-sync-dot" aria-hidden="true"/><span aria-live="polite">{label}</span><ChevronDown size={12} aria-hidden="true"/>
     </button>
     {references && <ComposerReferenceTabs session={session} api={api} controls={references} locked={locked || busy || connecting} removalLocked={locked || session.status === 'starting' || busy || connecting} syncOpen={open} onOpen={() => setOpen(false)}/>}

@@ -114,9 +114,9 @@ test('Workbench imports full native history, bypasses CLI auth and context injec
     session.status='running';assert.equal(await wb.send(session.id,'one native request'),true);
     assert.equal(await wb.send(session.id,'queue the next request'),true);
     assert.equal(session.cursorPendingSubmission,undefined);
-    await assert.rejects(wb.send(session.id,'/summarize'),/原生窗口/);assert.equal(session.cursorPendingSubmission,undefined);
-    await assert.rejects(wb.send(session.id,'explicit refs',['reference-id']),/原生窗口/);
-    await assert.rejects(wb.send(session.id,'explicit skill',[],[{id:'skill-id',kind:'skill',name:'independent-skill'}]),/原生窗口/);
+    await assert.rejects(wb.send(session.id,'/summarize'),/Cursor 桌面版窗口/);assert.equal(session.cursorPendingSubmission,undefined);
+    await assert.rejects(wb.send(session.id,'explicit refs',['reference-id']),/Cursor 桌面版窗口/);
+    await assert.rejects(wb.send(session.id,'explicit skill',[],[{id:'skill-id',kind:'skill',name:'independent-skill'}]),/Cursor 桌面版窗口/);
     await wb.stop(session.id);assert.ok(f.calls.includes('stop'));
     assert.equal((wb as any).runtimes.has(session.id),true,'Stop must not detach the observer and strand later native messages');
     await wb.closeSession(session.id);

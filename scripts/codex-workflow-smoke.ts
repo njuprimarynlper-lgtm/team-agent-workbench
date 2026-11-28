@@ -178,9 +178,9 @@ async function main(){
       if(await page.locator('.modal-backdrop').count())console.log('Post-login modal:',await page.locator('.modal-backdrop').innerText());
       console.log('UI logged in; selecting shared session.');
       await page.locator('[data-session-id="'+sessions[1].id+'"]').click();
-      assert(!(await page.getByRole('button',{name:'在 Codex 中打开',exact:true}).isVisible()));
+      assert(!(await page.getByRole('button',{name:'在 Codex 桌面版中打开',exact:true}).isVisible()));
       assert(await page.getByRole('button',{name:'寻求帮助',exact:true}).isVisible());assert(await page.getByRole('button',{name:'整理成果',exact:true}).isVisible());
-      await page.getByRole('button',{name:'更多会话操作',exact:true}).click();assert(await page.getByRole('button',{name:'在 Codex 中打开',exact:true}).isVisible());await page.screenshot({path:path.join(root,'sync-menu.png')});await page.keyboard.press('Escape');
+      await page.getByRole('button',{name:'更多会话操作',exact:true}).click();assert(await page.getByRole('button',{name:'在 Codex 桌面版中打开',exact:true}).isVisible());await page.screenshot({path:path.join(root,'sync-menu.png')});await page.keyboard.press('Escape');
       await page.getByRole('button',{name:'Beta 功能',exact:false}).click();assert.equal(await page.getByRole('switch',{name:'开启 Codex 桌面联动',exact:true}).count(),0);await page.getByRole('button',{name:'完成',exact:true}).click();
       console.log('UI sync menu and ordinary option passed; creating a new linked session.');
       const before=(await snapshot()).sessions.length;
@@ -196,7 +196,7 @@ async function main(){
       await page.getByRole('checkbox',{name:'默认引用项目资料（已完善时）',exact:true}).uncheck();await page.getByRole('button',{name:'创建会话',exact:true}).click();
       await until(async()=>(await snapshot()).sessions.some((s:any)=>!priorIds.has(s.id)));
       const ordinary=(await snapshot()).sessions.find((s:any)=>!priorIds.has(s.id));assert(!ordinary.codexDesktop);
-      await page.locator('[data-session-id="'+ordinary.id+'"]').click();await page.getByRole('button',{name:'非同步会话，调整桌面同步',exact:true}).click();
+      await page.locator('[data-session-id="'+ordinary.id+'"]').click();await page.getByRole('button',{name:'非同步会话，调整与 Codex 桌面版的同步',exact:true}).click();
       assert(await page.getByRole('switch',{name:'与 Codex 桌面版同步',exact:true}).isVisible());assert.equal(await page.getByRole('button',{name:'恢复同步',exact:true}).count(),0);
       await page.screenshot({path:path.join(root,'existing-sync-composer.png')});await page.getByRole('switch',{name:'与 Codex 桌面版同步',exact:true}).click();
       await until(async()=>{const s=(await snapshot()).sessions.find((s:any)=>s.id===ordinary.id);if(s.desktopSyncError)throw Error(s.desktopSyncError);return s.codexDesktop&&s.desktopSyncState==='connected';});

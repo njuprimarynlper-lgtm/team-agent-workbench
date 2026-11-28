@@ -222,7 +222,7 @@ test('deferred UI distinguishes waiting from actual sync and keeps its enabled s
   const s={provider:'codex',purpose:'work',status:'idle',codexSyncRequest:{requestedAt:'now'}} as AgentSession;
   const status=()=>renderToStaticMarkup(React.createElement(NativeDesktopStatus,{session:s}));
   const menu=()=>renderToStaticMarkup(React.createElement(NativeDesktopControls,{session:s,run(){},showStatus:false}));
-  assert.match(status(),/等待 Codex 退出后同步/);assert.doesNotMatch(status(),/>同步中</);
+  assert.match(status(),/等待 Codex 桌面版退出后同步/);assert.doesNotMatch(status(),/>同步中</);
   assert.match(renderSyncFrame(s),/aria-checked="true"/);assert.match(renderSyncFrame(s),/可继续工作/);assert.match(menu(),/完成同步/);assert.doesNotMatch(menu(),/完成同步并打开|自动.*重新打开/);
   s.codexSyncRequest!.error='原记录缺失';assert.match(renderSyncFrame(s),/原记录缺失/);assert.match(menu(),/重试同步/);assert.match(status(),/同步待处理/);
 });
@@ -237,7 +237,7 @@ test('sync is an ordinary per-session option; existing and imported composers ex
   s.status='idle';s.networkRoute='management';assert.match(render(),/管理端访问/);
   s.networkRoute='direct';s.codexDesktop=true;assert.doesNotMatch(render(),/Beta/);assert.match(render(),/aria-checked="true"/);
   const menu=renderToStaticMarkup(React.createElement(NativeDesktopControls,{session:s,run(){},showStatus:false}));
-  assert.match(menu,/在 Codex 中打开/);assert.doesNotMatch(menu,/role="switch"/);
+  assert.match(menu,/在 Codex 桌面版中打开/);assert.doesNotMatch(menu,/role="switch"/);
 });
 
 
@@ -364,16 +364,17 @@ test('composer ring distinguishes actual sync from enabled, queued, disconnected
   assert.match(render(),/非同步会话/);
   s.nativeLive=true;assert.match(render(),/非同步会话/); // A native import alone is not a shared connection.
   s.codexDesktop=true;assert.match(render(),/同步待连接/);assert.doesNotMatch(render(),/data-state="connected"/);
-  s.desktopSyncState='connecting';assert.match(render(),/同步连接中/);
-  s.desktopSyncState='connected';assert.match(render(),/data-state="connected"/);assert.match(render(),/同步会话/);
-  s.desktopSyncPending=true;assert.match(render(),/补齐记录中/);assert.doesNotMatch(render(),/data-state="connected"/);
+  s.desktopSyncState='connecting';assert.match(render(),/Codex 桌面版连接中/);
+  s.desktopSyncState='connected';assert.match(render(),/data-state="connected"/);assert.match(render(),/与 Codex 桌面版同步/);
+  s.desktopSyncPending=true;assert.match(render(),/Codex 桌面版记录补齐中/);assert.doesNotMatch(render(),/data-state="connected"/);
   s.desktopSyncState='disconnected';assert.match(render(),/同步已断开/);delete s.desktopSyncPending;
   delete s.codexDesktop;s.codexSyncRequest={requestedAt:'now'};assert.match(render(),/同步待连接/);
   s.codexSyncRequest.error='退出桌面版后重试';assert.match(render(),/同步待处理/);
   delete s.codexSyncRequest;s.desktopSyncState='connected';assert.match(render(),/非同步会话/);
   s.codexRemote={hostName:'远程主机'} as any;assert.match(render(),/data-state="connected"/);assert.match(render(),/远程主机/);
+  s.desktopSyncPending=true;assert.match(render(),/远程会话记录补齐中/);assert.doesNotMatch(render(),/Codex 桌面版记录补齐中/);delete s.desktopSyncPending;
   delete s.codexRemote;s.provider='cursor';s.cursorNative={managed:true,descriptorFile:'fixture'};assert.match(render(),/仅查看/);assert.doesNotMatch(render(),/data-state="connected"/);
-  s.cursorNative.transport='ide-files-v1';assert.match(render(),/同步会话/);
+  s.cursorNative.transport='ide-files-v1';assert.match(render(),/与 Cursor 桌面版同步/);
   s.closedAt='closed';assert.equal(render(),'<textarea>未发送的草稿</textarea>');
 });
 

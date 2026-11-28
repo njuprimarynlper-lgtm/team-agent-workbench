@@ -11,15 +11,15 @@ export interface CursorNativeDescriptor { version: 1 | 2; transport?: 'ide-files
 export interface CursorNativeSnapshot { sessionId: string; status: string; messages: Array<{ id: string; role: 'user' | 'assistant'; text: string }>; settings?: CursorNativeSettings; title?: string; nativeHistory?: { nativeId: string; messages: Message[]; checkpointSha256: string; issues: Array<{ kind: string }> }; queue?: NonNullable<AgentSession['cursorQueue']>; connectionError?: string }
 
 export async function cursorNativeDescriptor(session: AgentSession): Promise<CursorNativeDescriptor> {
-  if (session.provider !== 'cursor' || session.purpose !== 'work' || session.networkRoute === 'management' || !session.cursorNative || !session.nativeId) throw new Error('此会话不能接入 Cursor 原生窗口');
+  if (session.provider !== 'cursor' || session.purpose !== 'work' || session.networkRoute === 'management' || !session.cursorNative || !session.nativeId) throw new Error('此会话不能接入 Cursor 桌面版窗口');
   let descriptor: CursorNativeDescriptor;
   try { descriptor = JSON.parse(await fs.readFile(session.cursorNative.descriptorFile, 'utf8')); }
-  catch { throw new Error('Cursor 原生连接已失效，请点击“在 Cursor 中打开”恢复关联'); }
+  catch { throw new Error('Cursor 桌面版连接已失效，请点击“在 Cursor 桌面版中打开”恢复关联'); }
   try {
     const endpoint = new URL(descriptor.endpoint);
     const correctVersion = isCursorFileSession(session) ? descriptor.version === 2 && descriptor.transport === 'ide-files-v1' : descriptor.version === 1;
     if (!correctVersion || endpoint.protocol !== 'http:' || endpoint.hostname !== '127.0.0.1' || !endpoint.port || endpoint.username || endpoint.password || endpoint.search || endpoint.hash || !/^\/native\/[a-f0-9]{64}$/.test(endpoint.pathname) || descriptor.sessionId !== session.nativeId || !sameNativePath(descriptor.workspace, session.cwd) || !Number.isFinite(Date.parse(descriptor.expiresAt)) || Date.parse(descriptor.expiresAt) <= Date.now()) throw new Error();
-  } catch { throw new Error('Cursor 原生连接与当前会话不匹配或已过期'); }
+  } catch { throw new Error('Cursor 桌面版连接与当前会话不匹配或已过期'); }
   return descriptor;
 }
 
@@ -50,25 +50,25 @@ export class CursorNativeRpc extends EventEmitter implements AgentRpc {
   private connectionError?: string;
   constructor(private session: AgentSession) { super(); }
   private async invoke(operation: string, body?: unknown, timeout = 10000) {
-    if (this.closed) throw new Error('Cursor 原生连接已关闭');
+    if (this.closed) throw new Error('Cursor 桌面版连接已关闭');
     // Managed descriptors can be renewed while this runtime stays alive. Reading is safe;
     // a send with a lost acknowledgement is still never repeated.
     if (this.session.cursorNative?.managed || !this.descriptor) this.descriptor = await cursorNativeDescriptor(this.session);
-    if (this.closed) throw new Error('Cursor 原生连接已关闭');
-    if (Date.parse(this.descriptor.expiresAt) <= Date.now()) throw failureError({ version: 1, code: 'CURSOR_NATIVE_CONNECTION_EXPIRED', outcome: 'not-started', message: '工作台与 Cursor 的连接已失效。点“在 Cursor 中打开”重新连接这个会话。' });
+    if (this.closed) throw new Error('Cursor 桌面版连接已关闭');
+    if (Date.parse(this.descriptor.expiresAt) <= Date.now()) throw failureError({ version: 1, code: 'CURSOR_NATIVE_CONNECTION_EXPIRED', outcome: 'not-started', message: '工作台与 Cursor 桌面版的连接已失效。点“在 Cursor 桌面版中打开”重新连接这个会话。' });
     let response: Response;
     try { response = await fetch(this.descriptor.endpoint + '/' + operation, { method: body === undefined ? 'GET' : 'POST', ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }), signal: AbortSignal.any([AbortSignal.timeout(timeout), this.lifetime.signal]), redirect: 'error' }); }
     catch (error) {
-      if (operation === 'send' || operation === 'enqueue') throw Object.assign(failureError({ version: 1, code: 'CURSOR_SUBMISSION_UNCONFIRMED', outcome: 'unknown', phase: 'native-enqueue', recovery: 'check-reply', message: '不知道这条消息有没有发到 Cursor。点旁边“在 Cursor 中打开”，查看这个会话的最后一条消息：已有这条消息就等待回复；确实没有，再恢复草稿发送。' }), { cause: error });
-      throw new Error(this.closed ? 'Cursor 原生连接已关闭' : 'Cursor 原生连接不可用，请点击“在 Cursor 中打开”恢复关联');
+      if (operation === 'send' || operation === 'enqueue') throw Object.assign(failureError({ version: 1, code: 'CURSOR_SUBMISSION_UNCONFIRMED', outcome: 'unknown', phase: 'native-enqueue', recovery: 'check-reply', message: '不知道这条消息有没有发到 Cursor 桌面版。点旁边“在 Cursor 桌面版中打开”，查看这个会话的最后一条消息：已有这条消息就等待回复；确实没有，再恢复草稿发送。' }), { cause: error });
+      throw new Error(this.closed ? 'Cursor 桌面版连接已关闭' : 'Cursor 桌面版连接不可用，请点击“在 Cursor 桌面版中打开”恢复关联');
     }
-    let value: any; try { value = await response.json(); } catch { throw new Error(this.closed ? 'Cursor 原生连接已关闭' : 'Cursor 原生窗口未返回可用结果'); }
-    if (this.closed) throw new Error('Cursor 原生连接已关闭');
-    if (!response.ok) throw new Error(value.message || 'Cursor 原生窗口暂时不可用');
+    let value: any; try { value = await response.json(); } catch { throw new Error(this.closed ? 'Cursor 桌面版连接已关闭' : 'Cursor 桌面版窗口未返回可用结果'); }
+    if (this.closed) throw new Error('Cursor 桌面版连接已关闭');
+    if (!response.ok) throw new Error(value.message || 'Cursor 桌面版窗口暂时不可用');
     return value;
   }
   private publish(snapshot: CursorNativeSnapshot) {
-    if (!snapshot || snapshot.sessionId !== this.session.nativeId || typeof snapshot.status !== 'string' || !Array.isArray(snapshot.messages) || snapshot.messages.some(item => !item || typeof item.id !== 'string' || !item.id || !['user','assistant'].includes(item.role) || typeof item.text !== 'string')) throw new Error('Cursor 原生窗口未返回当前会话的可用记录，已停止同步');
+    if (!snapshot || snapshot.sessionId !== this.session.nativeId || typeof snapshot.status !== 'string' || !Array.isArray(snapshot.messages) || snapshot.messages.some(item => !item || typeof item.id !== 'string' || !item.id || !['user','assistant'].includes(item.role) || typeof item.text !== 'string')) throw new Error('Cursor 桌面版窗口未返回当前会话的可用记录，已停止同步');
     if (isCursorFileSession(this.session)) {
       const history = snapshot.nativeHistory;
       if (!history || history.nativeId !== this.session.nativeId || !Array.isArray(history.messages) || !Array.isArray(history.issues) || history.messages.some(message => message.id !== 'cursor-native:' + message.nativeItemId || !['user','assistant','tool','system'].includes(message.role) || typeof message.text !== 'string') || new Set(history.messages.map(message=>message.id)).size !== history.messages.length || !snapshot.queue || !Array.isArray(snapshot.queue.requests)) throw new Error('原生完整历史或等待队列未确认，已停止同步');
@@ -82,13 +82,13 @@ export class CursorNativeRpc extends EventEmitter implements AgentRpc {
   private connection(state: 'connected' | 'disconnected', error?: unknown) {
     if (this.closed) return;
     if (state === 'disconnected') this.last = ''; // Reapply native status on recovery even when its content is unchanged.
-    const message = state === 'disconnected' ? error instanceof Error ? error.message : '原生会话暂时不可用' : undefined;
+    const message = state === 'disconnected' ? error instanceof Error ? error.message : 'Cursor 桌面版会话暂时不可用' : undefined;
     if (state === this.connectionState && message === this.connectionError) return;
     this.connectionState = state; this.connectionError = message;
     this.emit('message', { method: 'cursor/nativeConnection', params: { sessionId: this.session.nativeId, state, message } });
   }
   async snapshot() {
-    if (this.closed) throw new Error('Cursor 原生连接已关闭');
+    if (this.closed) throw new Error('Cursor 桌面版连接已关闭');
     // Timer and explicit reads share one request, so a delayed old response cannot
     // overwrite a newer snapshot. A later poll reads the next native state.
     if (!this.pendingSnapshot) {
@@ -110,9 +110,9 @@ export class CursorNativeRpc extends EventEmitter implements AgentRpc {
     finally { this.refreshing = false; }
   }
   async request(method: string, params: any = {}, _timeout = 60000, _onWritten?: () => void): Promise<any> {
-    if (method === 'initialize') { await this.snapshot(); if (this.closed) throw new Error('Cursor 原生连接已关闭'); this.polling ||= setInterval(() => void this.refresh(), 400); this.polling.unref(); return { protocolVersion: 1 }; }
+    if (method === 'initialize') { await this.snapshot(); if (this.closed) throw new Error('Cursor 桌面版连接已关闭'); this.polling ||= setInterval(() => void this.refresh(), 400); this.polling.unref(); return { protocolVersion: 1 }; }
     if (method === 'authenticate') return {};
-    if (params.sessionId && params.sessionId !== this.session.nativeId) throw new Error('操作不属于关联的 Cursor 原生会话');
+    if (params.sessionId && params.sessionId !== this.session.nativeId) throw new Error('操作不属于关联的 Cursor 桌面版会话');
     if (method === 'session/load') { await this.snapshot(); return { sessionId: this.session.nativeId, modes: { currentModeId: 'agent', availableModes: [] } }; }
     if (method === 'cursor/nativeEnqueue' || method === 'cursor/nativeQueueAction') {
       assertCursorSharedSessionAvailable(this.session);
@@ -127,12 +127,12 @@ export class CursorNativeRpc extends EventEmitter implements AgentRpc {
       const result = await this.invoke('settings', params);
       await this.snapshot(); return result;
     }
-    throw new Error('请在 Cursor 原生窗口设置模型、模式、权限及工具');
+    throw new Error('请在 Cursor 桌面版窗口设置模型、模式、权限及工具');
   }
   notify(method: string, params?: unknown) {
-    if (method === 'session/cancel') void this.request(method, params).catch(() => this.emit('diagnostic', '请在 Cursor 原生窗口停止当前回复'));
+    if (method === 'session/cancel') void this.request(method, params).catch(() => this.emit('diagnostic', '请在 Cursor 桌面版窗口停止当前回复'));
   }
-  respond() { throw new Error('请在 Cursor 原生窗口处理授权或提问'); }
-  reject() { throw new Error('请在 Cursor 原生窗口处理授权或提问'); }
-  async close() { if (this.closed) return; this.closed = true; clearInterval(this.polling); this.polling = undefined; this.lifetime.abort(); this.emit('closed', new Error('Cursor 原生连接已关闭')); }
+  respond() { throw new Error('请在 Cursor 桌面版窗口处理授权或提问'); }
+  reject() { throw new Error('请在 Cursor 桌面版窗口处理授权或提问'); }
+  async close() { if (this.closed) return; this.closed = true; clearInterval(this.polling); this.polling = undefined; this.lifetime.abort(); this.emit('closed', new Error('Cursor 桌面版连接已关闭')); }
 }

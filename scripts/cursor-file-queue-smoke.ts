@@ -33,7 +33,7 @@ try {
   await page.getByRole('button',{name:'取消这次提交',exact:true}).click();
   await show({cursorQueue:{paused:true,requests:[{id:'uncertain-id',text:'check native receipt',state:'uncertain',candidates:['native-message-id']}]}});
   await expect(page.getByRole('button',{name:'继续等待队列'})).toBeDisabled();
-  await page.getByRole('button',{name:'确认已在原生会话中发送'}).click();
+  await page.getByRole('button',{name:'确认已在 Cursor 桌面版会话中发送'}).click();
   await page.getByRole('button',{name:'核对后结束此请求'}).click();
   await show({cursorQueue:{paused:true,requests:[{id:'queued-id',text:'waiting prompt',state:'queued'}]}});
   await page.getByRole('button',{name:'取消等待',exact:true}).click();
@@ -45,9 +45,9 @@ try {
   assert.equal(calls[3].payload.nativeMessageId,undefined);assert.equal(calls[4].payload.requestId,'queued-id');
   const waiting={paused:false,requests:[{id:'queued-id',text:'waiting prompt',state:'queued'}]};
   await show({desktopSyncState:'disconnected',cursorQueue:waiting});
-  await expect(page.getByText('等待关联会话连接，可点击“在 Cursor 中打开”',{exact:true})).toBeVisible();
+  await expect(page.getByText('等待关联会话连接，可点击“在 Cursor 桌面版中打开”',{exact:true})).toBeVisible();
   await show({desktopSyncState:'connected',cursorQueue:waiting,cursorSettings:{state:'ready',pending:{state:'confirming'}}});
-  await expect(page.getByText('等待原生设置确认',{exact:true})).toBeVisible();
+  await expect(page.getByText('等待 Cursor 桌面版设置确认',{exact:true})).toBeVisible();
   await show({desktopSyncState:'connected',cursorQueue:waiting,status:'running'});
   await expect(page.getByText('等待前一轮结束',{exact:true})).toBeVisible();
   await show({desktopSyncState:'connected',cursorQueue:{...waiting,paused:true}});

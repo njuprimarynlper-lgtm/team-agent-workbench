@@ -218,7 +218,7 @@ export class Questions {
   private assertWorkSession(sessionId: string, projectId: string, automatic = true) {
     const session = this.hooks.session(sessionId), owner = this.owner();
     if (!session.binding || session.binding.project.id !== projectId || session.closedAt || session.purpose !== 'work' || !owner || accountIdentity(session.binding) !== owner) throw new Error('只能使用同项目中自己打开的工作 Session');
-    if (automatic && session.cursorNative) throw new Error('此 Cursor 桌面接入暂不支持自动对话，请选择其他工作 Session');
+    if (automatic && session.cursorNative) throw new Error('此 Cursor 桌面版接入暂不支持自动对话，请选择其他工作 Session');
   }
   async importReply(projectId: string, id: string, sessionId: string, answerId: string) {
     const inbox = this.inbox(), profile = this.hooks.profile();
@@ -296,7 +296,7 @@ export class Questions {
   async link(projectId: string, id: string, sessionId: string) {
     const s = this.hooks.session(sessionId);
     if (!s.binding || s.binding.project.id !== projectId || s.closedAt || s.purpose !== 'work') throw new Error('只能关联同项目中自己的打开的工作 Session');
-    if (s.cursorNative) throw new Error('此 Cursor 桌面接入暂不支持自动回答，请选择其他工作 Session');
+    if (s.cursorNative) throw new Error('此 Cursor 桌面版接入暂不支持自动回答，请选择其他工作 Session');
     const inbox = this.inbox()!;
     if (inbox.dialogues?.some(d => d.sessionId === sessionId)) throw new Error('这个 Session 已经在进行另一条自动对话');
     if (inbox.jobs.some(j => j.questionId === id && ['queued', 'running', 'ready'].includes(j.phase))) throw new Error('这条求助正在处理');
