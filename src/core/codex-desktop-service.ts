@@ -42,7 +42,7 @@ export async function codexDesktopTarget(): Promise<CodexDesktopTarget> {
   if (process.platform !== 'win32') throw new Error('Codex 桌面版联动暂仅支持 Windows');
   const { stdout } = await run('powershell.exe', ['-NoProfile','-NonInteractive','-Command', '(Get-AppxPackage -Name OpenAI.Codex | Select-Object -First 1).InstallLocation'], { windowsHide: true, timeout: 15000 });
   const root = stdout.trim();
-  if (!root) throw new Error('尚未安装 Codex 桌面版。可点击输入框上的同步标签，关闭“与 Codex 桌面版同步”，使用本机 Codex CLI 继续对话');
+  if (!root) throw new Error('本机未检测到 Codex 桌面版');
   return { app: path.join(root,'app','ChatGPT.exe'), archive: path.join(root,'app','resources','app.asar'), executable: await installedCodexDesktopExecutable(path.join(root,'app','resources','codex.exe')) };
 }
 function codexDesktopRunning() {

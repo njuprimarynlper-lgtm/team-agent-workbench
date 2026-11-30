@@ -911,7 +911,7 @@ function NewSessionModal({ personalGroupId, cursorDesktopBeta = false, directory
     return () => { active = false; };
   }, [chosenDirectory]);
   const [selected, setSelected] = useState<Provider>('codex'), [busy, setBusy] = useState(false), [model, setModel] = useState('');
-  const [desktopSync, setDesktopSync] = useState(true);
+  const [desktopSync, setDesktopSync] = useState(false);
   const desktopSyncSelected = selected === 'codex' && desktopSync && networkRoute === 'direct';
   const authCwd = chosenDirectory || researchCwd;
   const checked = networkCheck?.provider === selected && networkCheck.cwd === authCwd && networkCheck.networkRoute === networkRoute ? networkCheck.result : undefined;
