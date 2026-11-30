@@ -1108,7 +1108,17 @@ export class AgentRuntime {
       }
       if (method === 'turn/started') { if (submission) this.acceptCodexTurnSettings(submission); if (this.turnId !== p.turn?.id) this.sharedRevision++; this.turnId = p.turn?.id; if (this.sharedCodex) { if (!this.turnActive) this.sharedTurnOwned = false; this.turnActive = true; } s.status = 'running'; this.hooks.changed(); }
       if (method === 'turn/completed' && (!this.turnId || !p.turn?.id || p.turn.id === this.turnId)) { if (p.turn?.error) this.connection.error(p.turn.error, false); this.finish(p.turn?.error ? p.turn.error.message || 'CLI 请求失败' : undefined); }
-      if (method === 'error') { this.connection.error(p.error || p, p.willRetry === true); if (p.willRetry === true) return; const original = Object.assign(new Error(p.error?.message || '模型服务返回运行异常'), { code: p.error?.code }); this.hooks.diagnostic?.(original); const failure = userFailure(original, { domain: 'model', provider: s.provider, outcome: 'unknown' }); s.failure = failure; this.message(randomUUID(), 'system', failure.message); this.finish(p.error?.message || '运行失败'); }
+      if (method === 'error') {
+        this.connection.error(p.error || p, p.willRetry === true);
+        if (p.willRetry === true) return;
+        const original = Object.assign(new Error(p.error?.message || '模型服务返回运行异常'), { code: p.error?.code });
+        this.hooks.diagnostic?.(original);
+        const networkRoute = s.codexRemote ? undefined : (this.forkOwner || this).networkEnv.TEAM_AGENT_MANAGEMENT_PROXY === '1' ? 'management' : 'direct';
+        const failure = userFailure(original, { domain: 'model', provider: s.provider, outcome: 'unknown', networkRoute });
+        s.failure = failure;
+        this.message(randomUUID(), 'system', failure.message);
+        this.finish(p.error?.message || '运行失败');
+      }
     } else if (method === 'session/update') {
       if (p.sessionId && s.nativeId && p.sessionId !== s.nativeId) return;
       const u = p.update || {};

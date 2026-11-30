@@ -3,6 +3,7 @@ import { userFailure, type FailureContext, type UserFailure } from '../shared/us
 import { errorMessage } from '../shared/errors';
 import { accountLogScope, type LogService } from '../core/logging';
 import type { LogScope } from '../shared/logs';
+import type { SessionNetworkRoute } from '../shared/types';
 import { transferFailureMessage } from '../shared/transfer-failure';
 
 const operationNames: Record<string, string> = { remote: '连接中央节点', project: '处理项目设置', session: '处理会话', content: '读取或更新团队成果', conclusion: '处理个人成果', question: '处理求助', assignment: '处理项目任务', egress: '处理管理端出口', logs: '读取日志', rsi: '处理 AI 推荐', group: '管理项目', member: '管理成员', connect: '连接中央节点', operation: '执行服务器管理操作', settings: '保存设置', scheduledTask: '处理定时任务' };
@@ -48,10 +49,10 @@ export function failureContext(action: string, provider?: string): FailureContex
   return { operation: operationLabel(action.replace(/^personal:/, '')), provider,
     domain: ['remote', 'group', 'member', 'connect', 'operation', 'content', 'assignment', 'question'].includes(key) ? 'central' : key === 'egress' ? 'relay' : key === 'logs' ? 'logs' : key === 'session' ? 'cli' : 'local', phase: action };
 }
-export function publicFailure(error: unknown, action: string, logRef?: UserFailure['logRef'], provider?: string) {
+export function publicFailure(error: unknown, action: string, logRef?: UserFailure['logRef'], provider?: string, networkRoute?: SessionNetworkRoute) {
   // Preserve Zod's reviewed field labels before creating the public payload.
   const input = (error as any)?.name === 'ZodError' ? Error(errorMessage(error)) : error;
-  return userFailure(input, { ...failureContext(action, provider), logRef });
+  return userFailure(input, { ...failureContext(action, provider), logRef, networkRoute });
 }
 
 const failureFields = new Set(['error', 'lastError', 'connectionError', 'generationError', 'modelError', 'skillError', 'pluginError', 'accessError', 'blockedError', 'desktopSyncError', 'syncError', 'cleanupError']);
@@ -104,7 +105,9 @@ export function publicErrorState<T>(input: T, action: string, logger?: LogServic
         const operationId = createHash('sha256').update(`${logger?.instance || ''}:${scopeRoot || ''}:${scope.centralId || ''}:${path}:${key}:${field}`).digest('hex').slice(0, 32);
         const errorAction = /connection|workspace|access|remote/i.test(path + '.' + key) ? 'remote.status' : /transfer/i.test(path) ? 'content.transfer' : value.provider ? 'session.status' : action;
         const savedFailure = value[key === 'error' ? 'failure' : key + 'Failure'];
-        const failure = publicFailure(savedFailure?.version === 1 ? { message: field, failure: savedFailure } : field, errorAction, undefined, value.provider);
+        const networkRoute = key === 'error' && value.provider === 'codex' && !value.codexRemote && (value.networkRoute === 'management' || value.networkRoute === 'direct')
+          ? value.networkRoute : undefined;
+        const failure = publicFailure(savedFailure?.version === 1 ? { message: field, failure: savedFailure } : field, errorAction, undefined, value.provider, networkRoute);
         const ref = logger?.record('diagnostic', 'ui.background_failure', accountLogScope(scopeRoot || logger.root, { ...scope, operationId, sessionId: typeof value.id === 'string' && value.provider ? value.id : scope.sessionId, provider: value.provider }), { level: 'error', code: failure.code, detail: field }) || (logger ? { operationId } : undefined);
         if (ref && !failure.logRef?.id && !failure.logRef?.operationId) failure.logRef = ref;
         if (value.kind && ['upload', 'history', 'download'].includes(value.kind) && value.phase) {

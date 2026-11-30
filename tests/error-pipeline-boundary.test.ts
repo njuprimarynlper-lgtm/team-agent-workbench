@@ -125,11 +125,35 @@ test('preparation keeps business reasons and does not diagnose network or expire
   assert.doesNotMatch(preparationErrorMessage(Error('CLI 登录检测超时')), /登录已失效/);
 });
 
+test('management tunnel timeouts point to the current session network settings', () => {
+  const marker = '[WB_NET|proxy_connect|ETIMEDOUT|proxy]';
+  const session = { provider: 'codex', networkRoute: 'management', error: marker };
+  const directFailure = userFailure(Error(marker), { provider: 'codex', networkRoute: 'direct' });
+  const snapshot: { error: string; failure?: ReturnType<typeof userFailure> } = publicErrorState(session, 'snapshot');
+  assert.equal(snapshot.failure?.networkProblem?.networkRoute, 'management');
+  assert.equal(snapshot.error, '建立代理隧道超时，可以切换到本机网络。');
+
+  const controls = { configure() {}, configureNetwork() {}, async testConnection() { return { ok: true, message: '连接检查通过' }; } };
+  const shown = renderToStaticMarkup(React.createElement(GuardConnectionError, { message: snapshot.error, failure: snapshot.failure, ...controls }));
+  assert.match(shown, /<strong>通过管理端连接 Codex 超时<\/strong>/);
+  assert.match(shown, />建立代理隧道超时，可以切换到本机网络。<\/p>/);
+  assert.match(shown, /会话网络设置/);
+  assert.match(shown, /重新检测/);
+  assert.match(shown, /查看日志/);
+  assert.doesNotMatch(shown, /WB_NET|ETIMEDOUT|重试 10 次/);
+
+  const changed: typeof snapshot = publicErrorState({ ...session, failure: directFailure }, 'snapshot');
+  const direct = renderToStaticMarkup(React.createElement(GuardConnectionError, { message: changed.error, failure: changed.failure, ...controls }));
+  assert.equal(changed.failure?.networkProblem?.networkRoute, 'direct');
+  assert.match(direct, /请检查本机代理是否可用/);
+  assert.doesNotMatch(direct, /通过管理端|可以切换到本机网络/);
+});
+
 test('new network metadata and legacy markers preserve certificate recovery without exposing protocol text', () => {
   const marker = '[WB_NET|certificate|CERT_HAS_EXPIRED|proxy]';
   const failure = userFailure(Error(marker));
   const controls = { configure() {}, async testConnection() { return { ok: true, message: '连接检查通过' }; } };
-  const modern = renderToStaticMarkup(React.createElement(GuardConnectionError, { message: failure.message, problem: failure.networkProblem, ...controls }));
+  const modern = renderToStaticMarkup(React.createElement(GuardConnectionError, { message: failure.message, failure, ...controls }));
   const legacy = renderToStaticMarkup(React.createElement(GuardConnectionError, { message: marker, ...controls }));
   for (const shown of [modern, legacy]) { assert.match(shown, /设置企业证书/); assert.match(shown, /重新检测/); assert.doesNotMatch(shown, /WB_NET|CERT_HAS_EXPIRED/); }
 });

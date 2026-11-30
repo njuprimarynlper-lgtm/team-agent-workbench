@@ -1,6 +1,8 @@
 import { ErrorLogLink } from './error-notice';
 import React, { useEffect, useState } from 'react';
-import { guardCertificateProblem, guardNetworkMessage, parseGuardNetworkProblem, type GuardConnectionCheck, type GuardNetworkProblem } from '../shared/guard-network';
+import { guardCertificateProblem, guardNetworkMessage, guardNetworkTitle, parseGuardNetworkProblem, type GuardConnectionCheck, type GuardNetworkProblem } from '../shared/guard-network';
+import type { SessionNetworkRoute } from '../shared/types';
+import type { UserFailure } from '../shared/user-failure';
 
 export function CodexRequestGuardSetting({ enabled, disabled, changed, certificateFile = '', certificateChanged, chooseCertificate, testConnection }: {
   enabled: boolean; disabled?: boolean; changed: (value: boolean) => void; certificateFile?: string; certificateChanged?: (value: string) => void;
@@ -21,15 +23,35 @@ export function CodexRequestGuardSetting({ enabled, disabled, changed, certifica
     </details>}</section>;
 }
 
-export function GuardConnectionError({ message, problem: suppliedProblem, configure, testConnection, children }: { message: string; problem?: GuardNetworkProblem; configure?: () => void; testConnection?: () => Promise<GuardConnectionCheck>; children?: React.ReactNode }) {
+export function GuardConnectionError({ message, failure, configure, configureNetwork, testConnection, children }: {
+  message: string; failure?: UserFailure; configure?: () => void; configureNetwork?: () => void;
+  testConnection?: (route?: SessionNetworkRoute) => Promise<GuardConnectionCheck>; children?: React.ReactNode;
+}) {
+  const original = failure?.networkProblem || parseGuardNetworkProblem(message);
+  const route = original?.networkRoute;
   const [testing, setTesting] = useState(false), [result, setResult] = useState<GuardConnectionCheck>();
-  useEffect(() => { setResult(undefined); }, [message]);
-  const original = suppliedProblem || parseGuardNetworkProblem(message), problem = result?.problem || original;
-  if (!original || !problem) return <>{children}</>;
+  useEffect(() => { setResult(undefined); }, [message, route]);
+  if (!original) return <>{children}</>;
+
+  const problem = result?.problem ? { ...result.problem, networkRoute: result.problem.networkRoute ?? route } : original;
+  const title = !result?.ok && (!result || result.problem) ? guardNetworkTitle(problem) : undefined;
+  const certificate = guardCertificateProblem(problem);
+  const openSettings = certificate ? configure : configureNetwork || configure;
+  const settingsLabel = certificate ? '设置企业证书' : configureNetwork ? '会话网络设置' : '检查连接';
+  const description = result?.ok ? '连接检查通过，可继续对话。' : title ? guardNetworkMessage(problem)
+    : result?.message || guardNetworkMessage(problem) + ' 当前回复未完成。';
   return <div className={result?.ok ? 'muted small' : 'inline-error'} role={result?.ok ? 'status' : 'alert'}>
-    <p style={{ margin: '0 0 6px' }}>{result?.ok ? '连接检查通过，可继续对话。' : result?.message || guardNetworkMessage(problem) + ' 当前回复未完成。'}</p>
-    <div className="row">{!result?.ok && configure && <button className="text-button" type="button" onClick={configure}>{guardCertificateProblem(problem) ? '设置企业证书' : '检查连接'}</button>}
-    {testConnection && <button className="text-button" type="button" disabled={testing} onClick={async () => { setTesting(true); try { setResult(await testConnection()); } catch { setResult({ ok: false, message: '检测未完成，请在 agent管理 中检查证书和网络设置。' }); } finally { setTesting(false); } }}>{testing ? '正在检测…' : '重新检测'}</button>}</div>
-    {!result?.ok && <p className="small">连接方式保持原设置。具体原因请查看日志。<ErrorLogLink/></p>}
+    {title && <strong>{title}</strong>}
+    <p style={{ margin: '0 0 6px' }}>{description}</p>
+    <div className="row">
+      {!result?.ok && openSettings && <button className="text-button" type="button" onClick={openSettings}>{settingsLabel}</button>}
+      {testConnection && <button className="text-button" type="button" disabled={testing} onClick={async () => {
+        setTesting(true);
+        try { setResult(await testConnection(route)); }
+        catch { setResult({ ok: false, message: '连接检测未完成，请检查网络设置。' }); }
+        finally { setTesting(false); }
+      }}>{testing ? '正在检测…' : '重新检测'}</button>}
+      {!result?.ok && <ErrorLogLink failure={failure} message={message}/>}
+    </div>
   </div>;
 }
