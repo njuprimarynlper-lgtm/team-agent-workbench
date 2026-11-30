@@ -2,9 +2,11 @@ import type { AgentSession, MessageContext } from '../shared/types';
 import { isConclusionSource } from '../shared/conclusion-context';
 import { acceptedSessionContext, isPathReference, isRecommendationSource, uniqueSources, withoutSupersededProjectBrief } from '../shared/session-context';
 import { managedHandoffNotice, recoverSessionContext, sourceHeader, sourceText, workRecordInstructions } from '../shared/session-context-text';
+import { reconcileCodexSteering } from './codex-live-thread';
 export { workRecordInstructions } from '../shared/session-context-text';
 
 export function migrateSessionContext(s: AgentSession) {
+  if (s.provider === 'codex' && (s.codexDesktop || s.codexRemote)) s.messages = reconcileCodexSteering(s.messages);
   let hasResponse = false;
   for (let i = s.messages.length - 1; i >= 0; i--) {
     const m = s.messages[i];

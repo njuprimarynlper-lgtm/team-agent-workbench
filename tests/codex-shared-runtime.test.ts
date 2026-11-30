@@ -57,6 +57,33 @@ test('joining mid-turn hydrates a prefix, replays authoritative completion, and 
   finally { await f.runtime.close(); }
 });
 
+test('a joined desktop turn keeps one steer bubble when an echo arrives before or after acknowledgement', async () => {
+  const f = setup();
+  const events = (id: string, text: string) => f.emit('item/completed', {
+    threadId: 'thread', turnId: 'turn', item: { id, type: 'userMessage', content: [{ type: 'text', text }] },
+  });
+  f.rpc.onTurns = async () => ({ data: [{ id: 'turn', status: 'inProgress' }] });
+  f.rpc.onRead = async () => ({ thread: f.rpc.thread('active') });
+  const request = f.rpc.request.bind(f.rpc);
+  f.rpc.request = async (method, params) => {
+    if (method !== 'turn/steer') return request(method, params);
+    if (!f.session.messages.length) events('before-id', params.input[0].text);
+    return { turnId: 'turn' };
+  };
+  try {
+    await f.runtime.ensureStarted();
+    const options = { userText: '继续', context: { workRecord: false, sourceHashes: {} } };
+    await f.runtime.steer('turn', '继续\n\n模型上下文', options);
+    assert.deepEqual(f.session.messages.map(m => [m.nativeItemId, m.userText, m.steering]), [['before-id', '继续', true]]);
+    await f.runtime.steer('turn', '继续\n\n模型上下文', options);
+    events('after-id', '继续\n\n模型上下文');
+    events('after-id', '继续\n\n模型上下文');
+    assert.deepEqual(f.session.messages.map(m => [m.nativeItemId, m.userText, m.steering]), [
+      ['before-id', '继续', true], ['after-id', '继续', true],
+    ]);
+  } finally { await f.runtime.close(); }
+});
+
 test('a detached history resumes its exact private snapshot and forks before the next model turn', async () => {
   const f=setup(),snapshot='C:/private/sessions/detached/rollout-thread.jsonl',fork='C:/private/sessions/rollout-child.jsonl';
   delete f.session.codexDesktop;f.session.nativeLive=false;f.session.codexStorage='workbench';f.session.codexPrivateFork=true;
