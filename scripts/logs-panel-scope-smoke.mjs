@@ -1,0 +1,51 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { build } from 'esbuild';
+import { chromium, expect } from '@playwright/test';
+
+const out = path.resolve('artifacts/logs-panel-scope');
+await fs.mkdir(out, { recursive: true });
+await build({ entryPoints: ['tests/fixtures/logs-panel-ui.tsx'], outfile: path.join(out, 'app.js'), bundle: true, platform: 'browser', format: 'iife', loader: { '.woff2': 'file', '.woff': 'file', '.ttf': 'file' } });
+await fs.writeFile(path.join(out, 'index.html'), '<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="app.css"><div id="root"></div><script src="app.js"></script>');
+const browser = await chromium.launch({ channel: 'msedge', headless: true }), page = await browser.newPage({ viewport: { width: 1240, height: 1000 } }), errors = [];
+page.on('pageerror', error => errors.push(error.message));
+const last = action => page.evaluate(action => window.logPanelCalls.filter(call => call.action === action).at(-1)?.payload, action);
+try {
+  await page.goto(pathToFileURL(path.join(out, 'index.html')).href);
+  const panel = page.getByRole('dialog', { name: '日志与分析', exact: true }), browse = panel.locator('.logs-browse-details');
+  await expect(panel.getByRole('heading', { name: '导出排查资料', exact: true })).toBeVisible();
+  await expect(browse).not.toHaveAttribute('open', '');
+  if (await last('logs.query')) throw Error('The optional record browser should not query while closed');
+  const exportButton = panel.getByRole('button', { name: '导出排查资料（ZIP）', exact: true });
+  await exportButton.click(); await expect(panel.getByRole('status')).toContainText('日志包已保存');
+  await expect.poll(() => last('logs.export')).toEqual({ kind: 'diagnostic' });
+  await browse.locator(':scope > summary').click();
+  await expect(panel.locator('.logs-records li')).toHaveCount(1);
+  await panel.getByLabel('项目', { exact: true }).selectOption('project-one');
+  await expect.poll(() => last('logs.query')).toMatchObject({ projectId: 'project-one' });
+  await expect(panel.locator('.logs-export-scope')).toContainText('排查整个客户端闪退');
+  await panel.getByLabel('会话', { exact: true }).selectOption('11111111-1111-4111-8111-111111111111');
+  await panel.getByLabel('开始时间', { exact: true }).fill('2026-11-27T08:00');
+  await panel.getByLabel('结束时间', { exact: true }).fill('2026-11-27T09:00');
+  await expect.poll(() => last('logs.query')).toMatchObject({ projectId: 'project-one', sessionId: '11111111-1111-4111-8111-111111111111', to: expect.any(String) });
+  await exportButton.click();
+  await expect.poll(() => last('logs.export')).toMatchObject({ kind: 'diagnostic', projectId: 'project-one', sessionId: '11111111-1111-4111-8111-111111111111' });
+  const query = await last('logs.query'), exported = await last('logs.export');
+  for (const key of ['from', 'to', 'projectId', 'sessionId']) if (query[key] !== exported[key]) throw Error('List and export range diverged: ' + key);
+  await browse.locator(':scope > summary').click();
+  await page.getByRole('button', { name: '定位演示错误', exact: true }).evaluate(element => element.click());
+  await expect(browse).toHaveAttribute('open', '');
+  await expect(panel.getByRole('heading', { name: '这次操作的故障记录', exact: true })).toBeVisible();
+  await expect.poll(() => last('logs.query')).toMatchObject({ operationId: 'specific-operation' });
+  await expect(panel.locator('.logs-record-detail')).toContainText('演示错误详情');
+  await exportButton.click();
+  const specificExport = await last('logs.export');
+  if ('operationId' in specificExport || 'id' in specificExport) throw Error('A viewed error must not silently narrow the exported package');
+  await panel.getByLabel('项目', { exact: true }).selectOption('project-two');
+  await expect.poll(() => last('logs.query')).toMatchObject({ projectId: 'project-two' });
+  if ((await last('logs.query')).sessionId) throw Error('Switching projects retained a session from another project');
+  if (errors.length) throw Error(errors.join('\n'));
+  console.log('PASS: export-first layout, optional browsing, automatic range refresh, matching export filters and explicit operation-link scope');
+} catch (error) { await page.screenshot({ path: path.join(out, 'failure.png') }); throw error; }
+finally { await browser.close(); }

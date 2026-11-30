@@ -1,0 +1,1771 @@
+{
+  "case-team-setup": {
+    "caption": "总管理员首次初始化团队空间",
+    "steps": [
+      {
+        "title": "连接团队服务器并验证管理权限",
+        "panes": [
+          {
+            "actor": "总管理员",
+            "screen": "管理员版 › 管理员服务器连接",
+            "status": "填写首次连接信息",
+            "rows": [
+              [
+                "服务器地址",
+                "team.example.internal"
+              ],
+              [
+                "管理账号",
+                "root"
+              ],
+              [
+                "团队根路径",
+                "〈团队根目录〉"
+              ]
+            ],
+            "action": "连接并验证权限",
+            "image": "case-team-setup-01-1.png",
+            "capture": {
+              "step": 1,
+              "pane": 1
+            },
+            "heading": "总管理员填写团队服务器的连接信息"
+          },
+          {
+            "actor": "总管理员",
+            "screen": "管理员版 › 用户管理 › 环境检查",
+            "status": "远端权限已验证，环境待完善",
+            "rows": [
+              [
+                "服务器连接",
+                "已验证"
+              ],
+              [
+                "运行环境",
+                "需要补齐 ACL"
+              ]
+            ],
+            "action": "查看服务器修复方式",
+            "image": "case-team-setup-01-2.png",
+            "capture": {
+              "step": 1,
+              "pane": 2
+            },
+            "heading": "总管理员：根据检查结果修复服务器环境"
+          }
+        ],
+        "result": ""
+      },
+      {
+        "title": "补装缺少的服务器组件（可选）",
+        "panes": [
+          {
+            "actor": "总管理员",
+            "screen": "管理员版 › 修复远端服务器环境 › 选择安装方式",
+            "status": "待开始准备",
+            "rows": [
+              [
+                "服务器安装方式",
+                "在线：由服务器从其软件源下载"
+              ]
+            ],
+            "action": "在服务器执行修复",
+            "image": "case-team-setup-02-1.png",
+            "capture": {
+              "step": 2,
+              "pane": 1
+            },
+            "heading": "总管理员：在现有服务器上补装工作台缺少的软件组件"
+          }
+        ],
+        "result": ""
+      },
+      {
+        "title": "核对目录并初始化团队空间",
+        "panes": [
+          {
+            "actor": "总管理员",
+            "screen": "管理员版 › 用户管理 › 首次初始化入口",
+            "status": "可以初始化",
+            "rows": [
+              [
+                "初始化目录",
+                "〈团队根目录〉"
+              ]
+            ],
+            "action": "初始化团队空间",
+            "image": "case-team-setup-03-1.png",
+            "capture": {
+              "step": 3,
+              "pane": 1
+            },
+            "heading": "总管理员：从用户管理页开始初始化"
+          },
+          {
+            "actor": "总管理员",
+            "screen": "管理员版 › 初始化团队空间 › 核对服务器与团队目录",
+            "status": "等待确认执行",
+            "rows": [
+              [
+                "管理账号",
+                "root"
+              ],
+              [
+                "服务器地址",
+                "team.example.internal"
+              ],
+              [
+                "团队目录",
+                "〈团队根目录〉"
+              ]
+            ],
+            "action": "确认执行",
+            "heading": "总管理员：核对服务器与团队目录后确认",
+            "image": "case-team-setup-03-2.png",
+            "capture": {
+              "step": 3,
+              "pane": 2
+            }
+          }
+        ],
+        "result": ""
+      },
+      {
+        "title": "初始化完成后开始建立工作组",
+        "panes": [
+          {
+            "actor": "总管理员",
+            "screen": "管理员版 › 用户管理 › 初始化完成",
+            "status": "可以创建用户和用户组",
+            "rows": [
+              [
+                "团队成员",
+                "0"
+              ],
+              [
+                "团队用户组",
+                "0"
+              ]
+            ],
+            "action": "创建项目组",
+            "heading": "总管理员：确认初始化结果，找到创建入口",
+            "image": "case-team-setup-04-1.png",
+            "capture": {
+              "step": 4,
+              "pane": 1
+            }
+          }
+        ],
+        "result": ""
+      }
+    ]
+  },
+  "example": {
+    "caption": "Alice 和 Bob 围绕共同资料持续交换、采用和验证成果",
+    "steps": [
+      {
+        "title": "确认共同目标和验证口径",
+        "instruction": "Alice 在项目资料中保存目标、样例、设备、计时方法和验收要求。Bob 刷新同一项目，阅读当前版本；两人据此分别验证格式 A 和格式 B。",
+        "result": "",
+        "panes": [
+          {
+            "actor": "Alice · 项目组管理员",
+            "screen": "我的工作组 › 量化转换项目 › 项目资料",
+            "status": "正在完善",
+            "rows": [
+              [
+                "共同目标",
+                "比较格式 A 与格式 B 的正确性和性能"
+              ],
+              [
+                "统一样例",
+                "samples/v2"
+              ],
+              [
+                "评测口径",
+                "相同设备、预热次数和计时方法"
+              ],
+              [
+                "记录要求",
+                "写明代码版本、输入和限制"
+              ]
+            ],
+            "action": "保存新版本",
+            "image": "example-01-1.png",
+            "capture": {
+              "step": 1,
+              "pane": 1
+            },
+            "stage": "align",
+            "heading": "Alice 保存团队共同使用的项目资料"
+          }
+        ]
+      },
+      {
+        "title": "完成本轮验证后，Alice 整理会话成果",
+        "instruction": "Alice 检查格式 A 的实际产物与测试日志，确认结论有证据后，在该工作会话顶部点击“整理成果”。首次整理读取这段会话的全部消息。Alice 本次勾选“探索记录”，展开“补充整理要求（选填）”，填写要保留的测试条件与验证边界，再点击“开始整理对话”。Bob 同时继续自己的格式 B 实验。",
+        "result": "整理完成后，Alice 在“成果整理”打开待核对记录，再执行下一步上传。",
+        "panes": [
+          {
+            "actor": "Alice · 项目组管理员",
+            "screen": "工作会话 › 格式 A 验证 › 发起成果整理",
+            "heading": "Alice 从验证会话发起成果整理",
+            "status": "验证结束，准备整理",
+            "rows": [
+              [
+                "来源",
+                "格式 A 验证会话"
+              ],
+              [
+                "依据",
+                "本轮样例、设备、测试记录与结果"
+              ],
+              [
+                "入口",
+                "会话右上角的整理成果"
+              ]
+            ],
+            "action": "整理成果",
+            "image": "example-03-1.png",
+            "capture": {
+              "step": 3,
+              "pane": 1
+            },
+            "stage": "prepare"
+          },
+          {
+            "actor": "Alice · 项目组管理员",
+            "screen": "工作会话 › 整理选项",
+            "heading": "Alice 选择整理方面并补充整理要求",
+            "status": "已选择探索记录并填写方向",
+            "rows": [
+              [
+                "来源会话",
+                "格式 A 验证"
+              ],
+              [
+                "整理方面",
+                "本例选择探索记录"
+              ],
+              [
+                "补充要求",
+                "保留输入、设备、证据和适用范围"
+              ]
+            ],
+            "action": "开始整理对话",
+            "image": "example-03-2.png",
+            "capture": {
+              "step": 3,
+              "pane": 2
+            },
+            "stage": "prepare"
+          }
+        ],
+        "notes": [
+          "整理方面可选“已有能力、探索记录、待办事项”，每类均可填写独立的整理方向；留空使用默认提示词。整理结果可人工编辑，也可从原记录再次选择范围与方向整理。"
+        ]
+      },
+      {
+        "title": "Alice 发布成果，Bob 查看相关动态",
+        "instruction": "Alice 在整理记录中核对标题、正文、分类与附件，点击“提交到 量化转换项目”。上传完成后，Bob 的“格式 B 验证”会话结合自己的阶段摘要判断新成果的关联；本例出现了相关推荐，Bob 在输入框上方点击“查看”，核对理由与原文。",
+        "result": "",
+        "panes": [
+          {
+            "actor": "Alice · 项目组管理员",
+            "screen": "成果整理 › 格式 A 验证结论",
+            "status": "待核对",
+            "rows": [
+              [
+                "成果",
+                "格式 A：正确性通过，附测试输入与设备"
+              ],
+              [
+                "检查",
+                "结论、证据、限制、附件"
+              ],
+              [
+                "发布",
+                "核对后上传到团队成果"
+              ]
+            ],
+            "action": "提交到 量化转换项目",
+            "image": "example-04-1.png",
+            "capture": {
+              "step": 4,
+              "pane": 1
+            },
+            "stage": "publish",
+            "heading": "Alice 核对成果后提交给团队"
+          },
+          {
+            "actor": "Bob · 项目组成员",
+            "screen": "工作会话 › 格式 B 验证 › 相关动态",
+            "status": "待确认采用方式",
+            "rows": [
+              [
+                "新动态",
+                "Alice 上传了格式 A 的验证结论"
+              ],
+              [
+                "可见信息",
+                "作者、项目、版本和变更内容"
+              ],
+              [
+                "下一步",
+                "先打开结果核对证据"
+              ]
+            ],
+            "action": "执行所选",
+            "image": "example-04-2.png",
+            "capture": {
+              "step": 4,
+              "pane": 2
+            },
+            "stage": "publish",
+            "heading": "Bob 在当前会话核对新成果的推荐",
+            "recommendation": "choose"
+          }
+        ],
+        "notes": [
+          "推荐按各会话的工作内容分别判断；未出现推荐时，从“团队动态”查看已上传的成果。推荐出现的时机与选择方法见[发现并采用相关动态](#case-activity-recommendations)。"
+        ]
+      },
+      {
+        "title": "Bob 采用结论、完成复测并回传结果",
+        "instruction": "Bob 在推荐面板中同时勾选“加入当前会话”和“存入个人成果库”，点击“执行所选”。输入区出现成果引用，个人库也保存了一份副本；Bob 随后继续验证并回传结果。",
+        "result": "上传完成后，Alice 可从团队动态打开 Bob 的“格式 B 大输入性能反例”，继续核对和复测。",
+        "panes": [
+          {
+            "actor": "Bob · 项目组成员",
+            "screen": "工作会话 › 格式 B 验证 › 待发送的成果引用",
+            "status": "已加入待发送资料",
+            "rows": [
+              [
+                "来源",
+                "Alice 的团队成果 v1"
+              ],
+              [
+                "目标会话",
+                "格式 B 验证"
+              ],
+              [
+                "生效时间",
+                "下一次提问"
+              ]
+            ],
+            "action": "发送任务",
+            "image": "example-05-2.png",
+            "capture": {
+              "step": 5,
+              "pane": 2
+            },
+            "stage": "adopt",
+            "heading": "Bob 带入新参考资料后继续验证",
+            "recommendation": "attached",
+            "recommendationInput": "请按共同口径比较格式 A 和格式 B，记录输入规模、设备与代码版本。"
+          },
+          {
+            "actor": "Bob · 项目组成员",
+            "screen": "工作会话 › 整理成果",
+            "status": "待核对",
+            "rows": [
+              [
+                "成果",
+                "格式 B：部分样本更快"
+              ],
+              [
+                "限制",
+                "设备与样本范围写清楚"
+              ],
+              [
+                "附件",
+                "测试日志与结果文件按需选入"
+              ]
+            ],
+            "action": "提交到 量化转换项目",
+            "image": "example-06-1.png",
+            "capture": {
+              "step": 6,
+              "pane": 1
+            },
+            "stage": "feedback",
+            "heading": "Bob 核对成果后提交给团队"
+          }
+        ],
+        "actions": [
+          "回到“格式 B 验证”会话，核对待发送的成果引用，填写共同测试口径后发送；AI 本轮会使用所选成果作为参考。",
+          "Bob 运行测试并检查日志，本例发现大输入下格式 B 更快，记录输入规模、设备和代码版本。",
+          "在该会话点击“整理成果”，选择“探索记录”，按需补充该类整理方向后开始；完成后核对草稿中的差异、证据、限制与附件，点击“提交到 量化转换项目”。"
+        ]
+      },
+      {
+        "title": "Alice 核对反例，并带入自己的会话复测",
+        "instruction": "Alice 从团队动态打开 Bob 的成果，比较双方的输入规模、设备和代码版本。将有用的反例存入个人成果库，再加入“格式 A 验证”会话；回到会话按 Bob 的条件复测，记录支持证据与尚未确认的差异。",
+        "result": "双方已保留原始证据和复测记录，下一步据此归纳共同结论。",
+        "panes": [
+          {
+            "actor": "Alice · 项目组管理员",
+            "screen": "项目成果库 › 团队 › Bob 的格式 B 实验",
+            "status": "发现不同结果",
+            "rows": [
+              [
+                "反例",
+                "大输入规模下格式 B 更快"
+              ],
+              [
+                "来源",
+                "Bob · 代码版本 b17 · 设备 GPU-2"
+              ],
+              [
+                "处理",
+                "先保存个人副本，不改写原条目"
+              ]
+            ],
+            "action": "存入个人成果库",
+            "image": "example-07-1.png",
+            "capture": {
+              "step": 7,
+              "pane": 1
+            },
+            "stage": "retest",
+            "heading": "Alice 核对成果并保存个人副本"
+          },
+          {
+            "actor": "Alice · 项目组管理员",
+            "screen": "工作会话 › 格式 A 验证",
+            "status": "复测分歧",
+            "rows": [
+              [
+                "已加入",
+                "Alice 的格式 A 结论、Bob 的格式 B 反例"
+              ],
+              [
+                "复测输入",
+                "Bob 记录的大输入规模"
+              ],
+              [
+                "输出要求",
+                "分别保留支持证据和限制"
+              ]
+            ],
+            "action": "发送任务",
+            "image": "example-07-2.png",
+            "capture": {
+              "step": 7,
+              "pane": 2
+            },
+            "stage": "retest",
+            "heading": "Alice 带着双方的证据继续复测"
+          }
+        ],
+        "notes": [
+          "本例 Alice 先保留个人副本，再带入会话。若在当前会话的相关动态面板中采用反例，可分别勾选“加入当前会话”和“存入个人成果库”，执行后继续复测。"
+        ]
+      },
+      {
+        "title": "汇总双方证据，发布共同结论",
+        "instruction": "Alice 在“项目成果库 → 团队”点击“合并整理”，选中双方成果和同项目工作会话，开始生成综合结果。完成后在“成果整理”核对共识、分歧和适用范围，修改内容并确认保存。Bob 刷新动态，打开综合结果查看。",
+        "result": "综合成果记录两条来源及版本。上传完成后形成新的团队动态，Bob 的会话按自身摘要判断关联；采用综合成果后，已有的来源引用仍保留原版本。",
+        "panes": [
+          {
+            "actor": "Alice · 项目组管理员",
+            "screen": "成果整理 › 综合结果确认",
+            "status": "等待人工确认",
+            "rows": [
+              [
+                "来源",
+                "格式 A 结论、格式 B 反例"
+              ],
+              [
+                "保留",
+                "一致结论、冲突证据、适用输入和未决项"
+              ],
+              [
+                "确认前",
+                "原条目保持不变"
+              ]
+            ],
+            "action": "提交到 量化转换项目",
+            "image": "example-08-1.png",
+            "capture": {
+              "step": 8,
+              "pane": 1
+            },
+            "stage": "synthesize",
+            "heading": "Alice 审阅合并结果并发布"
+          },
+          {
+            "actor": "Bob · 项目组成员",
+            "screen": "团队动态 › 综合结果更新",
+            "status": "待处理",
+            "rows": [
+              [
+                "新结果",
+                "格式 A/B 适用范围与复测结论"
+              ],
+              [
+                "来源",
+                "Alice、Bob 两条成果"
+              ],
+              [
+                "下一步",
+                "查看证据后决定是否采用"
+              ]
+            ],
+            "action": "查看结果",
+            "image": "example-08-2.png",
+            "capture": {
+              "step": 8,
+              "pane": 2
+            },
+            "stage": "synthesize",
+            "heading": "Bob 查看团队更新后的共同结论"
+          }
+        ]
+      }
+    ]
+  },
+  "case-admin-results": {
+    "caption": "Alice 在团队成果中完成核对、整理、合并和清理",
+    "steps": [
+      {
+        "title": "查看来源，确定要维护的成果",
+        "result": "",
+        "panes": [
+          {
+            "actor": "Alice · 项目组管理员",
+            "screen": "项目成果库 › 团队 › 格式 B 大输入性能反例",
+            "status": "全部团队成果",
+            "rows": [
+              [
+                "列表范围",
+                "默认全部当前成果；可仅看与个人库的差异"
+              ],
+              [
+                "格式 A 结论",
+                "Alice · v1 · 有测试日志"
+              ],
+              [
+                "格式 B 反例",
+                "Bob · v1 · 有适用范围"
+              ]
+            ],
+            "action": "打开来源详情",
+            "image": "case-admin-results-01-1.png",
+            "capture": {
+              "step": 1,
+              "pane": 1
+            },
+            "heading": "Alice 核对 Bob 的实验结论与来源"
+          }
+        ]
+      },
+      {
+        "title": "编辑并发布新的成果版本",
+        "result": "",
+        "panes": [
+          {
+            "actor": "Alice · 项目组管理员",
+            "screen": "项目成果库 › 团队 › 编辑成果",
+            "status": "正在整理",
+            "rows": [
+              [
+                "标题",
+                "格式 B 在大输入下的性能反例"
+              ],
+              [
+                "内容",
+                "补全输入规模、设备、代码版本和限制"
+              ],
+              [
+                "仓库链接",
+                "可选，记录对应版本"
+              ]
+            ],
+            "action": "保存修改",
+            "image": "case-admin-results-02-1.png",
+            "capture": {
+              "step": 2,
+              "pane": 1
+            },
+            "heading": "Alice 修订团队成果并保存"
+          }
+        ]
+      },
+      {
+        "title": "选择需要归纳的成果，开始语义合并",
+        "result": "",
+        "panes": [
+          {
+            "actor": "Alice · 项目组管理员",
+            "screen": "项目成果库 › 团队 › 合并整理",
+            "status": "已选择 2 条",
+            "rows": [
+              [
+                "来源一",
+                "格式 A 正确性与性能结论"
+              ],
+              [
+                "来源二",
+                "格式 B 大输入性能反例"
+              ],
+              [
+                "模型环境",
+                "格式 A 验证 · Codex"
+              ]
+            ],
+            "action": "开始语义合并（2 条）",
+            "image": "case-admin-results-03-1.png",
+            "capture": {
+              "step": 3,
+              "pane": 1
+            },
+            "heading": "Alice 选择成果并发起语义合并"
+          }
+        ]
+      },
+      {
+        "title": "核对综合结果并确认发布",
+        "result": "",
+        "panes": [
+          {
+            "actor": "Alice · 项目组管理员",
+            "screen": "成果整理 › 综合结果确认",
+            "status": "等待确认",
+            "rows": [
+              [
+                "共识",
+                "两种格式在统一样例下均正确"
+              ],
+              [
+                "分歧",
+                "性能随输入规模变化"
+              ],
+              [
+                "保留",
+                "测试证据、适用范围和未决项"
+              ]
+            ],
+            "action": "提交到 量化转换项目",
+            "image": "case-admin-results-04-1.png",
+            "capture": {
+              "step": 4,
+              "pane": 1
+            },
+            "heading": "Alice 审阅合并结果并发布"
+          },
+          {
+            "actor": "Bob · 项目组成员",
+            "screen": "团队动态 › 合并成果",
+            "status": "待处理",
+            "rows": [
+              [
+                "综合结果",
+                "格式 A/B 的适用范围"
+              ],
+              [
+                "维护人",
+                "Alice"
+              ],
+              [
+                "可追溯",
+                "查看两条融合来源及版本"
+              ]
+            ],
+            "action": "查看结果",
+            "image": "case-admin-results-04-2.png",
+            "capture": {
+              "step": 4,
+              "pane": 2
+            },
+            "heading": "Bob 查看合并成果及其来源"
+          }
+        ]
+      },
+      {
+        "title": "清理确认不再共享的成果",
+        "result": "Bob 已保存的个人副本和已有会话引用继续保留。",
+        "panes": [
+          {
+            "actor": "Alice · 项目组管理员",
+            "screen": "项目成果库 › 团队 › 批量删除",
+            "status": "等待二次确认",
+            "rows": [
+              [
+                "待清理",
+                "过期基线说明、旧样本测试记录"
+              ],
+              [
+                "核对",
+                "成果名称、作者、版本和影响范围"
+              ],
+              [
+                "保留",
+                "新发布的综合结果继续保留"
+              ]
+            ],
+            "action": "确认删除 2 项团队成果",
+            "image": "case-admin-results-05-1.png",
+            "capture": {
+              "step": 5,
+              "pane": 1
+            },
+            "heading": "Alice 确认要从团队共享区删除的内容"
+          },
+          {
+            "actor": "Bob · 项目组成员",
+            "screen": "团队动态 › 删除成果",
+            "status": "共享区已移除",
+            "rows": [
+              [
+                "团队内容",
+                "不再可查看或引用"
+              ],
+              [
+                "个人副本",
+                "已保存的仍保留"
+              ],
+              [
+                "已有会话",
+                "引用快照保持不变"
+              ]
+            ],
+            "action": "标记已处理",
+            "image": "case-admin-results-05-2.png",
+            "capture": {
+              "step": 5,
+              "pane": 2
+            },
+            "heading": "Bob 处理共享区移除通知"
+          }
+        ]
+      }
+    ]
+  },
+  "case-personal-results": {
+    "caption": "Bob 管理仅自己可见并随账号同步的个人成果",
+    "steps": [
+      {
+        "title": "从相关动态推荐保存个人副本",
+        "result": "",
+        "panes": [
+          {
+            "actor": "Bob · 项目组成员",
+            "screen": "工作会话 › 相关动态",
+            "status": "已选择存库",
+            "rows": [
+              [
+                "来源",
+                "团队共享成果 v1"
+              ],
+              [
+                "适用范围",
+                "统一样例与 GPU-1"
+              ],
+              [
+                "保存位置",
+                "Bob 的个人成果"
+              ]
+            ],
+            "action": "执行所选",
+            "image": "case-personal-results-01-1.png",
+            "capture": {
+              "step": 1,
+              "pane": 1
+            },
+            "heading": "Bob 从推荐中只保存个人副本",
+            "recommendation": "choose-save"
+          }
+        ]
+      },
+      {
+        "title": "补充自己的复测记录",
+        "result": "",
+        "panes": [
+          {
+            "actor": "Bob · 项目组成员",
+            "screen": "项目成果库 › 个人 › 新建成果",
+            "status": "正在编辑",
+            "rows": [
+              [
+                "类别",
+                "探索记录"
+              ],
+              [
+                "标题",
+                "格式 B 大输入复测"
+              ],
+              [
+                "内容",
+                "输入、设备、代码版本、结果和限制"
+              ]
+            ],
+            "action": "保存成果",
+            "image": "case-personal-results-02-1.png",
+            "capture": {
+              "step": 2,
+              "pane": 1
+            },
+            "heading": "Bob 保存自己的实验记录"
+          }
+        ]
+      },
+      {
+        "title": "为常用成果设置个人别名",
+        "result": "",
+        "panes": [
+          {
+            "actor": "Bob · 项目组成员",
+            "screen": "项目成果库 › 个人 › 设置本地别名",
+            "status": "正在设置",
+            "rows": [
+              [
+                "原名",
+                "格式 A 验证结论"
+              ],
+              [
+                "本地别名",
+                "格式 A 对照基线"
+              ],
+              [
+                "影响",
+                "只改变 Bob 的个人显示"
+              ]
+            ],
+            "action": "保存本地别名",
+            "image": "case-personal-results-03-1.png",
+            "capture": {
+              "step": 3,
+              "pane": 1
+            },
+            "heading": "Bob：为个人成果设置便于查找的别名"
+          }
+        ]
+      },
+      {
+        "title": "把成果加入会话，结合它继续工作",
+        "result": "会话使用加入时的成果版本，后续个人库修改需要重新带入会话。",
+        "panes": [
+          {
+            "actor": "Bob · 项目组成员",
+            "screen": "项目成果库 › 个人 › 选择使用成果的会话",
+            "status": "选择目标",
+            "rows": [
+              [
+                "成果",
+                "格式 A 对照基线"
+              ],
+              [
+                "可选会话",
+                "格式 B 验证"
+              ],
+              [
+                "加入内容",
+                "当前版本快照"
+              ]
+            ],
+            "action": "加入 1 个会话",
+            "image": "case-personal-results-04-1.png",
+            "capture": {
+              "step": 4,
+              "pane": 1
+            },
+            "heading": "Bob：选择使用这份成果的会话"
+          },
+          {
+            "actor": "Bob · 项目组成员",
+            "screen": "工作会话 › AI 参考内容",
+            "status": "已加入",
+            "rows": [
+              [
+                "个人成果",
+                "格式 A 对照基线"
+              ],
+              [
+                "来源版本",
+                "团队成果 v1 的个人副本"
+              ],
+              [
+                "使用时机",
+                "下一次提问"
+              ]
+            ],
+            "action": "发送任务",
+            "image": "case-personal-results-04-2.png",
+            "capture": {
+              "step": 4,
+              "pane": 2
+            },
+            "heading": "Bob：核对参考内容后继续提问"
+          }
+        ]
+      },
+      {
+        "title": "将多条个人记录归纳为新成果",
+        "result": "",
+        "panes": [
+          {
+            "actor": "Bob · 项目组成员",
+            "screen": "项目成果库 › 个人 › 选择处理",
+            "status": "已选择 2 条",
+            "rows": [
+              [
+                "来源",
+                "格式 A 对照基线、格式 B 大输入复测"
+              ],
+              [
+                "处理要求",
+                "对比适用范围并保留分歧"
+              ],
+              [
+                "模型环境",
+                "格式 B 验证 · Codex"
+              ]
+            ],
+            "action": "生成预处理结果",
+            "image": "case-personal-results-05-1.png",
+            "capture": {
+              "step": 5,
+              "pane": 1
+            },
+            "heading": "Bob：设置多条个人成果的处理要求"
+          },
+          {
+            "actor": "Bob · 项目组成员",
+            "screen": "成果整理 › 个人成果处理",
+            "status": "等待审阅",
+            "rows": [
+              [
+                "生成结果",
+                "A/B 方案对比"
+              ],
+              [
+                "原成果",
+                "确认前保持不变"
+              ],
+              [
+                "下一步",
+                "修改标题和正文后选择保存位置"
+              ]
+            ],
+            "action": "审阅后选择保存个人成果或提交团队成果",
+            "image": "case-personal-results-05-2.png",
+            "capture": {
+              "step": 5,
+              "pane": 2
+            },
+            "heading": "Bob：审阅草稿并选择成果去向"
+          }
+        ]
+      },
+      {
+        "title": "管理历史记录和删除范围",
+        "result": "删除后不能从历史恢复；已有会话中的引用快照继续保留。",
+        "panes": [
+          {
+            "actor": "Bob · 项目组成员",
+            "screen": "项目成果库 › 个人 › 历史成果",
+            "status": "可恢复",
+            "rows": [
+              [
+                "暂时不用",
+                "移入历史"
+              ],
+              [
+                "重新需要",
+                "显示历史成果 → 恢复使用"
+              ],
+              [
+                "推荐",
+                "历史成果不再推荐给新会话"
+              ]
+            ],
+            "action": "恢复使用",
+            "image": "case-personal-results-06-1.png",
+            "capture": {
+              "step": 6,
+              "pane": 1
+            },
+            "heading": "Bob：将历史成果恢复到使用中"
+          },
+          {
+            "actor": "Bob · 项目组成员",
+            "screen": "项目成果库 › 个人 › 删除确认",
+            "status": "不可恢复",
+            "rows": [
+              [
+                "删除范围",
+                "个人成果及历史列表"
+              ],
+              [
+                "不会删除",
+                "团队成果与已有会话引用"
+              ],
+              [
+                "建议",
+                "只是暂时不用时选择移入历史"
+              ]
+            ],
+            "action": "确认删除项目成果",
+            "image": "case-personal-results-06-2.png",
+            "capture": {
+              "step": 6,
+              "pane": 2
+            },
+            "heading": "Bob：核对个人成果的删除范围"
+          }
+        ]
+      }
+    ]
+  },
+  "case-session-routes": {
+    "caption": "在新建工作会话中选择三种模型网络路径",
+    "steps": [
+      {
+        "title": "本机直连",
+        "panes": [
+          {
+            "actor": "项目组成员 B",
+            "screen": "用户版 › 新建工作会话 › 本机直连",
+            "status": "本机网络",
+            "rows": [
+              [
+                "网络连接",
+                "本机网络"
+              ],
+              [
+                "模型账号",
+                "使用本人账号"
+              ]
+            ],
+            "action": "创建会话",
+            "image": "case-session-routes-01-1.png",
+            "stage": "direct",
+            "heading": "本机直连：关闭管理端选项"
+          }
+        ]
+      },
+      {
+        "title": "直连管理端",
+        "panes": [
+          {
+            "actor": "项目组成员 B",
+            "screen": "用户版 › 新建工作会话 › 直连管理端",
+            "status": "填写直连接入码",
+            "rows": [
+              [
+                "管理端访问",
+                "开启"
+              ],
+              [
+                "共享服务器中转",
+                "关闭"
+              ],
+              [
+                "接入码",
+                "总管理员提供的直连接入码"
+              ]
+            ],
+            "action": "应用并重新检测",
+            "image": "case-session-routes-02-1.png",
+            "stage": "management-direct",
+            "heading": "直连管理端：填写接入码并检测"
+          }
+        ]
+      },
+      {
+        "title": "经共享服务器中转",
+        "panes": [
+          {
+            "actor": "项目组成员 B",
+            "screen": "用户版 › 新建工作会话 › 共享服务器中转",
+            "status": "填写中转接入码",
+            "rows": [
+              [
+                "管理端访问",
+                "开启"
+              ],
+              [
+                "共享服务器中转",
+                "开启"
+              ],
+              [
+                "接入码",
+                "总管理员提供的中转接入码"
+              ]
+            ],
+            "action": "应用并重新检测",
+            "image": "case-session-routes-03-1.png",
+            "stage": "management-shared",
+            "heading": "经共享服务器中转：接入码自动选中中转"
+          }
+        ]
+      }
+    ]
+  },
+  "case-egress-mixed": {
+    "caption": "总管理员准备网络出口并交付接入码",
+    "steps": [
+      {
+        "title": "总管理员准备可用的网络通路",
+        "result": "",
+        "panes": [
+          {
+            "actor": "总管理员",
+            "screen": "管理员版 › 网络出口 › 出口设置",
+            "status": "正在配置",
+            "rows": [
+              [
+                "启用管理端出口",
+                "勾选"
+              ],
+              [
+                "提供给成员的地址",
+                "成员可达的主机名或内网 IP"
+              ],
+              [
+                "网络或上游代理",
+                "具备模型服务访问权限"
+              ]
+            ],
+            "action": "保存并应用",
+            "image": "case-egress-mixed-01-1.png",
+            "capture": {
+              "step": 1,
+              "pane": 1
+            },
+            "heading": "总管理员配置模型服务访问通路"
+          }
+        ]
+      },
+      {
+        "title": "按成员的可达网络准备接入码",
+        "result": "",
+        "panes": [
+          {
+            "actor": "总管理员",
+            "screen": "管理员版 › 网络出口 › 成员接入 › 直连管理端",
+            "status": "出口运行中",
+            "rows": [
+              [
+                "成员接入路线",
+                "直连管理端"
+              ],
+              [
+                "接入码",
+                "复制并交给 B"
+              ]
+            ],
+            "action": "复制接入码",
+            "image": "case-session-admin-direct.png",
+            "capture": {
+              "step": 1,
+              "pane": 1
+            },
+            "heading": "总管理员选择直连管理端并复制接入码"
+          },
+          {
+            "actor": "总管理员",
+            "screen": "管理员版 › 网络出口 › 成员接入 › 经共享服务器",
+            "status": "待启用",
+            "rows": [
+              [
+                "服务器",
+                "已连接并初始化"
+              ],
+              [
+                "网络出口",
+                "已保存并运行"
+              ],
+              [
+                "共享服务器中转",
+                "启用反向隧道"
+              ]
+            ],
+            "action": "启用反向隧道",
+            "image": "case-egress-mixed-tunnel-enable.png",
+            "capture": {
+              "step": 1,
+              "pane": 2
+            },
+            "stage": "tunnel-enable",
+            "heading": "总管理员启用反向隧道"
+          }
+        ]
+      },
+      {
+        "title": "检测并交付中转接入码",
+        "result": "",
+        "panes": [
+          {
+            "actor": "总管理员",
+            "screen": "管理员版 › 网络出口 › 成员接入 › 经共享服务器",
+            "status": "中转可用",
+            "rows": [
+              [
+                "检测完整隧道",
+                "检查连接、证书与接入码"
+              ],
+              [
+                "复制中转接入码",
+                "交给项目组成员 B"
+              ],
+              [
+                "管理端与服务器",
+                "使用期间保持连接"
+              ]
+            ],
+            "action": "复制中转接入码",
+            "image": "case-egress-mixed-02-1.png",
+            "capture": {
+              "step": 2,
+              "pane": 1
+            },
+            "heading": "总管理员检测隧道并复制中转接入码",
+            "stage": "tunnel-ready"
+          }
+        ]
+      }
+    ],
+    "page": "case-session-routes"
+  },
+  "case-first-session": {
+    "caption": "建立项目并完成首次协作",
+    "steps": [
+      {
+        "title": "总管理员建立项目",
+        "result": "",
+        "panes": [],
+        "textOnly": true
+      },
+      {
+        "title": "总管理员加入成员并指定角色",
+        "result": "",
+        "panes": [],
+        "textOnly": true
+      },
+      {
+        "title": "三人各自登录并确认所属组",
+        "result": "",
+        "panes": [],
+        "textOnly": true
+      },
+      {
+        "title": "完善项目资料",
+        "result": "",
+        "panes": [],
+        "textOnly": true
+      },
+      {
+        "title": "Alice 创建并派发 Bob 的任务（可选）",
+        "result": "",
+        "panes": [],
+        "textOnly": true
+      },
+      {
+        "title": "Alice、Carol 从项目创建会话并开展工作",
+        "result": "",
+        "panes": [],
+        "textOnly": true
+      },
+      {
+        "title": "Bob 从任务创建会话并执行复核",
+        "result": "",
+        "panes": [],
+        "textOnly": true
+      },
+      {
+        "title": "完成工作后提交验收和团队成果",
+        "result": "Bob 的任务进入待验收；Carol 上传完成后，Alice 刷新动态即可查看成果。",
+        "panes": [],
+        "textOnly": true
+      },
+      {
+        "title": "Alice 验收任务并采用共享成果",
+        "result": "",
+        "panes": [],
+        "textOnly": true
+      }
+    ]
+  },
+  "case-project-cleanup": {
+    "caption": "从共享空间按项目清理服务器文件",
+    "steps": [
+      {
+        "title": "从共享空间打开项目清理",
+        "panes": [
+          {
+            "actor": "总管理员",
+            "screen": "管理员版 › 共享空间",
+            "status": "已统计",
+            "rows": [
+              [
+                "目标",
+                "核对要清理的项目"
+              ]
+            ],
+            "action": "清理项目",
+            "image": "case-project-cleanup-01-1.png",
+            "heading": "总管理员从共享空间打开清理入口"
+          }
+        ]
+      },
+      {
+        "title": "核对项目与保留范围后确认",
+        "panes": [
+          {
+            "actor": "总管理员",
+            "screen": "管理员版 › 共享空间 › 清理项目",
+            "status": "等待确认",
+            "rows": [
+              [
+                "项目",
+                "量化转换项目"
+              ],
+              [
+                "方式",
+                "保留轨迹的删除"
+              ]
+            ],
+            "action": "确认清理",
+            "image": "case-project-cleanup-02-1.png",
+            "heading": "核对目标项目和保留范围"
+          }
+        ]
+      }
+    ]
+  },
+  "case-session-start": {
+    "caption": "成员在新会话发送任务并检查连接",
+    "steps": [
+      {
+        "title": "发送任务并核对结果",
+        "result": "",
+        "panes": [
+          {
+            "actor": "项目组成员 B",
+            "screen": "工作会话 › Codex / Cursor",
+            "status": "管理端网络出口可用",
+            "rows": [
+              [
+                "网络路径",
+                "B 的 CLI → 共享服务器 → 管理端 → 模型服务"
+              ],
+              [
+                "任务资料",
+                "使用本次需要分析的资料执行任务"
+              ],
+              [
+                "验证",
+                "核对模型回复与任务处理结果"
+              ]
+            ],
+            "action": "发送任务",
+            "image": "case-egress-mixed-04-2.png",
+            "capture": {
+              "step": 4,
+              "pane": 2,
+              "case": "case-egress-mixed"
+            },
+            "heading": "成员发送任务并核对模型回复"
+          }
+        ]
+      },
+      {
+        "title": "连接失败时检查网络与账号",
+        "result": "",
+        "panes": [
+          {
+            "actor": "项目组成员 B",
+            "screen": "工作会话 › 网络与登录设置",
+            "status": "检查连接",
+            "rows": [
+              [
+                "任务失败",
+                "记录提示和发生时间"
+              ],
+              [
+                "当前连接",
+                "确认使用管理端出口"
+              ],
+              [
+                "模型账号",
+                "核对本人登录状态与服务提示"
+              ]
+            ],
+            "action": "登录个人账号",
+            "image": "case-egress-mixed-05-1.png",
+            "capture": {
+              "step": 5,
+              "pane": 1,
+              "case": "case-egress-mixed"
+            },
+            "heading": "项目组成员 B 检查网络与个人模型登录"
+          },
+          {
+            "actor": "总管理员",
+            "screen": "管理员版 › 网络出口 › 连接诊断",
+            "status": "检查出口",
+            "rows": [
+              [
+                "运行状态",
+                "出口运行中"
+              ],
+              [
+                "网络与代理账号",
+                "确认所选模型服务的访问权限"
+              ],
+              [
+                "服务连接",
+                "测试所选服务后，请 B 发送任务验证"
+              ]
+            ],
+            "action": "测试 Cursor",
+            "image": "case-egress-mixed-05-2.png",
+            "capture": {
+              "step": 5,
+              "pane": 2,
+              "case": "case-egress-mixed"
+            },
+            "heading": "总管理员检查出口到模型服务的连接"
+          }
+        ]
+      }
+    ],
+    "page": "case-session-routes"
+  },
+  "case-member-questions": {
+    "caption": "向成员提问并采用答复",
+    "steps": [
+      {
+        "title": "Bob 发出问题并附上样本清单",
+        "panes": [
+          {
+            "actor": "Bob · 项目组成员",
+            "stage": "compose",
+            "screen": "用户版 › 工作会话 › 提问",
+            "status": "开放",
+            "rows": [
+              [
+                "问题",
+                "确认本轮验证范围"
+              ]
+            ],
+            "action": "查看提问",
+            "image": "case-member-questions-compose.png",
+            "heading": "Bob 填写问题、资料和接收人"
+          }
+        ]
+      },
+      {
+        "title": "Carol 查看问题并直接回复",
+        "panes": [
+          {
+            "actor": "Carol · 项目组成员",
+            "stage": "received",
+            "screen": "用户版 › 团队动态 › 提问动态",
+            "status": "开放",
+            "rows": [
+              [
+                "问题",
+                "确认本轮验证范围"
+              ]
+            ],
+            "action": "查看提问",
+            "image": "case-member-questions-received.png",
+            "heading": "Carol 从团队动态查看新问题"
+          },
+          {
+            "actor": "Carol · 项目组成员",
+            "stage": "reply",
+            "screen": "用户版 › 工作会话 › 提问",
+            "status": "开放",
+            "rows": [
+              [
+                "问题",
+                "确认本轮验证范围"
+              ]
+            ],
+            "action": "查看提问",
+            "image": "case-member-questions-reply.png",
+            "heading": "Carol 阅读问题后直接回复"
+          }
+        ]
+      },
+      {
+        "title": "Bob 采用答复继续工作",
+        "panes": [
+          {
+            "actor": "Bob · 项目组成员",
+            "stage": "imported",
+            "screen": "用户版 › 工作会话 › 提问",
+            "status": "开放",
+            "rows": [
+              [
+                "问题",
+                "确认本轮验证范围"
+              ]
+            ],
+            "action": "查看提问",
+            "image": "case-member-questions-imported.png",
+            "heading": "Bob 把 Carol 的答复引入工作会话"
+          }
+        ]
+      },
+      {
+        "title": "双方开启 AI 自动往返（可选）",
+        "panes": [
+          {
+            "actor": "Carol · 项目组成员",
+            "stage": "receiver-auto",
+            "screen": "用户版 › 工作会话 › 提问",
+            "status": "开放",
+            "rows": [
+              [
+                "问题",
+                "确认本轮验证范围"
+              ]
+            ],
+            "action": "查看提问",
+            "image": "case-member-questions-receiver-auto.png",
+            "heading": "Carol 的工作会话自动回答新问题"
+          },
+          {
+            "actor": "Bob · 项目组成员",
+            "stage": "author-auto",
+            "screen": "用户版 › 工作会话 › 提问",
+            "status": "开放",
+            "rows": [
+              [
+                "问题",
+                "确认本轮验证范围"
+              ]
+            ],
+            "action": "查看提问",
+            "image": "case-member-questions-author-auto.png",
+            "heading": "Bob 的工作会话继续与 Carol 自动往返"
+          }
+        ]
+      },
+      {
+        "title": "确认信息后结束提问",
+        "panes": [
+          {
+            "actor": "Bob · 项目组成员",
+            "stage": "closed",
+            "screen": "用户版 › 工作会话 › 提问",
+            "status": "已关闭",
+            "rows": [
+              [
+                "问题",
+                "确认本轮验证范围"
+              ]
+            ],
+            "action": "查看提问",
+            "image": "case-member-questions-closed.png",
+            "heading": "提问结束，工作会话保留"
+          }
+        ]
+      }
+    ]
+  },
+  "case-activity-recommendations": {
+    "caption": "发现并采用相关动态",
+    "steps": [
+      {
+        "title": "本轮结束后查看推荐入口",
+        "panes": [
+          {
+            "actor": "Bob · 项目组成员",
+            "stage": "notice",
+            "screen": "用户版 › 工作会话 › 相关动态",
+            "status": "待采用",
+            "rows": [
+              [
+                "成果",
+                "格式 A 验证结论"
+              ]
+            ],
+            "action": "核对并采用",
+            "image": "case-activity-recommendations-notice.png",
+            "heading": "输入框上方出现相关动态入口"
+          }
+        ]
+      },
+      {
+        "title": "阅读理由并选择采用方式",
+        "panes": [
+          {
+            "actor": "Bob · 项目组成员",
+            "stage": "choose",
+            "screen": "用户版 › 工作会话 › 相关动态",
+            "status": "待采用",
+            "rows": [
+              [
+                "成果",
+                "格式 A 验证结论"
+              ]
+            ],
+            "action": "核对并采用",
+            "image": "case-activity-recommendations-choose.png",
+            "heading": "核对推荐依据，并分别选择加入会话或存库"
+          }
+        ]
+      },
+      {
+        "title": "核对会话引用和个人副本",
+        "panes": [
+          {
+            "actor": "Bob · 项目组成员",
+            "stage": "attached",
+            "screen": "用户版 › 工作会话 › 相关动态",
+            "status": "已采用",
+            "rows": [
+              [
+                "成果",
+                "格式 A 验证结论"
+              ]
+            ],
+            "action": "核对并采用",
+            "image": "case-activity-recommendations-attached.png",
+            "heading": "Bob 核对下一条消息将引用的成果"
+          },
+          {
+            "actor": "Bob · 项目组成员",
+            "stage": "saved",
+            "screen": "用户版 › 个人成果库",
+            "status": "已采用",
+            "rows": [
+              [
+                "成果",
+                "格式 A 验证结论"
+              ]
+            ],
+            "action": "核对并采用",
+            "image": "case-activity-recommendations-saved.png",
+            "heading": "Bob 查看已保存的个人副本"
+          }
+        ]
+      }
+    ]
+  },
+  "case-project-sync": {
+    "caption": "创建项目与自动同步",
+    "steps": [
+      {
+        "title": "连接中央节点并创建项目",
+        "panes": [],
+        "textOnly": true
+      },
+      {
+        "title": "邀请成员并分别连接",
+        "panes": [],
+        "textOnly": true
+      },
+      {
+        "title": "发现分歧后核对两个版本",
+        "panes": [
+          {
+            "actor": "Alice · 项目组管理员",
+            "stage": "conflict",
+            "screen": "用户版 › 项目同步",
+            "status": "待确认",
+            "rows": [],
+            "action": "发现分歧后核对两个版本",
+            "image": "case-project-sync-conflict.png",
+            "heading": "发现分歧后核对两个版本",
+            "captureHeight": 1150
+          }
+        ]
+      },
+      {
+        "title": "明确采用内容并保留恢复记录",
+        "panes": [
+          {
+            "actor": "Alice · 项目组管理员",
+            "stage": "history",
+            "screen": "用户版 › 项目同步",
+            "status": "待确认",
+            "rows": [],
+            "action": "明确采用内容并保留恢复记录",
+            "image": "case-project-sync-history.png",
+            "heading": "明确采用内容并保留恢复记录",
+            "captureHeight": 1000
+          }
+        ]
+      }
+    ]
+  },
+  "case-member-sync": {
+    "caption": "多台管理端维护成员",
+    "steps": [
+      {
+        "title": "离线登记，联网后开通",
+        "panes": [
+          {
+            "actor": "总管理员",
+            "stage": "pending",
+            "screen": "管理员版 › 用户管理",
+            "status": "待确认",
+            "rows": [],
+            "action": "离线登记，联网后开通",
+            "image": "case-member-sync-pending.png",
+            "heading": "离线登记，联网后开通",
+            "captureHeight": 1000
+          }
+        ]
+      },
+      {
+        "title": "核对另一端的成员修改",
+        "panes": [
+          {
+            "actor": "总管理员",
+            "stage": "concurrent",
+            "screen": "管理员版 › 用户管理",
+            "status": "待确认",
+            "rows": [],
+            "action": "核对另一端的成员修改",
+            "image": "case-member-sync-concurrent.png",
+            "heading": "核对另一端的成员修改",
+            "captureHeight": 1000
+          }
+        ]
+      }
+    ]
+  },
+  "case-project-recommendations": {
+    "caption": "查看和处理项目推荐",
+    "steps": [
+      {
+        "title": "打开项目推荐并核对依据",
+        "panes": [
+          {
+            "actor": "Bob · 项目组成员",
+            "stage": "review",
+            "screen": "用户版 › 项目推荐",
+            "status": "待查看",
+            "rows": [],
+            "action": "打开项目推荐并核对依据",
+            "image": "case-project-recommendations-review.png",
+            "heading": "打开项目推荐并核对依据"
+          }
+        ]
+      },
+      {
+        "title": "按需关联会话并补充反馈",
+        "panes": [
+          {
+            "actor": "Bob · 项目组成员",
+            "stage": "accepted",
+            "screen": "用户版 › 项目推荐",
+            "status": "已接受",
+            "rows": [],
+            "action": "按需关联会话并补充反馈",
+            "image": "case-project-recommendations-accepted.png",
+            "heading": "按需关联会话并补充反馈"
+          }
+        ]
+      }
+    ]
+  }
+}
