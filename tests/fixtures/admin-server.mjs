@@ -15,6 +15,7 @@ export async function adminServer() {
       session.on('exec', (accept, _reject, info) => {
         const channel = accept();
         if (info.command === 'id -u') { channel.write('0\n'); channel.exit(0); channel.end(); return; }
+        if (info.command.startsWith(': WORKBENCH_OFFLINE_PROBE;')) { channel.exit(0); channel.end(); return; }
         let buffer = '', programReceived = false;
         const finish = (ok, value, error) => { channel.write(JSON.stringify({ ok, value, error }) + '\n'); channel.exit(ok ? 0 : 1); channel.end(); };
         channel.on('data', data => {

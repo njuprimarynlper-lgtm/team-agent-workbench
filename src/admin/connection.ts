@@ -7,13 +7,14 @@ import type { AdminOperation, AdminProfile, AdminSnapshot, StorageScanRequest, S
 import { storageScanSchema } from './types';
 import { systemUsername } from '../core/account-login';
 import type { MemberDelta } from './member-protocol';
+import { installServerDependencies, offlineNeeded, offlineProbeCommand } from './offline-server';
 
 // Only a fixed, packaged program is executed. Request data (including passwords)
 // travels over encrypted stdin and never becomes command arguments.
 export class AdminConnection {
   private client?: Client; private sudoPassword = ''; private rawReady = false;
   snapshot: AdminSnapshot = { connected: false, verified: false, busy: false };
-  constructor(private scriptPath: string, private changed: () => void) {}
+  constructor(private scriptPath: string, private changed: () => void, private offlineBundle?: string) {}
   disconnect() { this.client?.end(); this.client = undefined; this.sudoPassword = ''; this.rawReady = false; this.snapshot = { profile: this.snapshot.profile, connected: false, verified: false, busy: false }; this.changed(); }
   private async loadCode(includeWorker = true) {
     // Rebuilds can replace the packaged scripts while SSH stays connected.
@@ -51,10 +52,11 @@ export class AdminConnection {
       this.snapshot.profile = { ...profile, fingerprint }; this.rawReady = true;
       // id -u is fixed and runs under the authenticated SSH account.
       const uid = await this.simple('id -u');
-      const probe = await this.execute({ op: 'probe' }, uid.trim() !== '0');
+      this.useSudo = uid.trim() !== '0';
+      if (!profile.teamId && this.offlineBundle) await this.prepareOfflineDependencies(client, this.offlineBundle);
+      const probe = await this.execute({ op: 'probe' }, this.useSudo);
       if (!probe.administrator) throw new Error('服务器未验证管理员权限');
       this.snapshot = { ...this.snapshot, connected: true, verified: true, role: 'administrator', actor: probe.actor, missingCommands: probe.missingCommands, setupIssues: probe.setupIssues, setupNotes: probe.setupNotes, aclBackend: probe.aclBackend, serviceManager: probe.serviceManager };
-      this.useSudo = uid.trim() !== '0';
       this.snapshot.state = await this.execute({ op: 'status' }, this.useSudo);
       if (profile.teamId && profile.teamId !== this.snapshot.state?.teamId) throw new Error('[MEMBER_TEAM] 团队身份已变化，请核对中央节点');
       if (this.snapshot.state?.teamId) this.snapshot.profile!.teamId = this.snapshot.state.teamId;
@@ -69,6 +71,21 @@ export class AdminConnection {
     }
   }
   private useSudo = true;
+  private async prepareOfflineDependencies(client: Client, bundle: string) {
+    const script = await fs.readFile(path.join(bundle, 'install-offline-linux.sh'), 'utf8').catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+      return undefined;
+    });
+    if (!script) return;
+    if (this.client !== client) throw new Error('服务器连接已改变，请重新连接');
+    const installer = script.replace(/\r\n/g, '\n');
+    const probe = await this.simple(offlineProbeCommand(installer));
+    if (!probe.split(/\r?\n/).includes(offlineNeeded)) return;
+    if (this.client !== client) throw new Error('服务器连接已改变，请重新连接');
+    this.snapshot.preparingEnvironment = true; this.changed();
+    try { await installServerDependencies(client, bundle, installer, this.useSudo ? this.sudoPassword : undefined); }
+    finally { this.snapshot.preparingEnvironment = false; this.changed(); }
+  }
   private simple(command: string) {
     return new Promise<string>((resolve, reject) => {
       let channel: ClientChannel | undefined;

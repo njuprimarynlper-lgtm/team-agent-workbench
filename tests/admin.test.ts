@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import os from 'node:os';
-import { generateKeyPairSync } from 'node:crypto';
+import { createHash, generateKeyPairSync } from 'node:crypto';
 import { Server, utils } from 'ssh2';
 import { AdminConnection } from '../src/admin/connection';
 import { adminOperationSchema, adminProfileSchema, adminConnectSchema } from '../src/admin/types';
@@ -48,10 +48,43 @@ test('environment preparation works before initialization and preserves administ
   } finally { remote.disconnect(); await f.close(); }
 });
 
+test('first admin connection uploads missing dependencies after sudo and retries safely after an install failure', async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'workbench-offline-admin-'));
+  const f = await fixture('sudo'), phases: boolean[] = [];
+  const remote = new AdminConnection(path.resolve('server/admin.py'), () => phases.push(!!remote.snapshot.preparingEnvironment), directory);
+  const archive = Buffer.alloc(160 * 1024, 0xe3);
+  const profile = { host: '127.0.0.1', port: f.port, username: 'admin', root: '/srv/teamspace', fingerprint: '' };
+  try {
+    await fs.copyFile('install-offline-linux.sh', path.join(directory, 'install-offline-linux.sh'));
+    await fs.writeFile(path.join(directory, 'apt-packages.tar.gz'), archive);
+    await fs.writeFile(path.join(directory, 'SHA256SUMS'), `${createHash('sha256').update(archive).digest('hex')}  apt-packages.tar.gz\n`);
+    f.control.needsOffline = f.control.failOffline = true;
+    await assert.rejects(remote.connect(profile, 'login-secret', 'sudo-secret', async () => true), /离线依赖安装未完成/);
+    assert.equal(remote.snapshot.connected, false);
+    assert.equal(f.requests.length, 0);
+    assert.deepEqual(f.uploads, [archive]);
+    assert(phases.includes(true));
+
+    f.control.failOffline = false;
+    await remote.connect(profile, 'login-secret', 'sudo-secret', async () => true);
+    assert.equal(remote.snapshot.verified, true);
+    assert.deepEqual(f.uploads, [archive, archive]);
+    assert.deepEqual(f.requests.map(request => request.op), ['probe', 'status']);
+    assert(f.commands.every(command => !command.includes('sudo-secret')));
+
+    await remote.connect(profile, 'login-secret', 'sudo-secret', async () => true);
+    assert.equal(f.uploads.length, 2, 'an already prepared server does not receive the archive again');
+  } finally {
+    remote.disconnect(); await f.close();
+    assert.equal(await fs.realpath(path.dirname(directory)), await fs.realpath(os.tmpdir()));
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
 async function fixture(role: 'root' | 'sudo' | 'project', writableManifest = false, alias = 'worker', login?: string) {
-  const requests: any[] = [], commands: string[] = [], clients: any[] = [], programs: string[] = [];
+  const requests: any[] = [], commands: string[] = [], clients: any[] = [], programs: string[] = [], uploads: Buffer[] = [];
   const state: any = { initialized: true, users: {}, groups: {}, sftpConfigured: true, storageVersion: 1 };
-  const control = { failNext: false, holdStorage: false, startupError: '', authenticationAttempts: 0, missingCommands: [] as string[], setupIssues: [] as string[] };
+  const control = { failNext: false, holdStorage: false, startupError: '', authenticationAttempts: 0, missingCommands: [] as string[], setupIssues: [] as string[], needsOffline: false, failOffline: false };
   const server = new Server({ hostKeys: [key] }, client => {
     clients.push(client); client.on('error', () => {});
     client.on('authentication', context => { if (context.method === 'password') control.authenticationAttempts++; context.method === 'password' && context.password === 'login-secret' && (!login || context.username === login) ? context.accept() : context.reject(); });
@@ -69,7 +102,33 @@ async function fixture(role: 'root' | 'sudo' | 'project', writableManifest = fal
       session.on('exec', (accept, _reject, info) => {
         commands.push(info.command); const channel = accept();
         if (info.command === 'id -u') { channel.write(role === 'root' ? '0\n' : '1001\n'); channel.exit(0); channel.end(); return; }
+        if (info.command.startsWith(': WORKBENCH_OFFLINE_PROBE;')) {
+          if (control.needsOffline) channel.write('WORKBENCH_OFFLINE_NEEDED\n');
+          channel.exit(0); channel.end(); return;
+        }
         if (role === 'project') { channel.stderr.write('not in sudoers'); channel.exit(1); channel.end(); return; }
+        if (info.command.includes('WORKBENCH_OFFLINE_UPLOAD')) {
+          const chunks: Buffer[] = [];
+          let authorized = role === 'root', pending = '';
+          const ready = () => { channel.write('WORKBENCH_OFFLINE_'); channel.write('UPLOAD\n'); };
+          channel.on('data', (data: Buffer) => {
+            if (authorized) { chunks.push(data); return; }
+            pending += data.toString();
+            if (!pending.includes('\n')) return;
+            assert.equal(pending, 'sudo-secret\n');
+            authorized = true; ready();
+          });
+          channel.on('end', () => {
+            assert(authorized);
+            uploads.push(Buffer.concat(chunks));
+            if (control.failOffline) channel.stderr.write('fixture package install failed');
+            else control.needsOffline = false;
+            channel.exit(control.failOffline ? 1 : 0); channel.end();
+          });
+          if (authorized) ready();
+          else { channel.stderr.write('WORKBENCH_'); channel.stderr.write('SUDO'); }
+          return;
+        }
         assert.match(info.command, /WORKBENCH_CODE_READY/); assert(info.command.length < 500);
         let buffer = '', authorized = role === 'root', programReceived = false;
         channel.on('data', (data: Buffer) => {
@@ -109,7 +168,7 @@ async function fixture(role: 'root' | 'sudo' | 'project', writableManifest = fal
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const address = server.address() as { port: number };
-  return { requests, commands, programs, control, state, port: address.port, close: async () => { clients.forEach(c => c.end()); await new Promise<void>(r => server.close(() => r())); } };
+  return { requests, commands, programs, uploads, control, state, port: address.port, close: async () => { clients.forEach(c => c.end()); await new Promise<void>(r => server.close(() => r())); } };
 }
 
 test('server update uploads current worker files after a rebuild without reconnecting', async () => {

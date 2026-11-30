@@ -21,6 +21,18 @@ async function copyDependency(name, dest, sourceRequire = require, seen = new Se
   await cp(dir, path.join(dest, 'node_modules', name), { recursive: true });
   for (const dependency of Object.keys(pkg.dependencies || {})) await copyDependency(dependency, dest, createRequire(jsonPath), seen);
 }
+async function offlineServerAssets() {
+  const bundle = 'src/offline/ubuntu-22.04-amd64/';
+  const archive = await readFile(bundle + 'apt-packages.tar.gz').catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (!archive) return {};
+  return {
+    'apt-packages.tar.gz': archive,
+    SHA256SUMS: await readFile(bundle + 'SHA256SUMS'),
+    'install-offline-linux.sh': await readFile('install-offline-linux.sh'),
+  };
+}
 for (const edition of ['user', 'admin']) {
   const out = path.join(outputRoot, edition); await mkdir(out, { recursive: true });
   const preload = await build({ entryPoints: [edition === 'user' ? 'src/main/preload.ts' : 'src/admin/preload.ts'], outfile: out + '/preload.cjs', write: false, bundle: true, platform: 'node', format: 'cjs', external: ['electron'], target: 'node22' });
@@ -43,7 +55,8 @@ for (const edition of ['user', 'admin']) {
     const worker = await build({ entryPoints: ['src/admin/egress-worker.ts'], outfile: out + '/egress-worker.cjs', write: false, bundle: true, platform: 'node', format: 'cjs', target: 'node22' });
     files['egress-worker.cjs'] = worker.outputFiles[0].contents;
   }
-  const assets = await publishRuntimeAssets(out, files);
+  const offline = edition === 'admin' ? await offlineServerAssets() : {};
+  const assets = await publishRuntimeAssets(out, { ...files, ...offline });
   const main = await build({ entryPoints: [edition === 'user' ? 'src/main/index.ts' : 'src/admin/main.ts'], outfile: out + '/main.cjs', write: false, bundle: true, platform: 'node', format: 'cjs', target: 'node22', external: ['electron', 'ssh2', 'original-fs'], sourcemap: false, define: { __WORKBENCH_ASSETS__: JSON.stringify(assets) } });
   if (edition === 'admin') { await copyFile('server/acl_support.py', out + '/acl_support.py'); await copyFile('server/group_ops.py', out + '/group_ops.py'); await copyFile('server/admin.py', out + '/admin.py'); await copyFile('server/content.py', out + '/content.py'); }
   await copyDependency('ssh2', out);

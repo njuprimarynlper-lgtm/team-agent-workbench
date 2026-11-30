@@ -5,3 +5,7 @@
 *.ts text eol=lf
 *.tsx text eol=lf
 *.json text eol=lf
+src/offline/windows-x64/electron-v44.3.0-win32-x64.zip filter=lfs diff=lfs merge=lfs -text
+src/offline/windows-x64/npm-cache.tar.gz filter=lfs diff=lfs merge=lfs -text
+src/offline/ubuntu-22.04-amd64/apt-packages.tar.gz filter=lfs diff=lfs merge=lfs -text
+src/offline/windows-x64/node-v24.21.0-win-x64.zip filter=lfs diff=lfs merge=lfs -text
