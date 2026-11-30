@@ -3,6 +3,8 @@ import { failureError } from '../shared/user-failure';
 import { WebSocket, type ClientOptions } from 'ws';
 import type { AgentRpc, RpcMessage } from './rpc';
 
+export const localCodexPayloadLimit = 80 * 1024 * 1024;
+
 // Disconnecting a client must never terminate the shared native backend.
 export class WebSocketRpc extends EventEmitter implements AgentRpc {
   pauseEvents(paused: boolean) { if (paused) this.socket?.pause(); else this.socket?.resume(); }

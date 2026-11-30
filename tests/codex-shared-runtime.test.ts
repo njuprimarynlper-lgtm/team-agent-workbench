@@ -13,6 +13,8 @@ class FixtureRpc extends EventEmitter implements AgentRpc {
   calls: { method: string; params: any }[] = [];
   reads = 0;
   onRead?: () => Promise<any>;
+  onTurns?: (params: any) => Promise<any>;
+  onItems?: (params: any) => Promise<any>;
   onResume?: () => void;
   policy: any = { approvalPolicy: 'never', sandbox: { type: 'dangerFullAccess' } };
   async request(method: string, params?: any) {
@@ -20,6 +22,8 @@ class FixtureRpc extends EventEmitter implements AgentRpc {
     if (method === 'configRequirements/read') return { requirements: null };
     if (method === 'account/read') return { requiresOpenaiAuth: false };
     if (method === 'thread/read') { this.reads++; return this.onRead?.() || { thread: this.thread('idle') }; }
+    if (method === 'thread/turns/list') return this.onTurns?.(params) || { data: [] };
+    if (method === 'thread/items/list') return this.onItems?.(params) || { data: [] };
     if (method === 'thread/resume') { this.onResume?.(); return { thread: this.thread('active'), ...this.policy }; }
     if (method === 'turn/start') { this.policy = { approvalPolicy: params.approvalPolicy, approvalsReviewer: params.approvalsReviewer, sandbox: params.sandboxPolicy }; return { turn: { id: 'turn' } }; }
     return {};
@@ -41,13 +45,15 @@ function setup() {
 test('joining mid-turn hydrates a prefix, replays authoritative completion, and excludes other threads', async () => {
   const f = setup();
   f.rpc.onResume = () => f.emit('item/agentMessage/delta', { threadId: 'other', itemId: 'foreign', delta: 'must not appear' });
-  f.rpc.onRead = async () => {
+  f.rpc.onTurns = async () => ({ data: [{ id: 'turn', status: 'inProgress' }] });
+  f.rpc.onRead = async () => ({ thread: f.rpc.thread('active') });
+  f.rpc.onItems = async () => {
     f.emit('item/agentMessage/delta', { threadId: 'thread', turnId: 'turn', itemId: 'reply', delta: 'tail' });
     f.emit('item/completed', { threadId: 'thread', turnId: 'turn', item: { id: 'reply', type: 'agentMessage', text: 'prefix tail' } });
     f.emit('turn/completed', { threadId: 'thread', turn: { id: 'turn' } });
-    return { thread: { ...f.rpc.thread('active'), turns: [{ items: [{ id: 'reply', type: 'agentMessage', text: 'prefix ' }] }] } };
+    return { data: [{ turnId: 'turn', item: { id: 'reply', type: 'agentMessage', text: 'prefix ' } }] };
   };
-  try { await f.runtime.ensureStarted(); assert.deepEqual(f.session.messages.map(m => m.text), ['prefix tail']); assert.equal(f.session.status, 'idle'); assert.equal(f.session.desktopSyncPending, false); }
+  try { await f.runtime.ensureStarted(); assert.deepEqual(f.session.messages.map(m => m.text), ['prefix tail']); assert.equal(f.session.status, 'idle'); }
   finally { await f.runtime.close(); }
 });
 
@@ -85,6 +91,101 @@ test('an idle authoritative snapshot releases a joined turn even if its completi
   const f = setup();
   try { await f.runtime.ensureStarted(); assert.equal(f.session.status, 'idle'); assert.equal(f.session.desktopSyncPending, false); }
   finally { await f.runtime.close(); }
+});
+
+test('desktop resume paginates over 8 MiB and only reloads turns beyond the persisted checkpoint', async () => {
+  const history = Array.from({ length: 27 }, (_, turn) => ({
+    id: 'turn-' + turn, status: 'completed',
+    items: Array.from({ length: turn < 9 ? 13 : 12 }, (_, item) => ({
+      id: `item-${turn}-${item}`, type: 'agentMessage', text: 'x'.repeat(29 * 1024),
+    })),
+  }));
+  const size = Buffer.byteLength(JSON.stringify(history));
+  assert(size > 8 * 1024 * 1024);
+  assert.equal(history.flatMap(turn => turn.items).length, 333);
+  const configure = (f: ReturnType<typeof setup>) => {
+    f.rpc.onTurns = async ({ cursor, itemsView }) => {
+      assert.equal(itemsView, 'notLoaded');
+      const start = Number(cursor || 0), rows = [...history].reverse().slice(start, start + 5);
+      return { data: rows.map(({ id, status }) => ({ id, status })), nextCursor: start + 5 < history.length ? String(start + 5) : null };
+    };
+    f.rpc.onItems = async ({ cursor, turnId, limit }) => {
+      assert.equal(limit, 1);
+      const { items } = history.find(turn => turn.id === turnId)!;
+      const index = Number(cursor || 0);
+      return { data: [{ turnId, item: items[index] }], nextCursor: index + 1 < items.length ? String(index + 1) : null };
+    };
+  };
+  const checkTransport = (f: ReturnType<typeof setup>) => {
+    assert.equal(f.rpc.calls.find(call => call.method === 'thread/resume')?.params.excludeTurns, true);
+    assert(f.rpc.calls.filter(call => call.method === 'thread/read').every(call => call.params.includeTurns === false));
+    assert(!f.rpc.calls.some(call => call.method === 'turn/start'));
+  };
+  const initial = setup(); configure(initial);
+  try {
+    await initial.runtime.ensureStarted();
+    checkTransport(initial);
+    assert.equal(initial.session.desktopSyncPending, false);
+    assert.equal(initial.session.messages.length, 333);
+    assert.equal(initial.session.messages[0].id, 'item-0-0');
+    assert.equal(initial.session.messages.at(-1)?.nativeTurnId, 'turn-26');
+    assert.equal(initial.session.codexHistoryCheckpoint?.completedTurnIds.length, 27);
+    const resumed = setup();
+    const localReceipt = { id: 'local', role: 'user' as const, text: '本机输入', createdAt: 'now' };
+    resumed.session.messages = [...initial.session.messages, localReceipt];
+    resumed.session.codexHistoryCheckpoint = initial.session.codexHistoryCheckpoint;
+    history.splice(-1, 1, { id: 'edited-turn', status: 'completed', items: [{ id: 'edited', type: 'agentMessage', text: '回退后的新回复' }] });
+    configure(resumed);
+    try {
+      await resumed.runtime.ensureStarted();
+      checkTransport(resumed);
+      const readTurns = new Set(resumed.rpc.calls.filter(call => call.method === 'thread/items/list').map(call => call.params.turnId));
+      assert.deepEqual([...readTurns], ['edited-turn', 'turn-25']);
+      assert.equal(resumed.session.messages.some(message => message.nativeTurnId === 'turn-26'), false);
+      assert(resumed.session.messages.includes(localReceipt));
+      assert.equal(resumed.session.messages.find(message => message.id === 'edited')?.text, '回退后的新回复');
+      assert.equal(resumed.session.codexHistoryCheckpoint?.completedTurnIds.at(-1), 'edited-turn');
+    } finally { await resumed.runtime.close(); }
+  } finally { await initial.runtime.close(); }
+});
+
+test('older desktop app servers fall back to one complete turn per page when item pagination is unsupported', async () => {
+  const f = setup();
+  f.rpc.onTurns = async ({ itemsView, limit }) => {
+    if (itemsView === 'full') assert.equal(limit, 1);
+    return { data: [{ id: 'turn', status: 'completed', itemsView,
+      items: itemsView === 'full' ? [{ id: 'reply', type: 'agentMessage', text: '上一轮回复' }] : [] }] };
+  };
+  f.rpc.onItems = async () => { throw Object.assign(new Error('method not found'), { code: -32601 }); };
+  try {
+    await f.runtime.ensureStarted();
+    assert.equal(f.session.messages[0]?.text, '上一轮回复');
+    assert(f.rpc.calls.filter(call => call.method === 'thread/read').every(call => call.params.includeTurns === false));
+  } finally { await f.runtime.close(); }
+});
+
+test('an in-progress turn reloads only items after its confirmed prefix on the next poll', async () => {
+  const f = setup();
+  let complete = false;
+  f.rpc.onTurns = async () => ({ data: [{ id: 'turn', status: complete ? 'completed' : 'inProgress' }] });
+  f.rpc.onRead = async () => ({ thread: f.rpc.thread(complete ? 'idle' : 'active') });
+  f.rpc.onItems = async ({ cursor, turnId }) => {
+    if (!cursor) return { data: [{ turnId, completedAtMs: 1000, item: { id: 'input', type: 'userMessage', content: [{ type: 'text', text: '原始输入' }] } }], nextCursor: 'after-input' };
+    if (complete) assert.deepEqual(cursor, { type: 'item', itemId: 'input' });
+    return { data: [{ turnId, item: { id: 'reply', type: 'agentMessage', text: complete ? '最终回复' : '仍在生成' } }] };
+  };
+  try {
+    await f.runtime.ensureStarted();
+    assert.deepEqual(f.session.messages.map(message => message.text), ['原始输入', '仍在生成']);
+    assert.deepEqual(f.session.codexHistoryCheckpoint?.completedTurnIds, []);
+    complete = true;
+    const deadline = Date.now() + 3000;
+    while (f.session.desktopSyncPending && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25));
+    assert.equal(f.session.desktopSyncPending, false);
+    assert.deepEqual(f.session.messages.map(message => message.text), ['原始输入', '最终回复']);
+    assert.deepEqual(f.session.codexHistoryCheckpoint?.completedTurnIds, ['turn']);
+    assert.equal(f.rpc.calls.filter(call => call.method === 'thread/items/list' && !call.params.cursor).length, 1);
+  } finally { await f.runtime.close(); }
 });
 
 test('compressed desktop rollouts resume by ID, validate the logical path and preserve the actual transcript source', async () => {
@@ -148,7 +249,7 @@ test('idle native forks recover missing projections without recapturing a later 
   const f = setup(), request = f.rpc.request.bind(f.rpc);
   let ready = false, forks = 0, captures = 0;
   f.rpc.request = async (method, params) => {
-    if (method === 'thread/turns/list') { ready = true; return { data: [] }; }
+    if (method === 'thread/turns/list' && params.limit === 1) { ready = true; return { data: [] }; }
     if (method === 'thread/fork') {
       forks++;
       if (!ready) throw Error('failed to prepare paginated fork: missing projection state for paginated thread thread');
@@ -168,7 +269,7 @@ test('parent starting a new turn during fork repair cancels retry even if that t
   const f = setup(), request = f.rpc.request.bind(f.rpc);
   let forks = 0;
   f.rpc.request = async (method, params) => {
-    if (method === 'thread/turns/list') {
+    if (method === 'thread/turns/list' && params.limit === 1) {
       f.emit('turn/started', { threadId: 'thread', turn: { id: 'new-turn' } });
       f.emit('turn/completed', { threadId: 'thread', turn: { id: 'new-turn' } });
       return { data: [] };

@@ -1353,7 +1353,9 @@ export class Workbench {
     if (this.closing || s.closedAt || epoch !== this.accountRevision) { await remoteRpc?.close(); throw new Error('会话或账号已改变，未启动 CLI'); }
     if (s.codexPrivateFork) await this.store.save();
     const runtimeRoute = s.networkRoute;
-    const hooks = { changed: () => { this.observeWorkflow(s); this.changedSession(s.id); }, messageChanged: (messageId?: string) => { this.observeWorkflow(s); this.changedMessage(s.id, messageId); }, event: (value: unknown) => this.event(s.id, value), diagnostic: (error: unknown) => logsFor(this.store.root).record('diagnostic', 'cli.exited', accountLogScope(this.store.root, { sessionId: s.id, projectId: s.binding?.project.id, provider: s.provider }), { level: 'error', detail: error instanceof Error ? error.message : String(error), stack: error instanceof Error ? error.stack : undefined }), done: () => {
+    const hooks = { changed: () => { this.observeWorkflow(s); this.changedSession(s.id); }, messageChanged: (messageId?: string) => { this.observeWorkflow(s); this.changedMessage(s.id, messageId); },
+      historyChanged: (ids: string[]) => this.changedMessage(s.id, ids),
+      event: (value: unknown) => this.event(s.id, value), diagnostic: (error: unknown) => logsFor(this.store.root).record('diagnostic', 'cli.exited', accountLogScope(this.store.root, { sessionId: s.id, projectId: s.binding?.project.id, provider: s.provider }), { level: 'error', detail: error instanceof Error ? error.message : String(error), stack: error instanceof Error ? error.stack : undefined }), done: () => {
       const logger = logsFor(this.store.root), timing = this.observedTurns.get(s.id);
       logger.record('workflow', 'session.turn.completed', accountLogScope(this.store.root, { operationId: timing?.operationId, sessionId: s.id, projectId: s.binding?.project.id, provider: s.provider, route: runtimeRoute, origin: s.scheduledRun?.managed || s.purpose !== 'work' ? 'background' : 'ai' }), { outcome: s.error ? 'failed' : s.stoppedAt ? 'canceled' : 'succeeded', durationMs: timing ? performance.now() - timing.started : undefined });
       for (const [phase, durationMs] of Object.entries(s.turnTimings?.at(-1)?.durations || {})) logger.record('workflow', 'session.phase.total', accountLogScope(this.store.root, { operationId: timing?.operationId, sessionId: s.id, projectId: s.binding?.project.id, provider: s.provider, origin: 'ai' }), { code: phase, durationMs, outcome: s.turnTimings?.at(-1)?.partial ? 'partial' : 'observed' });
@@ -1834,13 +1836,13 @@ export class Workbench {
   }
   changed = () => { if (this.closing) return; this.backgroundRecordChangeVersion++; this.broadcast(); if (!this.timer) this.timer = setTimeout(() => { this.timer = undefined; void this.persistBackgroundRecords('full'); }, 200); };
   private changedSession(id: string) { this.changedMessage(id); this.broadcast(); }
-  private changedMessage(id: string, messageId?: string) {
+  private changedMessage(id: string, messageId?: string | string[]) {
     if (this.closing) return;
     const session = this.store.sessions.find(item => item.id === id);
     if (!session) return;
     this.backgroundRecordChangeVersion++;
     if (!this.store.recordSessionDelta(id, messageId)) { this.changed(); return; }
-    if (this.emitSessionDelta) this.emitSessionDelta(session, messageId); else this.broadcast();
+    if (this.emitSessionDelta && !Array.isArray(messageId)) this.emitSessionDelta(session, messageId); else this.broadcast();
     if (!this.deltaTimer) this.deltaTimer = setTimeout(() => { this.deltaTimer = undefined; void this.persistBackgroundRecords('delta'); }, 200);
   }
   session(id: string) { this.assertAccountReady(); if (this.movingIds.has(id)) throw new Error('会话正在迁移，请稍候'); const s = this.store.sessions.find(x => x.id === id); if (s?.binding && this.linkingProjects.has(s.binding.project.id)) throw new Error('项目正在迁移，请稍候'); if (!s || !this.ownsLocal(s.binding)) throw new Error('会话不存在或不属于当前账号，请切回原账号'); return s; }
@@ -2921,11 +2923,19 @@ export class Workbench {
       if (changed && persist) { await this.store.save(); this.broadcast(); }
       return changed;
     }
+    const paginated = () => !!(session.codexDesktop && session.nativeId && session.codexHistoryCheckpoint?.threadId === session.nativeId);
     if (!session.nativeLive || !session.nativePath || this.nativeTranscriptBlocked(session)) return false;
+    if (paginated()) {
+      // The raw file reader keeps a clipped view and cannot replace the
+      // paginated transcript while preserving its confirmed turn boundary.
+      const runtime = this.runtimes.get(session.id);
+      if (runtime instanceof AgentRuntime) runtime.refreshLocalCodexHistory();
+      return false;
+    }
     if (session.provider !== 'codex' && session.provider !== 'cursor') return false;
     if (!nativeRecordAllowed(session.provider, session.nativePath)) throw new Error(session.provider === 'codex' ? 'Codex 关联只能读取 Codex 自己的会话记录' : 'Cursor 关联只能读取 Cursor 自己的会话记录');
     const parsed = session.provider === 'codex' ? await readCodexTranscript(session.nativePath) : readCursorTranscript(session.nativePath);
-    if (this.nativeTranscriptBlocked(session) || this.store.sessions.some(item => item.id === session.id && item !== session)) return false;
+    if (paginated() || this.nativeTranscriptBlocked(session) || this.store.sessions.some(item => item.id === session.id && item !== session)) return false;
     const next = applyNativeTranscript(session.messages, parsed).map(message => ({ ...message }));
     migrateSessionContext({ ...session, messages: next });
     if (!nativeTranscriptChanged(session.messages, next)) return false;

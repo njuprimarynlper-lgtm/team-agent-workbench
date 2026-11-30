@@ -144,6 +144,27 @@ test('a delta queued after a checkpoint preserves later output', async t => {
   assert.equal(reopened.sessions[0].messages[0].text, '后续输出');
 });
 
+test('desktop reconciliation persists the recovered message order and checkpoint in the same overlay', async t => {
+  const store = await fixture(t), active = session();
+  const old = { id: randomUUID(), role: 'assistant' as const, text: '旧轮次', createdAt: active.createdAt };
+  const kept = { ...old, id: randomUUID(), text: '本机记录' };
+  active.messages = [kept, old]; store.sessions = [active]; await store.save();
+  const originalIndex = await fs.readFile(path.join(store.root, 'sessions.json'), 'utf8');
+  const recovered = { ...old, id: randomUUID(), text: '回退后的新回复', nativeTurnId: 'new-turn' };
+  active.messages = [recovered, kept];
+  active.codexHistoryCheckpoint = { threadId: 'thread', completedTurnIds: ['new-turn'] };
+  store.recordSessionDelta(active.id, [recovered.id]);
+  await store.saveSessionDeltas();
+  assert.equal(await fs.readFile(path.join(store.root, 'sessions.json'), 'utf8'), originalIndex);
+  const reopened = new Store(store.root); await reopened.init();
+  assert.deepEqual(reopened.sessions[0].messages, [recovered, kept]);
+  assert.deepEqual(reopened.sessions[0].codexHistoryCheckpoint, active.codexHistoryCheckpoint);
+  reopened.sessions[0].messages.push(old);
+  reopened.recordSessionDelta(active.id, old.id); await reopened.saveSessionDeltas();
+  const again = new Store(store.root); await again.init();
+  assert.deepEqual(again.sessions[0].messages, [recovered, kept, old]);
+});
+
 test('a stale Store cannot erase another instance’s newer message overlay', async t => {
   const store = await fixture(t), active = session();
   active.messages.push({ id: randomUUID(), role: 'assistant', text: '原文', createdAt: active.createdAt });

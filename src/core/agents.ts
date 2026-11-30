@@ -5,11 +5,11 @@ import type { AgentCapabilityCatalog, AgentCapabilityKind, AgentCapabilityOption
 import { assistantMessagePhase } from '../shared/message-phase';
 import { CapabilityCache } from './capability-cache';
 import { JsonRpc, type AgentRpc, type RpcMessage } from './rpc';
-import { WebSocketRpc } from './websocket-rpc';
+import { localCodexPayloadLimit, WebSocketRpc } from './websocket-rpc';
 import { cursorNetworkEnvironment } from './cursor-network';
 import { applyCursorReasoningEffort, cursorClientCapabilities, cursorRequestError } from './cursor-models';
 import { userFailure } from '../shared/user-failure';
-import { mergeSharedThread } from './codex-live-thread';
+import { mergeLocalCodexHistory, mergeSharedThread, readLocalCodexHistory, type CodexHistoryUpdate } from './codex-live-thread';
 import { codexForkError, forkCodexHistory } from './codex-fork';
 import { CodexSideRpc, sideConversationInstructions } from './codex-side-rpc';
 import { CursorNativeRpc, mergeCursorNativeMessages, type CursorNativeSnapshot } from './cursor-native-rpc';
@@ -30,7 +30,7 @@ import { TurnTimingTracker } from './turn-timing';
 import { createCodexRequestGuard, type CodexRequestGuard, type GuardRequestSize } from './codex-request-guard';
 import { CodexAutoCompaction } from './codex-auto-compaction';
 import { capacityFallbackModel, isCodexCapacityError, type CodexSubmission } from './codex-capacity';
-export interface AgentHooks { diagnostic?: (error: unknown) => void; changed: () => void; messageChanged?: (id?: string) => void; event: (value: unknown) => void; done: () => void; authFailed?: (error: unknown) => void; needsApproval?: (kind: 'question' | 'approval') => void; connectionChanged?: (value: CliConnection) => void; }
+export interface AgentHooks { diagnostic?: (error: unknown) => void; changed: () => void; messageChanged?: (id?: string) => void; historyChanged?: (ids: string[]) => void; event: (value: unknown) => void; done: () => void; authFailed?: (error: unknown) => void; needsApproval?: (kind: 'question' | 'approval') => void; connectionChanged?: (value: CliConnection) => void; }
 const now = () => new Date().toISOString();
 export const nativeRolloutForkError = 'Codex 没有继续写原来的会话文件，已停止，避免变成两份。';
 export function clearStoppedNativeFork(session: AgentSession) {
@@ -57,6 +57,9 @@ export class AgentRuntime {
   private hydratingShared = false;
   private earlySharedEvents: RpcMessage[] = [];
   private sharedRefresh?: ReturnType<typeof setTimeout>;
+  private sharedRefreshInFlight = false;
+  private sharedHistoryReverted = false;
+  private sharedActiveHistory?: CodexHistoryUpdate['activeHistory'];
   private sharedRevision = 0;
   private steering = false;
   private authBridge?: CodexAuthBridge;
@@ -94,6 +97,7 @@ export class AgentRuntime {
   private retiredCodexTurns = new Set<string>();
   private uncertainCodexTurn?: { id?: string };
   private get sharedCodex() { return !!this.storage?.sharedEndpoint || !!this.session.codexRemote; }
+  private get localCodexHistory() { return !!this.storage?.sharedEndpoint && !this.session.codexRemote; }
   private get executionCwd() { return this.session.codexRemote?.cwd || this.session.cwd; }
   constructor(readonly session: AgentSession, executable: string, private hooks: AgentHooks, private storage?: CodexStorage, private networkEnv: NodeJS.ProcessEnv = {}, remoteRpc?: AgentRpc, borrowedConnection = false, requestGuardEnabled = false, private guardCertificateFile?: () => string) {
     if (session.codexRemote && !remoteRpc) throw new Error('远程 Codex 原生连接尚未准备好，未启动本机 CLI');
@@ -115,7 +119,7 @@ export class AgentRuntime {
       '-c', 'model_providers.workbench_guard_openai.name=OpenAI', '-c', 'model_providers.workbench_guard_openai.base_url=http://127.0.0.1',
       '-c', 'model_providers.workbench_guard_openai.wire_api=responses', '-c', 'model_providers.workbench_guard_openai.requires_openai_auth=true',
       '-c', 'model_providers.workbench_guard_openai.supports_websockets=false'] : [];
-    this.rpc = remoteRpc || (session.cursorNative ? new CursorNativeRpc(session) : storage?.sharedEndpoint ? new WebSocketRpc(storage.sharedEndpoint) : new JsonRpc(executable, session.provider === 'codex' ? [...(storage?.args || ['app-server']), ...legacyGuardArgs] : cursorPermissionArgs(session), session.cwd, session.provider === 'cursor', session.provider === 'cursor' ? cursorNetworkEnvironment(cliEnv) : cliEnv));
+    this.rpc = remoteRpc || (session.cursorNative ? new CursorNativeRpc(session) : storage?.sharedEndpoint ? new WebSocketRpc(storage.sharedEndpoint, { maxPayload: localCodexPayloadLimit }) : new JsonRpc(executable, session.provider === 'codex' ? [...(storage?.args || ['app-server']), ...legacyGuardArgs] : cursorPermissionArgs(session), session.cwd, session.provider === 'cursor', session.provider === 'cursor' ? cursorNetworkEnvironment(cliEnv) : cliEnv));
     if (session.provider === 'codex' && storage && !storage.sharedEndpoint && !borrowedConnection) this.authBridge = new CodexAuthBridge(executable, session.cwd, storage.sourceHome, networkEnv);
     if (storage && (this.authBridge || storage.sharedEndpoint || borrowedConnection)) this.mcp = new CodexMcp(this.rpc, storage, (method, params) => this.authBridge ? this.authBridge.configuration(method, params) : this.rpc.request(method, params), () => this.initialized ? session.nativeId : undefined);
     if (borrowedConnection) this.codexConnected = true;
@@ -147,13 +151,14 @@ export class AgentRuntime {
     if (this.cursorProvisionalId && this.session.nativeId === this.cursorProvisionalId) this.session.nativeId = undefined;
     this.cursorProvisionalId = undefined;
   }
-  private message(id: string, role: Message['role'], text: string, append = false, metadata: Pick<Message, 'userText' | 'context' | 'phase'> = {}) {
+  private message(id: string, role: Message['role'], text: string, append = false, metadata: Pick<Message, 'userText' | 'context' | 'phase' | 'nativeTurnId'> = {}) {
     const existing = this.session.messages.find(x => x.id === id || this.sharedCodex && (x.nativeItemId === id || x.id === 'native:' + id));
     if (existing) {
       existing.text = append ? existing.text + text : text;
       if (metadata.userText !== undefined) existing.userText = metadata.userText;
       if (metadata.context) existing.context = metadata.context;
       if (metadata.phase) existing.phase = metadata.phase;
+      if (metadata.nativeTurnId) existing.nativeTurnId = metadata.nativeTurnId;
     }
     else this.session.messages.push({ id, role, text, createdAt: now(), ...metadata });
     const message = existing || this.session.messages.at(-1)!;
@@ -343,7 +348,7 @@ export class AgentRuntime {
       // filename (or a stale logical spelling) can be rejected by App Server.
       // Verify both identity and logical path against the result below.
       const compressedResume = !!resumePath && codexRolloutPath(resumePath) !== resumePath;
-      const resume = { ...params, threadId: expectedId, ...(resumePath && !compressedResume ? { path: resumePath } : {}) };
+      const resume = { ...params, threadId: expectedId, ...(this.localCodexHistory ? { excludeTurns: true } : {}), ...(resumePath && !compressedResume ? { path: resumePath } : {}) };
       let result;
       try { result = expectedId ? await this.rpc.request('thread/resume', resume) : await this.rpc.request('thread/start', params); }
       catch (error) {
@@ -404,11 +409,23 @@ export class AgentRuntime {
       if (typeof result.model === 'string' && result.model) s.resolvedModel = result.model;
       if (this.sharedCodex && result.thread?.status?.type === 'active') { this.turnActive = true; this.sharedTurnOwned = false; }
       if (this.sharedCodex) {
-        s.messages = mergeSharedThread(s.messages, result.thread);
         let thread = result.thread;
         let snapshotFailed = false;
-        try { thread = (await this.rpc.request('thread/read', { threadId: s.nativeId, includeTurns: true }, 15000)).thread; s.messages = mergeSharedThread(s.messages, thread); }
-        catch { snapshotFailed = true; }
+        if (this.localCodexHistory) {
+          try {
+            const update = await this.readLocalHistory();
+            if (update) {
+              this.applyLocalHistory(update);
+              thread = { status: { type: update.status }, turns: update.turns };
+            } else snapshotFailed = true;
+          } catch (error) { snapshotFailed = true; this.hooks.diagnostic?.(error); }
+        } else {
+          s.messages = mergeSharedThread(s.messages, result.thread);
+          try { thread = (await this.rpc.request('thread/read', { threadId: s.nativeId, includeTurns: true }, 15000)).thread; s.messages = mergeSharedThread(s.messages, thread); }
+          catch { snapshotFailed = true; }
+        }
+        if (this.closing) return;
+        if (s.desktopSyncState === 'disconnected') throw new Error(s.desktopSyncError || 'Codex 同步连接已关闭');
         const captured = this.earlySharedEvents; this.earlySharedEvents = []; this.hydratingShared = false;
         const known = new Set((thread?.turns || []).flatMap((turn: any) => (turn.items || []).map((item: any) => item.id)));
         const completed = new Set((thread?.turns || []).filter((turn: any) => ['completed', 'interrupted', 'failed'].includes(turn.status)).map((turn: any) => turn.id));
@@ -662,7 +679,7 @@ export class AgentRuntime {
         if ('sandboxPolicy' in permissions) {
           // Read back effective policy; Windows or organization policy may narrow the requested scope.
           try {
-            const actual = await this.rpc.request('thread/resume', { threadId: this.session.nativeId }, 5000);
+            const actual = await this.rpc.request('thread/resume', { threadId: this.session.nativeId, ...(this.localCodexHistory ? { excludeTurns: true } : {}) }, 5000);
             if (!this.closing && this.session.permissionMode === selectedMode) this.session.permissions = codexPermissions(actual, 'runtime');
           } catch { if (this.session.permissionMode === selectedMode) this.session.permissions = undefined; }
         }
@@ -877,22 +894,66 @@ export class AgentRuntime {
       && ['running', 'approval'].includes(this.session.status) ? this.turnId : undefined;
   }
   get sharedDesktop() { return !!this.sharedCodex || !!this.session.cursorNative; }
+  refreshLocalCodexHistory() {
+    if (!this.localCodexHistory || !this.initialized || this.closing || this.session.desktopSyncState !== 'connected') return;
+    if (this.session.desktopSyncPending) return;
+    this.session.desktopSyncPending = true;
+    this.refreshSharedHistory();
+    this.hooks.changed();
+  }
+  private readLocalHistory() {
+    const revision = this.sharedRevision, threadId = this.session.nativeId!;
+    return readLocalCodexHistory(this.rpc, threadId, this.session.codexHistoryCheckpoint, this.sharedActiveHistory, this.sharedHistoryReverted,
+      () => !this.closing && this.session.desktopSyncState !== 'disconnected' && revision === this.sharedRevision && this.session.nativeId === threadId
+        && (!this.initialized || this.session.status !== 'starting'));
+  }
+  private applyLocalHistory(update: CodexHistoryUpdate) {
+    const s = this.session, previous = s.codexHistoryCheckpoint;
+    const messages = mergeLocalCodexHistory(s.messages, update, previous);
+    const ids = update.checkpoint.completedTurnIds;
+    if (previous?.threadId !== update.checkpoint.threadId || previous.completedTurnIds.length !== ids.length
+      || ids.some((id, index) => id !== previous.completedTurnIds[index])
+      || messages.length !== s.messages.length || messages.some((message, index) => message !== s.messages[index])) {
+      const known = new Map(s.messages.map(message => [message.id, message]));
+      s.messages = messages; s.codexHistoryCheckpoint = update.checkpoint;
+      if (s.proposedPlan && !messages.some(message => message.id === s.proposedPlan?.messageId)) delete s.proposedPlan;
+      for (const message of messages) if (!known.has(message.id)) this.timing.message(message);
+      (this.hooks.historyChanged || this.hooks.changed)(messages.filter(message => known.get(message.id) !== message).map(message => message.id));
+    }
+    this.sharedHistoryReverted = false;
+    this.sharedActiveHistory = update.activeHistory;
+    if (update.status === 'active' && !this.turnActive) { this.turnActive = true; this.sharedTurnOwned = false; }
+    if (update.activeTurnId && !this.turnId) this.turnId = update.activeTurnId;
+  }
   private refreshSharedHistory() {
-    if (this.closing || !this.session.desktopSyncPending || this.sharedRefresh) return;
+    if (this.closing || !this.session.desktopSyncPending || this.sharedRefresh || this.sharedRefreshInFlight) return;
     this.sharedRefresh = setTimeout(() => {
       this.sharedRefresh = undefined;
       const revision = this.sharedRevision;
-      void this.rpc.request('thread/read', { threadId: this.session.nativeId, includeTurns: true }, 5000).then(result => {
-        if (this.closing) return;
-        const known = new Set(this.session.messages.map(message => message.id));
-        this.session.messages = mergeSharedThread(this.session.messages, result.thread);
-        for (const message of this.session.messages) if (!known.has(message.id)) this.timing.message(message);
-        if (revision === this.sharedRevision && ['idle', 'notLoaded'].includes(result.thread?.status?.type)) {
+      this.sharedRefreshInFlight = true;
+      void (async () => {
+        if (!this.session.desktopSyncPending || this.closing) return;
+        let status: string | undefined;
+        if (this.localCodexHistory) {
+          const update = await this.readLocalHistory();
+          if (!update) return;
+          this.applyLocalHistory(update);
+          status = update.status;
+          if (status === 'active' && this.session.status === 'idle') this.session.status = 'running';
+        } else {
+          const result = await this.rpc.request('thread/read', { threadId: this.session.nativeId, includeTurns: true }, 5000);
+          if (this.closing) return;
+          const known = new Set(this.session.messages.map(message => message.id));
+          this.session.messages = mergeSharedThread(this.session.messages, result.thread);
+          for (const message of this.session.messages) if (!known.has(message.id)) this.timing.message(message);
+          status = result.thread?.status?.type;
+        }
+        if (revision === this.sharedRevision && ['idle', 'notLoaded'].includes(status || '')) {
           this.session.desktopSyncPending = false;
           if (this.turnActive) this.finish();
         }
         this.hooks.changed();
-      }).catch(() => {}).finally(() => this.refreshSharedHistory());
+      })().catch(() => {}).finally(() => { this.sharedRefreshInFlight = false; this.refreshSharedHistory(); });
     }, 1000);
   }
   async steer(expectedTurnId: string, text: string, options: { userText: string; context: Omit<MessageContext, 'nativeId' | 'accepted'>; capabilities?: AgentCapabilityOption[] }) {
@@ -1004,6 +1065,7 @@ export class AgentRuntime {
     }
     const method = m.method!, p = m.params || {}, s = this.session;
     if (this.sharedCodex && this.hydratingShared && (p.threadId || p.thread?.id)) {
+      if (s.nativeId && (p.threadId || p.thread?.id) !== s.nativeId) return;
       if (this.earlySharedEvents.length >= 500) this.earlySharedEvents.shift();
       this.earlySharedEvents.push(m); return;
     }
@@ -1017,6 +1079,10 @@ export class AgentRuntime {
     if (method === 'account/chatgptAuthTokens/refresh' && m.id !== undefined && this.authBridge) { void this.authBridge.refresh(this.rpc, m.id); return; }
     // Filter before archiving: shared subscriptions must not record another chat.
     if (s.provider === 'codex' && (p.threadId || p.thread?.id) && s.nativeId && (p.threadId || p.thread.id) !== s.nativeId) return;
+    if (this.localCodexHistory && method === 'thread/reverted') {
+      this.sharedRevision++; this.sharedHistoryReverted = true;
+      s.desktopSyncPending = true; this.refreshSharedHistory(); this.hooks.changed(); return;
+    }
     if (s.provider === 'codex' && method === 'turn/completed' && this.uncertainCodexTurn
       && (!this.uncertainCodexTurn.id || this.uncertainCodexTurn.id === p.turn?.id)) this.uncertainCodexTurn = undefined;
     if (s.provider === 'codex' && this.retiredCodexTurns.has(p.turnId || p.turn?.id)) return;
@@ -1079,35 +1145,42 @@ export class AgentRuntime {
       this.timing.codex(method, p);
       if (this.timing.active) (this.hooks.messageChanged || this.hooks.changed)();
       const modelActivity = method === 'item/started' && p.item?.type && !['userMessage', 'contextCompaction'].includes(p.item.type);
+      const nativeTurnId = this.localCodexHistory ? p.turnId || this.turnId : undefined;
       if (modelActivity || method === 'item/agentMessage/delta' || method === 'item/reasoning/textDelta' || method === 'item/reasoning/summaryTextDelta' || method === 'item/completed' && p.item?.type === 'agentMessage') this.connection.responded();
-      if (method === 'item/started' && p.item?.type === 'agentMessage') this.message(p.item.id, 'assistant', '', true, { phase: assistantMessagePhase(p.item.phase) });
-      if (method === 'item/agentMessage/delta') this.message(p.itemId, 'assistant', p.delta || '', true, { phase: assistantMessagePhase(p.phase) });
+      if (method === 'item/started' && p.item?.type === 'agentMessage') this.message(p.item.id, 'assistant', '', true, { phase: assistantMessagePhase(p.item.phase), nativeTurnId });
+      if (method === 'item/agentMessage/delta') this.message(p.itemId, 'assistant', p.delta || '', true, { phase: assistantMessagePhase(p.phase), nativeTurnId });
       if (method === 'item/plan/delta') {
-        const message = this.message(p.itemId, 'assistant', p.delta || '', true); message.kind = 'plan';
+        const message = this.message(p.itemId, 'assistant', p.delta || '', true, { nativeTurnId }); message.kind = 'plan';
         s.proposedPlan = { messageId: message.id, text: message.text, ready: false }; (this.hooks.messageChanged || this.hooks.changed)(message.id);
       }
-      if (method === 'turn/plan/updated') this.updatePlanSteps('steps-' + p.turnId, p.plan);
-      if (method === 'item/commandExecution/outputDelta') this.message(p.itemId, 'tool', p.delta || '', true);
-      if (method === 'item/started' && p.item?.type === 'commandExecution') this.message(p.item.id, 'tool', '$ ' + p.item.command + '\n');
+      if (method === 'turn/plan/updated') this.updatePlanSteps('steps-' + p.turnId, p.plan, nativeTurnId);
+      if (method === 'item/commandExecution/outputDelta') this.message(p.itemId, 'tool', p.delta || '', true, { nativeTurnId });
+      if (method === 'item/started' && p.item?.type === 'commandExecution') this.message(p.item.id, 'tool', '$ ' + p.item.command + '\n', false, { nativeTurnId });
       if (method === 'item/started' && p.item?.type === 'fileChange' && Array.isArray(p.item.changes)) this.fileChanges.set(p.item.id, { turnId: p.turnId, changes: p.item.changes });
       if (method === 'item/completed') {
         const i = p.item || {};
         if (this.sharedCodex && i.type === 'userMessage' && !this.sharedTurnOwned) {
           const text = (i.content || []).filter((part: any) => part.type === 'text').map((part: any) => part.text || '').join('\n');
-          if (text) this.message(i.id, 'user', text);
+          if (text) this.message(i.id, 'user', text, false, { nativeTurnId });
         }
         if (i.type === 'fileChange' && i.status !== 'failed') s.outputFiles = [...new Set([...(s.outputFiles || []), ...(i.changes || this.fileChanges.get(i.id)?.changes || []).map((change: any) => change.path).filter((value: unknown): value is string => typeof value === 'string')])];
         this.fileChanges.delete(i.id);
         if (i.type === 'plan') {
-          const message = this.message(i.id, 'assistant', i.text || ''); message.kind = 'plan';
+          const message = this.message(i.id, 'assistant', i.text || '', false, { nativeTurnId }); message.kind = 'plan';
           s.proposedPlan = { messageId: message.id, text: i.text || '', ready: !!i.text?.trim() }; (this.hooks.messageChanged || this.hooks.changed)(message.id);
         }
-        else if (i.type === 'agentMessage') this.message(i.id, 'assistant', i.text || '', false, { phase: assistantMessagePhase(i.phase) });
-        else if (i.type === 'commandExecution') { if (i.exitCode !== 0 || i.status === 'failed') { const issue = permissionIssue(i.aggregatedOutput); if (issue) { s.permissionIssue = issue; this.hooks.changed(); } } this.message(i.id, 'tool', '$ ' + i.command + '\n' + (i.aggregatedOutput || '') + '\n退出码：' + i.exitCode); }
-        else if (i.type !== 'userMessage' && i.type !== 'reasoning' && i.type !== 'contextCompaction') this.message(i.id || randomUUID(), 'tool', pretty(i));
+        else if (i.type === 'agentMessage') this.message(i.id, 'assistant', i.text || '', false, { phase: assistantMessagePhase(i.phase), nativeTurnId });
+        else if (i.type === 'commandExecution') { if (i.exitCode !== 0 || i.status === 'failed') { const issue = permissionIssue(i.aggregatedOutput); if (issue) { s.permissionIssue = issue; this.hooks.changed(); } } this.message(i.id, 'tool', '$ ' + i.command + '\n' + (i.aggregatedOutput || '') + '\n退出码：' + i.exitCode, false, { nativeTurnId }); }
+        else if (i.type !== 'userMessage' && i.type !== 'reasoning' && i.type !== 'contextCompaction') this.message(i.id || randomUUID(), 'tool', pretty(i), false, { nativeTurnId });
       }
       if (method === 'turn/started') { if (submission) this.acceptCodexTurnSettings(submission); if (this.turnId !== p.turn?.id) this.sharedRevision++; this.turnId = p.turn?.id; if (this.sharedCodex) { if (!this.turnActive) this.sharedTurnOwned = false; this.turnActive = true; } s.status = 'running'; this.hooks.changed(); }
-      if (method === 'turn/completed' && (!this.turnId || !p.turn?.id || p.turn.id === this.turnId)) { if (p.turn?.error) this.connection.error(p.turn.error, false); this.finish(p.turn?.error ? p.turn.error.message || 'CLI 请求失败' : undefined); }
+      if (method === 'turn/completed' && (!this.turnId || !p.turn?.id || p.turn.id === this.turnId)) {
+        if (p.turn?.error) this.connection.error(p.turn.error, false);
+        this.finish(p.turn?.error ? p.turn.error.message || 'CLI 请求失败' : undefined);
+        if (this.localCodexHistory) {
+          this.sharedRevision++; s.desktopSyncPending = true; this.refreshSharedHistory(); this.hooks.changed();
+        }
+      }
       if (method === 'error') { this.connection.error(p.error || p, p.willRetry === true); if (p.willRetry === true) return; const original = Object.assign(new Error(p.error?.message || '模型服务返回运行异常'), { code: p.error?.code }); this.hooks.diagnostic?.(original); const failure = userFailure(original, { domain: 'model', provider: s.provider, outcome: 'unknown' }); s.failure = failure; this.message(randomUUID(), 'system', failure.message); this.finish(p.error?.message || '运行失败'); }
     } else if (method === 'session/update') {
       if (p.sessionId && s.nativeId && p.sessionId !== s.nativeId) return;
@@ -1128,9 +1201,9 @@ export class AgentRuntime {
     } else if (method === 'cursor/update_todos') this.updatePlanSteps('steps-' + this.cursorMessageId, p.todos);
     else if (method.startsWith('cursor/')) this.message(randomUUID(), 'tool', pretty(p));
   }
-  private updatePlanSteps(id: string, raw: unknown) {
+  private updatePlanSteps(id: string, raw: unknown, nativeTurnId?: string) {
     const steps = planSteps(raw); if (!steps.length) return;
-    this.message(id, 'assistant', '执行计划'); const message = this.session.messages.find(value => value.id === id)!;
+    this.message(id, 'assistant', '执行计划', false, { nativeTurnId }); const message = this.session.messages.find(value => value.id === id)!;
     message.kind = 'planSteps'; message.steps = steps; (this.hooks.messageChanged || this.hooks.changed)(message.id);
   }
   private onRequest(m: RpcMessage) {

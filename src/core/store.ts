@@ -60,6 +60,7 @@ export async function atomicJson(file: string, data: unknown, ascii = false) {
 }
 export class Store {
   private dirtySessionMessages = new Map<string, Map<string, number>>();
+  private dirtySessionHistoryOrder = new Map<string, number>();
   private savedOverlayRevisions = new Map<string, number>();
   private inputWrite: Promise<void> = Promise.resolve();
   private retryInputWrite = false;
@@ -90,7 +91,7 @@ export class Store {
     for (const session of this.sessions) {
       if (!validSessionId(session.id)) continue; // Legacy and synthetic IDs use full checkpoints only.
       const file = path.join(this.sessionDir(session.id), 'delta.json');
-      let delta: { version: number; revision: number; session: Omit<AgentSession, 'messages'>; messages: AgentSession['messages'] };
+      let delta: { version: number; revision: number; session: Omit<AgentSession, 'messages'>; messages: AgentSession['messages']; messageOrder?: string[] };
       try { delta = JSON.parse(await fs.readFile(file, 'utf8')); }
       catch (error: any) {
         if (error.code === 'ENOENT') continue;
@@ -104,7 +105,14 @@ export class Store {
         if (index === undefined) { indexes.set(message.id, messages.length); messages.push(message); }
         else messages[index] = message;
       }
-      Object.assign(session, delta.session, { messages });
+      let ordered = messages;
+      if (delta.messageOrder !== undefined) {
+        const ids = delta.messageOrder;
+        if (!Array.isArray(ids) || new Set(ids).size !== ids.length || ids.some(id => !indexes.has(id))) throw new Error('本地会话增量顺序无效，原文件已保留：' + file);
+        ordered = ids.map(id => messages[indexes.get(id)!]);
+        this.dirtySessionHistoryOrder.set(session.id, delta.revision);
+      }
+      Object.assign(session, delta.session, { messages: ordered });
       this.dirtySessionMessages.set(session.id, new Map(delta.messages.map(message => [message.id, delta.revision])));
       this.savedOverlayRevisions.set(session.id, delta.revision);
     }
@@ -204,7 +212,7 @@ export class Store {
     void write.then(() => { if (this.inputWrite === write) this.retryInputWrite = false; pending.resolve(); }, error => { if (this.inputWrite === write) this.retryInputWrite = true; pending.reject(error); });
     return write;
   }
-  recordSessionDelta(sessionId: string, messageId?: string) {
+  recordSessionDelta(sessionId: string, messageId?: string | string[]) {
     if (!validSessionId(sessionId) || !this.checkpointedSessionIds.has(sessionId)) return false;
     const session = this.sessions.find(item => item.id === sessionId);
     if (!session) return false;
@@ -212,7 +220,10 @@ export class Store {
     session.storageRevision = revision;
     let messages = this.dirtySessionMessages.get(sessionId);
     if (!messages) { messages = new Map(); this.dirtySessionMessages.set(sessionId, messages); }
-    if (messageId) messages.set(messageId, revision);
+    if (Array.isArray(messageId)) {
+      this.dirtySessionHistoryOrder.set(sessionId, revision);
+      for (const id of messageId) messages.set(id, revision);
+    } else if (messageId) messages.set(messageId, revision);
     return true;
   }
   saveSessionDeltas() {
@@ -222,7 +233,8 @@ export class Store {
       if (!session || (session.storageRevision || 0) <= (this.savedOverlayRevisions.get(id) || 0)) return [];
       const { messages, ...metadata } = session;
       const changed = messages.filter(message => dirty.has(message.id));
-      return [{ id, value: JSON.parse(JSON.stringify({ version: 1, revision: session.storageRevision, session: metadata, messages: changed })) }];
+      const messageOrder = this.dirtySessionHistoryOrder.has(id) ? messages.map(message => message.id) : undefined;
+      return [{ id, value: JSON.parse(JSON.stringify({ version: 1, revision: session.storageRevision, session: metadata, messages: changed, messageOrder })) }];
     });
     if (!deltas.length) return Promise.resolve();
     return this.enqueue(async () => { for (const delta of deltas) { await atomicJson(path.join(this.sessionDir(delta.id), 'delta.json'), delta.value); this.savedOverlayRevisions.set(delta.id, Math.max(this.savedOverlayRevisions.get(delta.id) || 0, delta.value.revision)); } });
@@ -279,7 +291,8 @@ export class Store {
         if (!validSessionId(id)) continue;
         await fs.rm(path.join(this.sessionDir(id), 'delta.json'), { force: true }).catch(() => {});
         this.savedOverlayRevisions.delete(id);
-        if (removedIds.includes(id) && !this.sessions.some(session => session.id === id)) { this.dirtySessionMessages.delete(id); continue; }
+        if (removedIds.includes(id) && !this.sessions.some(session => session.id === id)) { this.dirtySessionMessages.delete(id); this.dirtySessionHistoryOrder.delete(id); continue; }
+        if ((this.dirtySessionHistoryOrder.get(id) || 0) <= (revisions.get(id) || 0)) this.dirtySessionHistoryOrder.delete(id);
         const dirty = this.dirtySessionMessages.get(id);
         if (!dirty) continue;
         for (const [messageId, revision] of dirty) if (revision <= (revisions.get(id) || 0)) dirty.delete(messageId);

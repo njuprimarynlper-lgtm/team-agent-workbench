@@ -6,7 +6,7 @@ import { randomBytes, randomUUID, createHash, timingSafeEqual } from 'node:crypt
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
 import { childEnv, JsonRpc, stopCLI } from './rpc';
-import { WebSocketRpc } from './websocket-rpc';
+import { localCodexPayloadLimit, WebSocketRpc } from './websocket-rpc';
 import type { CodexDesktopBridge } from './codex-desktop-bridge';
 import { WebSocket, WebSocketServer } from 'ws';
 import { CodexApprovalRouter } from './codex-approval-router';
@@ -17,6 +17,17 @@ import { CodexRequestGuard, createCodexRequestGuard, type GuardRoute } from './c
 import { guardNetworkEnvironment } from './codex-guard-transport';
 
 const run = promisify(execFile);
+const codexFrameBytes = 8 * 1024 * 1024;
+function sendToCodex(socket: WebSocket, data: string | Buffer) {
+  if (Buffer.byteLength(data) <= codexFrameBytes) { socket.send(data, { binary: false }); return; }
+  // Codex can accept a multi-frame message even when it rejects a single
+  // frame of that size. Each fragment is part of the same JSON text message.
+  const message = Buffer.isBuffer(data) ? data : Buffer.from(data);
+  for (let offset = 0; offset < message.length; offset += codexFrameBytes) {
+    const end = Math.min(offset + codexFrameBytes, message.length);
+    socket.send(message.subarray(offset, end), { binary: false, fin: end === message.length });
+  }
+}
 export async function installedCodexDesktopExecutable(fallback: string) {
   if (process.platform !== 'win32' || !process.env.LOCALAPPDATA) return fallback;
   return await extractedCodexCli() || fallback;
@@ -96,7 +107,7 @@ export async function startCodexSharedBackend(options: { executable: string; sou
   let descriptor: CodexDesktopBridge;
   let monitor: ReturnType<typeof setInterval> | undefined;
   const clients = new Set<WebSocket>(), router = new CodexApprovalRouter();
-  const websocket = new WebSocketServer({ noServer: true, maxPayload: 8 * 1024 * 1024 });
+  const websocket = new WebSocketServer({ noServer: true, maxPayload: localCodexPayloadLimit });
   const match = (target: string | undefined) => {
     if (!target || target.length !== route.length) return false;
     const candidate = Buffer.from(target), expected = Buffer.from(route);
@@ -118,12 +129,17 @@ export async function startCodexSharedBackend(options: { executable: string; sou
       client.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); return;
     }
     websocket.handleUpgrade(request, client, head, downstream => {
-      const id = randomUUID(), upstream = new WebSocket('ws://127.0.0.1:' + backendPort, { headers: { Authorization: 'Bearer ' + backendToken }, maxPayload: 8 * 1024 * 1024 });
+      const id = randomUUID(), upstream = new WebSocket('ws://127.0.0.1:' + backendPort, {
+        headers: { Authorization: 'Bearer ' + backendToken, 'x-codex-websocket-max-unfragmented-message-bytes': String(localCodexPayloadLimit) },
+        maxPayload: localCodexPayloadLimit,
+      });
       clients.add(downstream);
       const queued: string[] = []; let bytes = 0;
       const send = (socket: WebSocket, message: unknown) => { if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message)); };
       const release = () => { router.remove(id); clients.delete(downstream); downstream.terminate(); upstream.terminate(); };
-      router.add({ id, send: message => send(downstream, message), upstream: message => send(upstream, message) });
+      router.add({ id, send: message => send(downstream, message), upstream: message => {
+        if (upstream.readyState === WebSocket.OPEN) sendToCodex(upstream, JSON.stringify(message));
+      } });
       const upstreamClosed = () => {
         release();
         if (adopted && identity && !closing) void sameProcess(identity).then(alive => {
@@ -135,12 +151,17 @@ export async function startCodexSharedBackend(options: { executable: string; sou
         try {
           const text = data.toString(), message = JSON.parse(text);
           if (router.client(id, message)) return;
-          if (upstream.readyState === WebSocket.OPEN) upstream.send(text);
+          if (upstream.readyState === WebSocket.OPEN) sendToCodex(upstream, Buffer.isBuffer(data) ? data : text);
           else { bytes += Buffer.byteLength(text); if (queued.length >= 64 || bytes > 4 * 1024 * 1024) return release(); queued.push(text); }
         } catch { release(); }
       });
       upstream.on('open', () => { for (const text of queued) upstream.send(text); queued.length = 0; });
-      upstream.on('message', data => { try { const message = JSON.parse(data.toString()); if (!router.server(id, message)) send(downstream, message); } catch { release(); } });
+      upstream.on('message', data => {
+        try {
+          const text = data.toString();
+          if (!router.server(id, JSON.parse(text)) && downstream.readyState === WebSocket.OPEN) downstream.send(text);
+        } catch { release(); }
+      });
     });
   });
   let renewing: Promise<void> | undefined;
