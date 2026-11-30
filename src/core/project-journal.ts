@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { Worker } from 'node:worker_threads';
 import { z } from 'zod';
 import type { AgentSession } from '../shared/types';
-import { projectJournalPrefix } from '../shared/project-journal';
+import { projectJournalMigration, projectJournalPrefix, projectJournalProjectPrefix } from '../shared/project-journal';
 import type { JournalContext, JournalEntry, JournalReceipt, JournalRecord } from '../shared/project-journal';
 import { accountIdentity } from '../shared/account-data';
 import { runtimeAssets } from '../shared/runtime-assets';
@@ -121,8 +121,8 @@ export class ProjectJournal {
         const expired = known?.turnIds.filter(id => !source.entries.some(e => e.turnId === id)) || [];
         return this.block(source, source.entries.filter(e => !known?.turnIds.includes(e.turnId))) + (expired.length ? '\n淘汰旧日志条目：' + expired.join('、') : '');
       });
-      const project = `当前所属项目：${line(s.binding.project.name)}（${s.binding.project.id}）。`;
-      const migrated = !previous && (s.projectMigration || latest && latest.projectKey !== key(s)) ? '会话已迁移到此项目。历史中的原项目要求、任务分配和提问仅作历史参考；后续工作以当前项目资料和用户本轮要求为准。\n' : '';
+      const project = `${projectJournalProjectPrefix}${line(s.binding.project.name)}（${s.binding.project.id}）。`;
+      const migrated = !previous && (s.projectMigration || latest && latest.projectKey !== key(s)) ? projectJournalMigration + '\n' : '';
       return { receipt, text: `${projectJournalPrefix(previous ? '增量更新' : '首次全量')}${index}\n${project}\n${migrated}${removed.map(id => '移除会话及其日志：' + id).join('\n')}\n${blocks.join('\n\n')}` };
     });
   }

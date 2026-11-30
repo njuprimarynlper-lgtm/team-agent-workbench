@@ -9,7 +9,7 @@ import { WebSocketRpc } from './websocket-rpc';
 import { cursorNetworkEnvironment } from './cursor-network';
 import { applyCursorReasoningEffort, cursorClientCapabilities, cursorRequestError } from './cursor-models';
 import { userFailure } from '../shared/user-failure';
-import { mergeSharedThread } from './codex-live-thread';
+import { mergeSharedThread, reconcileCodexSteering } from './codex-live-thread';
 import { codexForkError, forkCodexHistory } from './codex-fork';
 import { CodexSideRpc, sideConversationInstructions } from './codex-side-rpc';
 import { CursorNativeRpc, mergeCursorNativeMessages, type CursorNativeSnapshot } from './cursor-native-rpc';
@@ -147,16 +147,25 @@ export class AgentRuntime {
     if (this.cursorProvisionalId && this.session.nativeId === this.cursorProvisionalId) this.session.nativeId = undefined;
     this.cursorProvisionalId = undefined;
   }
-  private message(id: string, role: Message['role'], text: string, append = false, metadata: Pick<Message, 'userText' | 'context' | 'phase'> = {}) {
+  private message(id: string, role: Message['role'], text: string, append = false, metadata: Pick<Message, 'userText' | 'context' | 'phase' | 'nativeTurnId' | 'nativeItemId'> = {}) {
     const existing = this.session.messages.find(x => x.id === id || this.sharedCodex && (x.nativeItemId === id || x.id === 'native:' + id));
     if (existing) {
       existing.text = append ? existing.text + text : text;
       if (metadata.userText !== undefined) existing.userText = metadata.userText;
       if (metadata.context) existing.context = metadata.context;
       if (metadata.phase) existing.phase = metadata.phase;
+      if (metadata.nativeTurnId) existing.nativeTurnId = metadata.nativeTurnId;
+      if (metadata.nativeItemId) existing.nativeItemId = metadata.nativeItemId;
     }
     else this.session.messages.push({ id, role, text, createdAt: now(), ...metadata });
-    const message = existing || this.session.messages.at(-1)!;
+    let message = existing || this.session.messages.at(-1)!;
+    if (!existing && role === 'user' && metadata.nativeTurnId && metadata.nativeItemId) {
+      const messages = reconcileCodexSteering(this.session.messages);
+      if (messages !== this.session.messages) {
+        this.session.messages = messages;
+        message = messages.find(item => item.nativeItemId === id) || message;
+      }
+    }
     this.timing.message(message); if (this.hooks.messageChanged) this.hooks.messageChanged(message.id); else this.hooks.changed();
     return message;
   }
@@ -914,7 +923,9 @@ export class AgentRuntime {
         this.codexSubmission.progressed = true;
       }
       const context: MessageContext = { ...options.context, capabilities: selected.map(({ id, kind, name }) => ({ id, kind, name })), nativeId, accepted: true };
-      this.session.messages.splice(index, 0, { id: randomUUID(), role: 'user', text: nativeText, userText: options.userText, context, steering: true, createdAt });
+      this.session.messages.splice(index, 0, { id: randomUUID(), role: 'user', text: nativeText, userText: options.userText, context,
+        steering: true, createdAt, ...(this.sharedCodex ? { nativeTurnId: expectedTurnId } : {}) });
+      if (this.sharedCodex) this.session.messages = reconcileCodexSteering(this.session.messages);
       this.hooks.event({ direction: 'user', method: 'turn/steer', turnId: expectedTurnId, text: nativeText, userText: options.userText, capabilities: context.capabilities });
       this.hooks.changed();
       return true;
@@ -1094,7 +1105,7 @@ export class AgentRuntime {
         const i = p.item || {};
         if (this.sharedCodex && i.type === 'userMessage' && !this.sharedTurnOwned) {
           const text = (i.content || []).filter((part: any) => part.type === 'text').map((part: any) => part.text || '').join('\n');
-          if (text) this.message(i.id, 'user', text);
+          if (text) this.message(i.id, 'user', text, false, { nativeTurnId: p.turnId || this.turnId, nativeItemId: i.id });
         }
         if (i.type === 'fileChange' && i.status !== 'failed') s.outputFiles = [...new Set([...(s.outputFiles || []), ...(i.changes || this.fileChanges.get(i.id)?.changes || []).map((change: any) => change.path).filter((value: unknown): value is string => typeof value === 'string')])];
         this.fileChanges.delete(i.id);

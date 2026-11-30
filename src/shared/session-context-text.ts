@@ -2,7 +2,7 @@ import type { AgentSession, Message, SourceFile } from './types';
 import { isPathReference } from './session-context';
 import { withoutLocalResultApiNotice } from './local-result-context';
 import { humanReadableWritingGuide } from './result-reading';
-import { projectJournalPrefix } from './project-journal';
+import { projectJournalMigration, projectJournalPrefix, projectJournalProjectPrefix } from './project-journal';
 
 // Frozen text is needed to recognize instructions already stored in older sessions.
 const previousWritingGuide = `可读性要求：面向没有读过原会话的项目成员，用与材料一致的语言写完整、自然的句子，中文材料默认用中文。
@@ -175,8 +175,11 @@ function withoutProjectJournal(s: AgentSession, text: string) {
     if (end < 0) continue;
     const normalize = (value: string) => value.replace(/\\/g, '/').replace(/\/$/, '');
     const expected = `${normalize(s.cwd)}/.workbench/sessions/${s.id}/project-journal/index.md`;
-    const body = remaining.slice(end + 1);
-    const generatedLines = body.split('\n').every(line => !line
+    const lines = remaining.slice(end + 1).split('\n');
+    const project = lines[0];
+    if (project.startsWith(projectJournalProjectPrefix) && /^.*（[^（）]+）。$/.test(project)) lines.shift();
+    if (lines[0] === projectJournalMigration) lines.shift();
+    const generatedLines = lines.every(line => !line
       || /^移除会话及其日志：[a-f0-9-]{36}$/.test(line)
       || /^### .+ \| (codex|cursor|claude) \| [a-f0-9-]{36}$/.test(line)
       || line.startsWith('摘要只读副本：') || line.startsWith('摘要更新：')

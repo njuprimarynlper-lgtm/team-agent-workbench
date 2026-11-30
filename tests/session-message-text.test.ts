@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { sessionContext, migrateSessionContext } from '../src/core/session-context';
 import { applyNativeTranscript } from '../src/core/native-transcript';
 import { sessionMessageText } from '../src/shared/session-context-text';
-import { projectJournalPrefix, type JournalContext } from '../src/shared/project-journal';
+import { projectJournalMigration, projectJournalPrefix, type JournalContext } from '../src/shared/project-journal';
 import { PendingSessionMessage } from '../src/renderer/pending-session-message';
 import type { AgentSession, Message } from '../src/shared/types';
 
@@ -19,8 +19,9 @@ const user = (id: string, text: string, fields: Partial<Message> = {}): Message 
 function journal(s: AgentSession, mode: '首次全量' | '增量更新'): JournalContext {
   return {
     receipt: { projectKey: 'project', sessions: {} },
-    text: projectJournalPrefix(mode) + s.cwd + '/.workbench/sessions/' + s.id + '/project-journal/index.md\n\n'
-      + `### 同项目会话 | cursor | ${randomUUID()}\n摘要只读副本：${s.cwd}/summary.md\n摘要更新：2026-10-13T00:00:00Z\n- 2026-10-13T00:00:00Z [turn-1] 完成了方案验证`,
+    text: projectJournalPrefix(mode) + s.cwd + '/.workbench/sessions/' + s.id + '/project-journal/index.md\n当前所属项目：未分项目（__personal__）。\n'
+      + (mode === '首次全量' ? projectJournalMigration + '\n' : '')
+      + `\n### 同项目会话 | cursor | ${randomUUID()}\n摘要只读副本：${s.cwd}/summary.md\n摘要更新：2026-10-13T00:00:00Z\n- 2026-10-13T00:00:00Z [turn-1] 完成了方案验证`,
   };
 }
 
@@ -50,6 +51,23 @@ test('journal-only turns and missing metadata recover immediately without invent
   assert.equal(renderToStaticMarkup(React.createElement(PendingSessionMessage, {
     session: s, messages: [user('native:u', text)], pending: { text: '继续', beforeMessageCount: 0, phase: 'submitting' },
   })), '', 'refreshed messages also dismiss the temporary bubble');
+});
+
+test('saved desktop steering duplicates repair to one bubble with its original receipt', () => {
+  const s = base(), input = '保留我的引导';
+  s.codexDesktop = true;
+  const prompt = sessionContext(s, input, [], journal(s, '增量更新'));
+  const context = { ...prompt.context, nativeId: s.nativeId!, accepted: true };
+  const receipt = user('local', prompt.text, { userText: input, steering: true, context });
+  const echo = user('codex-echo', prompt.text, { nativeTurnId: 'turn' });
+  s.messages = [receipt, echo];
+
+  migrateSessionContext(s);
+  assert.equal(s.messages.length, 1);
+  assert.deepEqual(s.messages[0], { ...receipt, nativeTurnId: 'turn', nativeItemId: 'codex-echo' });
+  assert.equal(sessionMessageText(s, s.messages[0]), input);
+  migrateSessionContext(s);
+  assert.equal(s.messages.length, 1);
 });
 
 test('saved user text, quoted markers, other session paths and assistant/tool replies are never hidden', () => {
