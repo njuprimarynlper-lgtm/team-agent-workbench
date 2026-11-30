@@ -1,4 +1,5 @@
-import { parseGuardNetworkProblem, type GuardNetworkProblem } from './guard-network';
+import { guardNetworkMessage, guardNetworkTitle, parseGuardNetworkProblem, type GuardNetworkProblem } from './guard-network';
+import type { SessionNetworkRoute } from './types';
 /** Public failure metadata. Technical errors remain in diagnostic logs. */
 export type FailureRecovery = 'retry' | 'refresh-state' | 'reconnect-central' | 'cli-login' | 'open-settings' | 'check-reply' | 'contact-admin';
 export interface UserFailure {
@@ -16,6 +17,7 @@ export interface FailureContext {
   domain?: 'central' | 'cli' | 'model' | 'relay' | 'desktop' | 'local' | 'transfer' | 'admin' | 'logs';
   operation?: string;
   provider?: string;
+  networkRoute?: SessionNetworkRoute;
   phase?: string;
   outcome?: UserFailure['outcome'];
   logRef?: UserFailure['logRef'];
@@ -49,7 +51,12 @@ export function userFailure(error: unknown, context: FailureContext = {}): UserF
   const operation = publicOperation(existing?.operation) || publicOperation(context.operation);
   if (existing?.version === 1 && typeof existing.message === 'string' && knownBusinessText(existing.message) && /^[A-Z][A-Z0-9_]{2,80}$/.test(existing.code)) {
     const ref = context.logRef || existing.logRef;
-    return { version: 1, code: existing.code, message: existing.message, ...(operation ? { operation } : {}), ...(ref ? { logRef: { ...(typeof ref.id === 'string' && /^[a-f0-9-]{1,64}$/i.test(ref.id) ? { id: ref.id } : {}), ...(typeof ref.operationId === 'string' && /^[\w.:-]{1,128}$/.test(ref.operationId) ? { operationId: ref.operationId } : {}) } } : {}), ...(['not-started','accepted','partial','unknown'].includes(existing.outcome) ? { outcome: existing.outcome } : {}), ...(typeof existing.phase === 'string' && /^[\w./:-]{1,128}$/.test(existing.phase) ? { phase: existing.phase } : {}), ...(['retry','refresh-state','reconnect-central','cli-login','open-settings','check-reply','contact-admin'].includes(existing.recovery) ? { recovery: existing.recovery } : {}), ...(existing.networkProblem && ['certificate','proxy_connect','target_tls','upstream'].includes(existing.networkProblem.stage) && typeof existing.networkProblem.code === 'string' && /^[A-Z0-9_]{1,80}$/.test(existing.networkProblem.code) ? { networkProblem: { stage: existing.networkProblem.stage, code: existing.networkProblem.code, viaProxy: existing.networkProblem.viaProxy === true } } : {}) };
+    const problem = existing.networkProblem;
+    const networkRoute = problem?.networkRoute === 'direct' || problem?.networkRoute === 'management' ? problem.networkRoute : context.networkRoute;
+    const networkProblem: GuardNetworkProblem | undefined = problem && ['certificate','proxy_connect','target_tls','upstream'].includes(problem.stage) && typeof problem.code === 'string' && /^[A-Z0-9_]{1,80}$/.test(problem.code)
+      ? { stage: problem.stage, code: problem.code, viaProxy: problem.viaProxy === true, ...(networkRoute ? { networkRoute } : {}) } : undefined;
+    const message = networkProblem && guardNetworkTitle(networkProblem) ? guardNetworkMessage(networkProblem) : existing.message;
+    return { version: 1, code: existing.code, message, ...(operation ? { operation } : {}), ...(ref ? { logRef: { ...(typeof ref.id === 'string' && /^[a-f0-9-]{1,64}$/i.test(ref.id) ? { id: ref.id } : {}), ...(typeof ref.operationId === 'string' && /^[\w.:-]{1,128}$/.test(ref.operationId) ? { operationId: ref.operationId } : {}) } } : {}), ...(['not-started','accepted','partial','unknown'].includes(existing.outcome) ? { outcome: existing.outcome } : {}), ...(typeof existing.phase === 'string' && /^[\w./:-]{1,128}$/.test(existing.phase) ? { phase: existing.phase } : {}), ...(['retry','refresh-state','reconnect-central','cli-login','open-settings','check-reply','contact-admin'].includes(existing.recovery) ? { recovery: existing.recovery } : {}), ...(networkProblem ? { networkProblem } : {}) };
   }
   let message = rawMessage(error); const value = error as any;
   const marker = /^\[(MEMBER_[A-Z_]+)\]\s*/.exec(message);
@@ -69,7 +76,12 @@ export function userFailure(error: unknown, context: FailureContext = {}): UserF
   if (/All configured authentication methods failed|client-authentication|Permission denied.*publickey/i.test(message) || value?.level === 'client-authentication' || /Authentication failed/i.test(message) && ['central','admin'].includes(context.domain || '')) return result('CENTRAL_AUTH_REJECTED', '中央节点登录没通过。请检查账号和密码后重新连接。', 'reconnect-central');
   if (/Authentication failed/i.test(message)) return context.domain === 'relay' ? result('RELAY_AUTH_REJECTED', '管理端连不上它配置的代理：代理账号验证没通过。请管理员检查代理账号和密码。', 'open-settings') : result('MODEL_AUTH_REJECTED', `${providerName(context.provider)} 账号验证没通过。请在“网络与登录设置”重新检测登录。`, 'cli-login');
   const networkProblem = parseGuardNetworkProblem(message);
-  if (networkProblem) return { ...result('MODEL_NETWORK_CONFIGURATION', `${providerName(context.provider)} 连接不上模型服务。请在“网络与登录设置”检查本次使用的网络。`, 'open-settings'), networkProblem };
+  if (networkProblem) {
+    if (context.networkRoute) networkProblem.networkRoute = context.networkRoute;
+    const text = guardNetworkTitle(networkProblem) ? guardNetworkMessage(networkProblem)
+      : `${providerName(context.provider)} 连接不上模型服务。请在“网络与登录设置”检查本次使用的网络。`;
+    return { ...result('MODEL_NETWORK_CONFIGURATION', text, 'open-settings'), networkProblem };
+  }
   if (/没有此项目的访问权限|模拟权限拒绝：不属于此项目|当前账号未启用或不属于此团队|账号已停用或身份已改变|模拟权限拒绝：账号已停用/.test(message)) return result('PROJECT_ACCESS_REVOKED', message, 'refresh-state');
   if (/^项目已删除$|^项目不存在$|^项目入口不存在$/.test(message)) return result('PROJECT_DELETED', message, 'refresh-state');
   if (/Linux 账号已存在/.test(message)) return result('EXISTING_ACCOUNT_COLLISION', '这个账号在服务器上已经存在。请用“接入已有账号”继续，不必再创建。', 'open-settings');

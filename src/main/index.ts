@@ -299,7 +299,7 @@ async function dispatch(action: string, raw: unknown, owner: BrowserWindow, pref
     case 'session.reasoningEffort': { const p = z.object({ id, effort: z.string().regex(/^[A-Za-z0-9_-]{1,32}$/).nullable() }).parse(raw); return workbench.changeReasoningEffort(p.id, p.effort); }
     case 'session.network': { const p = z.object({ id, networkRoute: z.enum(['direct', 'management']) }).parse(raw); return workbench.changeNetworkRoute(p.id, p.networkRoute, workbench.personal && workbench.store.settings.egress?.viaSharedServer && active?.workbench.remote.profile ? accountIdentity(active.workbench.remote.profile) : undefined); }
     case 'guard.connection.test': {
-      const p = z.object({ certificateFile: z.string().trim().max(32768).optional(), cwd: z.string().optional(), networkRoute: z.enum(['direct', 'management']).default('direct'), providerPath: z.string().optional(), sessionId: id.optional() }).parse(raw);
+      const p = z.object({ certificateFile: z.string().trim().max(32768).optional(), cwd: z.string().optional(), networkRoute: z.enum(['direct', 'management']).optional(), providerPath: z.string().optional(), sessionId: id.optional() }).parse(raw);
       return workbench.checkGuardConnection(p.certificateFile, p.cwd, p.networkRoute, p.providerPath, p.sessionId);
     }
     case 'choose.certificate': return (await dialog.showOpenDialog(owner, { title: '选择企业 CA 证书', properties: ['openFile'], filters: [{ name: 'CA 证书', extensions: ['pem', 'crt', 'cer'] }] })).filePaths[0] || '';

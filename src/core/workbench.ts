@@ -1253,10 +1253,10 @@ export class Workbench {
     try { await this.store.save(); } catch (error) { if (session.title === next) session.title = previous; throw error; }
     this.broadcast(); return session;
   }
-  async checkGuardConnection(certificateFile?: string, cwd?: string, networkRoute: SessionNetworkRoute = 'direct', providerPath?: string, sessionId?: string) {
+  async checkGuardConnection(certificateFile?: string, cwd?: string, networkRoute?: SessionNetworkRoute, providerPath?: string, sessionId?: string) {
     const session = sessionId ? this.store.sessions.find(value => value.id === sessionId) : undefined;
     if (sessionId && !session) throw new Error('会话不存在，请刷新后重试');
-    return checkCodexGuardConnection(await resolveProvider('codex', providerPath ?? this.store.settings.providerPaths.codex), session?.cwd || cwd || this.store.settings.localWorkspace || this.store.root, this.providerEnvironment(session?.networkRoute || networkRoute, session), certificateFile ?? this.store.settings.codexCaCertificate ?? '');
+    return checkCodexGuardConnection(await resolveProvider('codex', providerPath ?? this.store.settings.providerPaths.codex), session?.cwd || cwd || this.store.settings.localWorkspace || this.store.root, this.providerEnvironment(networkRoute ?? (session ? session.networkRoute : 'direct'), session), certificateFile ?? this.store.settings.codexCaCertificate ?? '');
   }
   async detect() { this.providers = await Promise.all((['codex', 'cursor', 'claude'] as Provider[]).map(p => inspectProvider(p, this.store.settings.providerPaths[p]))); this.broadcast(); return this.providers; }
   snapshot(): Snapshot {
