@@ -1,0 +1,4 @@
+f1e6d84ee2b708de41cad11372a41e10ee011a49c9f49580d8698404a4b184a6  admin/TeamAgent-admin-0.4.0-x64.exe  389024214 bytes
+e8b9e48b400226da1561b0a317a58402b7bf5e2fdab8b5c8fedac23d0c0de758  admin/TeamAgent-admin-0.4.0-x64.zip  387365860 bytes
+d4192082fbe799ddec6bd288ef0a2fc77186a3124be90e18cbef986b4e239736  user/TeamAgent-user-0.4.0-x64.exe  1011241217 bytes
+801680d38ccc91f693101de7affd6152f7de7de86708c8d6872d609efe334625  user/TeamAgent-user-0.4.0-x64.zip  1009706466 bytes
