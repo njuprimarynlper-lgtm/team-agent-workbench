@@ -1,0 +1,35 @@
+.session-tree-node{min-width:0}.session-tree-children{margin-left:12px;border-left:1px solid #dce6df;padding-left:5px}.session-tree-children>.text-button{font-size:11px;padding:6px}
+.session-tree-node .session-row{min-width:0}.session-tree-node .personal-session-row>.icon{flex:none}
+.session-tree-node .personal-session-row>.session-quick-close{width:24px;height:26px;padding:0;margin-right:4px;opacity:0;color:#708078}
+.session-tree-node .personal-session-row:hover>.session-quick-close,.session-tree-node .personal-session-row:focus-within>.session-quick-close,.session-tree-node .personal-session-row:has(.session-row.selected)>.session-quick-close{opacity:1}
+.session-tree-node .personal-session-row>.session-quick-close:hover{background:#e7ede8;color:#314b3b}
+@media(hover:none){.session-tree-node .personal-session-row>.session-quick-close{opacity:1}}
+.subsession-workspace,.subsession-workspace-body{display:flex;flex-direction:column;min-height:0;min-width:0;flex:1;overflow:hidden}
+.subsession-switcher{display:flex;align-items:center;gap:2px;flex:none;min-width:0;padding:5px 10px 0;border-bottom:1px solid #e0e6e2;background:#f7faf8}
+.subsession-tabs{display:flex;gap:3px;flex:1;min-width:0;overflow-x:auto;scrollbar-width:none}.subsession-tabs::-webkit-scrollbar{display:none}
+.subsession-tabs>[role=tab]{display:flex;align-items:center;justify-content:flex-start;gap:5px;flex:0 0 auto;max-width:150px;min-width:40px;height:29px;padding:4px 9px;border:0;border-bottom:2px solid transparent;border-radius:5px 5px 0 0;background:transparent;color:#65776c;font-size:12px;white-space:nowrap}
+.subsession-tabs>[role=tab]:hover{background:#eaf1ed}.subsession-tabs>[role=tab][aria-selected=true]{background:#e5f1e9;color:#235a3c;border-bottom-color:#39805a;font-weight:600}
+.subsession-tab-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.subsession-tabs .session-state{flex:none}.subsession-tabs .session-state svg{width:12px;height:12px}
+.subsession-scroll{display:flex;align-items:center;justify-content:center;flex:none;width:22px;height:27px;border:0;border-radius:4px;background:transparent;color:#597b66;padding:0}.subsession-scroll:hover:not(:disabled){background:#e5eee8}.subsession-scroll:disabled{opacity:.3}
+.subsession-tabs>[role=tab]:focus-visible,.subsession-scroll:focus-visible{outline:2px solid #39805a;outline-offset:-2px}
+.subsession-chat{display:flex;flex-direction:column;min-height:0;flex:1;overflow:hidden}
+.subsession-chat>header{padding:10px 16px;border-bottom:1px solid #e0e6e2;font-size:13px;flex:none}
+.subsession-heading{display:flex;align-items:center;gap:8px;min-width:0}
+.subsession-parent.text-button{display:block;max-width:100%;padding:3px 0;font-size:11px;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.subsession-context-note{font-size:11px;color:#718578;margin:4px 0 0}
+.subsession-child-list{flex:none;border-bottom:1px solid #e0e6e2;font-size:12px;color:#60796b}.subsession-child-list>summary{cursor:pointer;padding:9px 16px}
+.subsession-child-links{display:flex;flex-direction:column;gap:4px;max-height:160px;overflow:auto;padding:0 12px 8px}.subsession-child-links button{font-size:12px;justify-content:flex-start;min-width:0;padding:6px;background:transparent;border-radius:6px}.subsession-child-links button:hover{background:#edf5ef}.subsession-child-links button>span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.subsession-messages{flex:1;min-height:0;overflow:auto;padding:12px 16px}.subsession-messages .message{padding:10px 0;max-width:none;font-size:13px;overflow-wrap:anywhere}.subsession-messages pre{overflow:auto;max-width:100%;white-space:pre-wrap}
+/* A tall diagram belongs to the message's vertical flow. Keep only horizontal
+   panning inside it, with an explicit paint boundary for the SVG image. */
+.subsession-messages .mermaid-diagram{contain:paint;isolation:isolate}
+.subsession-messages .mermaid-diagram-viewport{max-height:none;overflow-x:auto;overflow-y:hidden;contain:paint;overscroll-behavior-x:contain}
+.subsession-composer{padding:12px;border-top:1px solid #e0e6e2}.subsession-composer textarea{width:100%;min-height:100px;resize:vertical;max-height:35vh}.subsession-composer>.row{margin-top:8px}.subsession-empty{padding:20px;color:#718578;font-size:13px;line-height:1.7}
+.subsession-composer-actions{display:flex;align-items:center;gap:6px;flex:0 0 auto;margin-left:auto}
+.side-chat-composer-tools{display:contents;border:0;padding:0;margin:0;min-width:0}
+.composer-inherited-model{max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#63786a;font-size:11px;line-height:1.5}
+.side-chat-context-tab{align-self:center;flex:none;padding:5px 10px;color:#61786a;font-size:11px;line-height:1.5}
+.subsession-composer .composer-bottom{flex-wrap:wrap;gap:5px}
+.inherited-conversation{font-size:12px;margin-bottom:12px;color:#60796b}.inherited-conversation>summary{cursor:pointer;padding:6px 0}.inherited-conversation .message{opacity:.85}
+.selection-content{min-width:0}.selection-actions{position:fixed;z-index:1500;display:flex;gap:4px;padding:4px;border:1px solid #dce6df;border-radius:8px;background:white;box-shadow:0 4px 16px #26352f22}
+.selection-actions button{font-size:12px;border:0;background:#edf5ef;color:#285b40;padding:8px;border-radius:5px}
