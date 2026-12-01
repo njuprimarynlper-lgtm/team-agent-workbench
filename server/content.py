@@ -24,6 +24,9 @@ if "tg_handle" not in globals():
 if "acl_apply" not in globals():
     exec(compile(pathlib.Path(__file__).with_name("acl_support.py").read_text(encoding="utf-8"), "acl_support.py", "exec"))
 
+if "usage_submit" not in globals():
+    exec(compile(pathlib.Path(__file__).with_name("usage.py").read_text(encoding="utf-8"), "usage.py", "exec"))
+
 CONTRIBUTION_FOLDERS = {
     'project_goal': 'project-goals', 'project_material': 'project-materials', 'capability': 'capabilities', 'exploration': 'explorations', 'todo': 'todos',
     'experiment_result': 'experiments',
@@ -930,6 +933,8 @@ def handle(root, state, username, request, incoming=None):
         return True
     if user.get('mustChangePassword'):
         raise PermissionError('首次登录请先设置新密码')
+    if op == 'usage_submit':
+        return usage_submit(root, username, user, request.get('report'))
     if op == 'team_group':
         return tg_handle(root, state, username, request.get('command'))
     if op in ('account_read', 'account_write', 'account_file_upload', 'account_file_download'):

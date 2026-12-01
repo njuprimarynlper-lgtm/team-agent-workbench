@@ -1,5 +1,5 @@
 import { SessionResults } from './session-results';
-import { logsFor, accountLogScope, logContext } from './logging';
+import { logsFor, accountLogScope, logContext, redactLogText } from './logging';
 import { failureError, userFailure, type UserFailure } from '../shared/user-failure';
 import { traceHistoryDigest } from './trace-reader';
 import { sourceResultReference, supportsSessionResults } from '../shared/session-results';
@@ -104,6 +104,7 @@ import { CursorDesktopService, type CursorDesktopIntegration } from './cursor-de
 import { CursorFileService } from './cursor-file-service';
 import { isCursorFileSession } from '../shared/cursor-session-consistency';
 import { ProjectJournal } from './project-journal';
+import { MemberUsageSync } from './member-usage';
 import type { JournalEntry } from '../shared/project-journal';
 import type { ActivityChoice, ActivityActionResult } from '../shared/activity-assistant';
 import { editableTurnMessage } from '../shared/editable-turn';
@@ -197,12 +198,34 @@ export class Workbench {
   private projectContentSync = new Map<string, { syncedAt?: string; failure?: UserFailure }>();
   private projectBackgroundSync?: Promise<void>;
   private projectSyncRequest = 0;
+  private readonly memberUsage: MemberUsageSync;
+  private recordMemberUsage(session: AgentSession, kind: 'tasks' | 'steers', receipt?: string) {
+    const binding = session.binding;
+    if (!binding || isPersonalBinding(binding) || session.purpose !== 'work' || session.scheduledRun) return;
+    void this.memberUsage.record(accountIdentity(binding), kind, receipt).catch(error => {
+      logsFor(this.store.root).record('diagnostic', 'usage.record', accountLogScope(this.store.root), { level: 'warning', detail: redactLogText(error) });
+    });
+  }
+  private syncMemberUsage() {
+    const profile = this.remote.profile;
+    if (!profile || this.personal) return;
+    const epoch = this.accountEpoch, owner = accountIdentity(profile);
+    const current = () => epoch === this.accountEpoch && !this.configuring && !this.closing
+      && this.remote.connected && !!this.remote.profile && accountIdentity(this.remote.profile) === owner;
+    void this.memberUsage.sync(owner, current, report => this.remote.submitUsage(report)).catch(error => {
+      if (current()) logsFor(this.store.root).record('diagnostic', 'usage.sync', accountLogScope(this.store.root), { level: 'warning', detail: redactLogText(error) });
+    });
+  }
   private startProjectBackgroundSync() {
     if (!this.contentWatch) {
-      this.contentWatch = setInterval(() => { void this.syncProjectsInBackground(); }, 15000);
+      this.contentWatch = setInterval(() => {
+        void this.syncProjectsInBackground();
+        this.syncMemberUsage();
+      }, 15000);
       this.contentWatch.unref();
     }
     void this.syncProjectsInBackground();
+    this.syncMemberUsage();
   }
   // One authenticated transport, independent project gates. A manual pause lasts
   // until the next login or an explicit resume; refreshing the catalog respects it.
@@ -303,6 +326,7 @@ export class Workbench {
     logsFor(root).on('trace-incomplete', this.traceIncomplete);
     this.assignmentUploads = new AssignmentUploads(root);
     this.store = new Store(root); this.observeFullRecordSaves();
+    this.memberUsage = new MemberUsageSync(root);
     this.codexDesktop.configureRequestGuard?.(() => ({ enabled: this.store.settings.codexRequestGuard ?? true,
       certificateFile: this.store.settings.codexCaCertificate || undefined }));
     this.remote = new SharedFiles(() => this.broadcast()); this.remote.setProjectAccess(id => this.connectedProjects.has(id)); this.queue = new TransferQueue(this.store, this.remote, () => this.broadcast());
@@ -2487,6 +2511,7 @@ export class Workbench {
         const runtime = await this.runtime(s); if(!(runtime instanceof AgentRuntime))throw new Error('原生 Cursor 运行器不匹配'); await runtime.ensureStarted();
         const pending = s.cursorPendingSubmission ||= {id:randomUUID(),text:userText};
         await this.store.save();
+        this.recordMemberUsage(s, 'tasks', pending.id);
         await runtime.rpc.request('cursor/nativeEnqueue',{sessionId:s.nativeId,id:pending.id,text:userText},10000,submitted);
         delete s.cursorPendingSubmission; await this.store.save(); this.broadcast(); return true;
       } catch (error) {
@@ -2577,6 +2602,7 @@ export class Workbench {
         await this.store.save();
         if (canceled() || s.closedAt) return false;
       }
+      if (!questionRunId && !draft) this.recordMemberUsage(s, 'tasks');
       s.status = 'idle'; const started = await runtime.prompt(input.text, { userText, context: input.context, capabilities, submitted, messageId: preview?.id });
       handedOff = true;
       if (started && edit) delete s.historyEditRecovery;
@@ -2626,6 +2652,7 @@ export class Workbench {
       if (s.closedAt || this.stoppingSessions.has(id) || this.closing || this.runtimes.get(id) !== runtime) throw new Error('会话已关闭或正在停止，引导未发送');
       this.assertReferencesAvailable(s, input.sources);
       await runtime.steer(expectedTurnId, input.text, { userText, context: input.context, capabilities });
+      this.recordMemberUsage(s, 'steers');
       const recordVersion = ++this.backgroundRecordChangeVersion, recordOwner = s.binding ? accountIdentity(s.binding) : this.backgroundRecordSaveOwner();
       try { await this.store.save(); }
       catch (error: any) { this.recordBackgroundSaveFailure('steer', error, recordVersion, s, recordOwner); }
@@ -4226,6 +4253,7 @@ export class Workbench {
       if (entry.view.expired || this.sideChats.get(id) !== entry) throw Error('侧边提问已关闭，请重新创建');
       this.assertCanWork(parent.binding);
       delete entry.view.session.stoppedAt;
+      this.recordMemberUsage(entry.view.session, 'tasks');
       const accepted = await entry.runtime.prompt(prompt, { userText: text, capabilities, submitted, context: { workRecord: false, sourceHashes: Object.fromEntries(sources.map(file => [file.id, file.sha256])) } });
       if (!accepted) throw new Error(entry.view.session.error || '消息未确认送达，请核对侧聊记录');
       if (!references || JSON.stringify(entry.view.pendingReferences) === JSON.stringify(pending)) delete entry.view.pendingReferences;
@@ -4248,7 +4276,9 @@ export class Workbench {
       const capabilities = await entry.runtime.resolveCapabilities(input.capabilities || []);
       const attachmentIndex = await this.resultReferences.prepareContext(entry.view.session);
       this.composerSession(sessionId);
-      return await entry.runtime.steer(turnId, input.text + (sources.length ? sourceHeader + sources.map(sourceText).join('\n\n') : '') + (attachmentIndex ? '\n\n成果附件按需取件索引：' + attachmentIndex : ''), { userText: input.text, capabilities, context: { workRecord: false, sourceHashes: Object.fromEntries(sources.map(file => [file.id, file.sha256])) } });
+      const accepted = await entry.runtime.steer(turnId, input.text + (sources.length ? sourceHeader + sources.map(sourceText).join('\n\n') : '') + (attachmentIndex ? '\n\n成果附件按需取件索引：' + attachmentIndex : ''), { userText: input.text, capabilities, context: { workRecord: false, sourceHashes: Object.fromEntries(sources.map(file => [file.id, file.sha256])) } });
+      if (accepted) this.recordMemberUsage(entry.view.session, 'steers');
+      return accepted;
     } finally { entry.busy = false; }
   }
   async stopSideChat(id: string) { const entry = this.sideChat(id); if (entry.view.session.inputQueue) entry.view.session.inputQueue.paused = true; entry.view.session.stoppedAt = new Date().toISOString(); await entry.runtime.cancel(); this.broadcast(); }
@@ -4566,5 +4596,5 @@ export class Workbench {
     }
     return this.closeTask;
   }
-  private async closeOnce() { this.closing = true; await this.resultApi.close(); await this.resultReferences.close(); await this.scheduled.close(); clearInterval(this.directoryTimer); await this.directoryJob; clearInterval(this.inputQueueTimer); await this.clearSideChats(); clearInterval(this.codexSyncTimer); await this.codexSyncJob; await this.rsi.close(); await this.questions.close(); this.stopNativeTranscriptSync(); clearInterval(this.contentWatch); await this.activity.close(); await this.contentSyncJob; await this.projectBackgroundSync; for (const timer of this.trajectoryTimers.values()) clearTimeout(timer); this.trajectoryTimers.clear(); clearTimeout(this.deltaTimer); this.deltaTimer = undefined; await Promise.allSettled(this.archiving.values()); clearTimeout(this.timer); this.timer = undefined; try { await this.flushEdits(); } catch (error) { this.closing = false; this.changed(); throw error; } this.closing = true; for (const job of this.catalogJobs.values()) job.controller.abort(); await Promise.allSettled([...this.catalogJobs.values()].map(job => job.promise)); await this.projectSync.close(); await this.accounts.close(); await this.accountSync.close(); const interrupted = this.store.sessions.filter(s => { const runtime = this.runtimes.get(s.id); return !(runtime instanceof AgentRuntime && runtime.sharedDesktop) && s.purpose === 'work' && !s.closedAt && ['starting', 'running', 'approval'].includes(s.status) && !s.stoppedAt; }); await Promise.all([...this.runtimes.values()].map(runtime => runtime.close())); this.remote.disconnect(); for (const s of interrupted) { s.status = 'error'; s.error = '应用关闭时任务尚未完成，已中断；可检查已有结果后继续发送。'; } await this.traceMigration; await Promise.all(this.eventWrites.values()); await this.store.save(); await this.journal.close(); await this.cursorDesktop.close(); }
+  private async closeOnce() { this.closing = true; await this.resultApi.close(); await this.resultReferences.close(); await this.scheduled.close(); clearInterval(this.directoryTimer); await this.directoryJob; clearInterval(this.inputQueueTimer); await this.clearSideChats(); clearInterval(this.codexSyncTimer); await this.codexSyncJob; await this.rsi.close(); await this.questions.close(); this.stopNativeTranscriptSync(); clearInterval(this.contentWatch); await this.activity.close(); await this.contentSyncJob; await this.projectBackgroundSync; for (const timer of this.trajectoryTimers.values()) clearTimeout(timer); this.trajectoryTimers.clear(); clearTimeout(this.deltaTimer); this.deltaTimer = undefined; await Promise.allSettled(this.archiving.values()); clearTimeout(this.timer); this.timer = undefined; try { await this.flushEdits(); } catch (error) { this.closing = false; this.changed(); throw error; } this.closing = true; for (const job of this.catalogJobs.values()) job.controller.abort(); await Promise.allSettled([...this.catalogJobs.values()].map(job => job.promise)); await this.projectSync.close(); await this.accounts.close(); await this.accountSync.close(); const interrupted = this.store.sessions.filter(s => { const runtime = this.runtimes.get(s.id); return !(runtime instanceof AgentRuntime && runtime.sharedDesktop) && s.purpose === 'work' && !s.closedAt && ['starting', 'running', 'approval'].includes(s.status) && !s.stoppedAt; }); await Promise.all([...this.runtimes.values()].map(runtime => runtime.close())); this.remote.disconnect(); for (const s of interrupted) { s.status = 'error'; s.error = '应用关闭时任务尚未完成，已中断；可检查已有结果后继续发送。'; } await this.traceMigration; await Promise.all(this.eventWrites.values()); await this.memberUsage.settle(); await this.store.save(); await this.journal.close(); await this.cursorDesktop.close(); }
 }

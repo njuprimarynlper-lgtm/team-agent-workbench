@@ -21,6 +21,8 @@ import { accountRecordsSchema, type AccountSnapshot } from '../shared/account-da
 import { directionDirectorySchema, mergeDirectionUpdates, prepareDirectionSave, savedDirectionsSchema, type DirectionDirectory, type DirectionRecord } from '../shared/directions';
 import { hashFile } from './artifacts';
 import { PROJECT_BRIEF_FILE, projectBriefSchema, projectBriefMarkdown, type ProjectBrief } from '../shared/project-brief';
+import type { UsageReport } from '../shared/member-usage';
+import { writeLocalUsage } from './local-member-usage';
 
 export class LocalFileConnection {
   profile?: ConnectionProfile; workspace?: WorkspaceAccess; workspaces: WorkspaceAccess[] = [];
@@ -74,6 +76,15 @@ export class LocalFileConnection {
       const records = accountRecordsSchema.parse(write.records);
       if (write.revision !== current.revision) return { ...current, conflict: true };
       const next = { revision: current.revision + 1, records }; await atomicJson(file, next); return next;
+    });
+  }
+  async submitUsage(report: UsageReport) {
+    const profile = this.channel().profile!, proof = this.proof, root = this.root;
+    return registryLock(root, async () => {
+      const user = authorizeUser(await readRegistry(root), profile.username, proof);
+      if (this.profile !== profile || this.proof !== proof) throw new Error('账号已改变');
+      if (user.mustChangePassword) throw new Error('首次登录请先设置新密码');
+      return writeLocalUsage(root, profile.username, report);
     });
   }
   private directionFile(username: string) { return `/.workbench-local/directions/${createHash('sha256').update(username).digest('hex')}.json`; }

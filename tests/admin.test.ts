@@ -180,7 +180,7 @@ test('server update uploads current worker files after a rebuild without reconne
     return inflateSync(Buffer.from(payload, 'base64')).toString();
   };
   try {
-    for (const name of ['admin.py', 'acl_support.py', 'group_ops.py', 'content.py']) await fs.copyFile(path.join('server', name), path.join(directory, name));
+    for (const name of ['admin.py', 'acl_support.py', 'group_ops.py', 'usage.py', 'content.py']) await fs.copyFile(path.join('server', name), path.join(directory, name));
     await fs.appendFile(path.join(directory, 'content.py'), '\n# old-worker-before-rebuild\n');
     await remote.connect({ host: '127.0.0.1', port: f.port, username: 'root', root: '/srv/teamspace', fingerprint: '' }, 'login-secret', '', async () => true);
     assert.match(workerFrom(f.programs.at(-1)!), /old-worker-before-rebuild/);

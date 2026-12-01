@@ -5,11 +5,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import { randomUUID } from 'node:crypto';
 import { LocalAdminConnection } from '../src/admin/local-connection';
 import { LocalFileConnection } from '../src/core/local-files';
 import { memberProfile } from './fixtures/member-profile';
 import { readRegistry, diskPath, writeRegistry, passwordHash, registryLock } from '../src/core/local-space';
 import { Workbench } from '../src/core/workbench';
+import { usageDay } from '../src/shared/member-usage';
+// @ts-expect-error Shared fixture.
+import { authLauncher } from './fixtures/auth-launcher.mjs';
 
 test('parallel local project writes reserve one lock and tolerate repeated release and reacquisition', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'wb-registry-lock-'));
@@ -49,6 +53,60 @@ async function setup() {
   const clean = async () => { admin.disconnect(); if (!base.startsWith(path.join(os.tmpdir(), 'workbench-local-'))) throw new Error('unsafe cleanup'); await fs.rm(base, { recursive: true, force: true, maxRetries: 4 }); };
   return { base, root, admin, profile, config, connect, clean };
 }
+
+test('usage totals deduplicate accounts across devices, ignore stale reports, and count steering separately', async () => {
+  const x = await setup();
+  try {
+    const alice = await x.connect('alice'), bob = await x.connect('bob');
+    await alice.changePassword('member-test-password', 'alice-usage-password');
+    await bob.changePassword('member-test-password', 'bob-usage-password');
+    const day = usageDay(), firstDevice = randomUUID(), secondDevice = randomUUID();
+    const report = (deviceId: string, tasks: number, steers: number) => ({ deviceId, days: [{ day, tasks, steers }] });
+    await alice.submitUsage(report(firstDevice, 2, 1));
+    await alice.submitUsage(report(firstDevice, 2, 1));
+    await alice.submitUsage(report(secondDevice, 3, 0));
+    await alice.submitUsage(report(firstDevice, 1, 0));
+    await bob.submitUsage(report(firstDevice, 0, 1));
+    const summary = await x.admin.memberUsage('today');
+    assert.equal(summary.dailyActive, 2);
+    assert.equal(summary.weeklyActive, 2);
+    assert.equal(summary.totalTasks, 5);
+    assert.deepEqual(summary.members.map(row => [row.username, row.tasks, row.steers]), [['alice', 5, 1], ['bob', 0, 1], ['carol', 0, 0]]);
+    alice.disconnect();
+    await assert.rejects(alice.submitUsage(report(firstDevice, 5, 1)), /请先连接/);
+  } finally { await x.clean(); }
+});
+
+test('a workbench task sent offline appears in central statistics after reconnecting', async () => {
+  const x = await setup(), wb = new Workbench(path.join(x.base, 'user-usage'), () => {}, () => {});
+  try {
+    const member = await x.connect('alice'), password = 'alice-workbench-password';
+    await member.changePassword('member-test-password', password);
+    const fixture = await authLauncher(path.join(x.base, 'cli'), { status: 'ready', turn: 'success' });
+    await wb.store.init();
+    await wb.configureWorkspace(x.config('alice'), password, x.base, async () => false);
+    wb.store.settings.providerPaths.codex = fixture.launcher;
+    const project = await syncedProject(wb, '使用统计测试');
+    const session = await wb.createSession('codex', x.base, project.id);
+    wb.remote.disconnect();
+    assert.ok(await wb.send(session.id, '在离线时发送的任务'));
+    assert.equal((await x.admin.memberUsage('today')).totalTasks, 0);
+
+    await wb.configureWorkspace(x.config('alice'), password, x.base, async () => false);
+    const deadline = Date.now() + 5000;
+    for (;;) {
+      const summary = await x.admin.memberUsage('today');
+      if (summary.totalTasks) {
+        assert.equal(summary.totalTasks, 1);
+        assert.equal(summary.dailyActive, 1);
+        assert.equal(summary.members.find(row => row.username === 'alice')?.tasks, 1);
+        break;
+      }
+      assert.ok(Date.now() < deadline, 'usage was not uploaded after reconnection');
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+  } finally { await wb.close(); await x.clean(); }
+});
 
 test('group member changes preserve other groups and roles even from a stale admin connection', async () => {
   const x = await setup();

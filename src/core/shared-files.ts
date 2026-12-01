@@ -50,6 +50,7 @@ export class SharedFiles {
   passwordStatus() { return this.backend.passwordStatus(); }
   changePassword(oldPassword: string, newPassword: string) { return this.backend.changePassword(oldPassword, newPassword); }
   accountData(write?: AccountSnapshot) { return this.backend.accountData(write); }
+  submitUsage(report: import('../shared/member-usage').UsageReport) { return this.backend.submitUsage(report); }
   memberDirections(directions?: unknown) { return this.backend.memberDirections(directions); }
   accountFile(hash: string, local: string, upload: boolean) { return this.backend.accountFile(hash, local, upload); }
   channel(binding?: RemoteBinding) { if (binding) this.assertProject(binding.project.id); return this.backend.channel(binding); }

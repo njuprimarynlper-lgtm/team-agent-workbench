@@ -372,6 +372,7 @@ export class SftpConnection {
     } catch (e) { await fsp.rm(temp, { force: true }); throw friendlySftp(e); }
   }
   accountData(write?: AccountSnapshot): Promise<AccountSnapshot & { conflict?: boolean }> { return this.request({ op: write ? 'account_write' : 'account_read', ...(write || {}) }); }
+  submitUsage(report: import('../shared/member-usage').UsageReport): Promise<boolean> { return this.request({ op: 'usage_submit', report }); }
   async memberDirections(directions?: unknown): Promise<DirectionDirectory> {
     try {
       if (directions) await this.request({ op: 'directions_save', directions: prepareDirectionSave(directions) });

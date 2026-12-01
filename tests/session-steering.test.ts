@@ -12,6 +12,8 @@ import { acceptedSessionContext } from '../src/shared/session-context';
 import type { AgentSession, SessionInput } from '../src/shared/types';
 import { ComposerActions, composerMode, followUpAction } from '../src/renderer/composer-actions';
 import { SessionInputQueue } from '../src/renderer/session-input-queue';
+import { MemberUsageSync } from '../src/core/member-usage';
+import { accountIdentity } from '../src/shared/account-data';
 import { grantTestWorkspace, offlineProjectId } from './fixtures/offline-workspace';
 // @ts-expect-error Shared fixture.
 import { authLauncher } from './fixtures/auth-launcher.mjs';
@@ -93,6 +95,14 @@ test('Codex steer uses the same active turn, includes newly selected context/cap
     // JSON storage omits unset optional fields (for example a legacy reply's phase).
     assert.deepEqual(restored.sessions[0].messages, JSON.parse(JSON.stringify(s.messages)));
     assert.deepEqual(wb.snapshot().activeTurns, {}, 'runtime turn IDs are never restored from disk');
+    let uploaded = false;
+    await new MemberUsageSync(wb.store.root).sync(accountIdentity(s.binding!), () => true, async report => {
+      assert.equal(report.days.reduce((total, day) => total + day.tasks, 0), 1);
+      assert.equal(report.days.reduce((total, day) => total + day.steers, 0), 2);
+      uploaded = true;
+      return true;
+    });
+    assert.ok(uploaded);
   } finally { await t.cleanup(); }
 });
 

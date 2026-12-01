@@ -50,7 +50,7 @@ def load_admin():
     admin = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(admin)
     # Exactly the worker bundle layout used by AdminConnection.loadCode.
-    body = b'\n'.join((REPO / ('server/' + name)).read_bytes() for name in ['acl_support.py', 'group_ops.py', 'content.py'])
+    body = b'\n'.join((REPO / ('server/' + name)).read_bytes() for name in ['acl_support.py', 'group_ops.py', 'usage.py', 'content.py'])
     admin.CONTENT_WORKER_ZLIB_BASE64 = base64.b64encode(zlib.compress(body)).decode()
     return admin
 

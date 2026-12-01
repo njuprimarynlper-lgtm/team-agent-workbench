@@ -3,6 +3,7 @@
 Windows mocks ownership/chmod only. It is not a substitute for the Linux case.
 """
 import copy
+import datetime
 import importlib.util
 import json
 import os
@@ -21,6 +22,31 @@ spec.loader.exec_module(content)
 BRIEF = dict(background='项目背景', objectives='提升质量', acceptance='指标验收')
 
 class ContentRules(unittest.TestCase):
+    def test_member_usage_is_account_scoped_and_replaces_retried_reports(self):
+        today = datetime.date(2026, 11, 30)
+        device = str(uuid.uuid4())
+        second = str(uuid.uuid4())
+
+        def submit(actor, device_id, tasks, steers, day=today):
+            report = dict(deviceId=device_id, days=[dict(day=day.isoformat(), tasks=tasks, steers=steers)])
+            self.assertTrue(self.call(actor, op='usage_submit', report=report))
+
+        self.assertEqual(content.usage_summary(self.root, self.state, 'week', today)['totalTasks'], 0)
+        submit('alice', device, 1, 1)
+        submit('alice', device, 3, 2)
+        submit('alice', device, 1, 1)
+        submit('alice', second, 2, 0)
+        submit('bob', device, 0, 1)
+        submit('carol', device, 7, 0, today - datetime.timedelta(days=1))
+        with self.assertRaises(ValueError):
+            self.call('alice', op='usage_submit', report=dict(username='bob', deviceId=device, days=[]))
+        with self.assertRaises(PermissionError):
+            self.call('missing-member', op='usage_submit', report={})
+        weekly = content.usage_summary(self.root, self.state, 'week', today)
+        self.assertEqual((weekly['from'], weekly['dailyActive'], weekly['weeklyActive'], weekly['totalTasks']), ('2026-11-30', 2, 2, 5))
+        self.assertEqual([(row['username'], row['tasks'], row['steers']) for row in weekly['members']], [('alice', 5, 2), ('bob', 0, 1), ('carol', 0, 0)])
+        self.assertEqual(content.usage_summary(self.root, self.state, 'last30', today)['totalTasks'], 12)
+
     def test_owner_and_admin_directory_policy_versions_category_without_changing_body(self):
         item = self.publish()
         current = content.read_json(self.directory / '.workbench-content.json')

@@ -10,6 +10,8 @@ import { scanLocalStorage } from './storage-usage';
 import { catalogProjects, purgeProject, type ProjectPurgeMode } from './project-purge';
 import { bumpMemberAccess, memberDelta, memberPublicState, prepareMemberOperation, type MemberRegistryState } from './member-registry';
 import type { MemberDelta } from './member-protocol';
+import { usagePeriodSchema, type UsagePeriod } from '../shared/member-usage';
+import { readLocalUsage } from '../core/local-member-usage';
 
 export class LocalAdminConnection {
   snapshot: AdminSnapshot = { connected: false, verified: false, busy: false };
@@ -155,6 +157,13 @@ export class LocalAdminConnection {
     const generation = this.generation, data = await readRegistry(this.root);
     if (data.state.teamId !== this.teamId || generation !== this.generation) throw new Error('本地共享区已改变，请重新连接');
     return scanLocalStorage(this.root, data.state, request, signal);
+  }
+  async memberUsage(period: UsagePeriod) {
+    if (!this.snapshot.connected || !this.snapshot.verified || this.snapshot.role !== 'administrator') throw new Error('只有总管理员可以查看使用统计');
+    if (!this.snapshot.state?.initialized || !this.teamId) throw new Error('请先初始化团队空间');
+    const generation = this.generation, root = this.root, data = await readRegistry(root);
+    if (data.state.teamId !== this.teamId || generation !== this.generation) throw new Error('本地共享区已改变，请重新连接');
+    return readLocalUsage(root, data.state.users, usagePeriodSchema.parse(period));
   }
   async projectCatalog() {
     if (!this.snapshot.connected || !this.snapshot.verified || this.snapshot.role !== 'administrator') throw new Error('只有总管理员可以清理项目');

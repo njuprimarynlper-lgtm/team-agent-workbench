@@ -197,6 +197,7 @@ async function initializeWindow(slot: number): Promise<AdminContext> {
       } else if (action === 'choose.directory') value = (await dialog.showOpenDialog(window, { properties: ['openDirectory', 'createDirectory'] })).filePaths[0] || '';
       else if (action === 'disconnect') { if (remote.snapshot.busy || reverse.busy) throw new Error('请等待操作完成'); await members!.settle(); storageAbort?.abort(); storageAbort = undefined; reverse.disconnect(); remote.disconnect(); value = true; }
       else if (action === 'operation') { if (reverse.busy) throw new Error('请等待反向隧道设置完成'); value = await members!.operation(adminOperationSchema.parse(payload)); }
+      else if (action === 'usage.summary') value = await remote.memberUsage(payload as import('../shared/member-usage').UsagePeriod);
       else if (action === 'storage.scan') {
         if (storageAbort) throw new Error('共享空间统计正在进行，请等待完成或取消');
         const controller = new AbortController(); storageAbort = controller;
