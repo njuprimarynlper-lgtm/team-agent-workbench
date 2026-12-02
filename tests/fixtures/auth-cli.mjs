@@ -140,6 +140,22 @@ else if (command === 'login' && process.argv[3] === 'status') {
     } else if (m.method === 'thread/inject_items') {
       if (m.params.threadId !== threadId) send({ id: m.id, error: { code: -32602, message: 'Wrong thread' } });
       else send({ id: m.id, result: {} });
+    } else if (current.manualCompact && m.method === 'thread/read') {
+      send({ id: m.id, result: { thread: { id: threadId, status: { type: 'idle' } } } });
+    } else if (current.manualCompact && m.method === 'thread/compact/start') {
+      if (m.params.threadId !== threadId) { send({ id: m.id, error: { code: -32602, message: 'Wrong thread' } }); return; }
+      const turnId = randomUUID(), item = { type: 'contextCompaction', id: randomUUID() };
+      send({ id: m.id, result: {} });
+      send({ method: 'turn/started', params: { threadId, turn: { id: turnId, status: 'inProgress' } } });
+      send({ method: 'item/started', params: { threadId, turnId, item } });
+      setTimeout(() => {
+        if (current.manualCompact === 'failed') {
+          send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'failed', error: { message: '压缩测试拒绝' } } } });
+          return;
+        }
+        send({ method: 'item/completed', params: { threadId, turnId, item } });
+        send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed' } } });
+      }, 500);
     } else if (m.method === 'thread/start' || m.method === 'thread/resume') {
       threadId = m.params.threadId || (current.nativeHistory ? randomUUID() : m.params.ephemeral ? 'fake-background-' + process.pid : 'fake-thread');
       if (current.nativeHistory && process.env.CODEX_HOME) {

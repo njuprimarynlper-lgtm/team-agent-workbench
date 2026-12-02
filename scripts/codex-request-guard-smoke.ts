@@ -3,19 +3,23 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import http from 'node:http';
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { zstdDecompressSync } from 'node:zlib';
 import { JsonRpc } from '../src/core/rpc';
 import { resolveProvider } from '../src/core/providers';
-import { createCodexRequestGuard } from '../src/core/codex-request-guard';
+import { codexGuardCompactionRequired, createCodexRequestGuard } from '../src/core/codex-request-guard';
 
 async function main() {
 const root = path.resolve('.test-data', 'request-guard-cli-' + Date.now()); await fs.mkdir(root, { recursive: true });
-const received: { bytes: number; summary: boolean }[] = [];
+const sha256 = (body: Buffer) => createHash('sha256').update(body).digest('hex');
+const received: { bytes: number; encoding?: string; hash: string }[] = [];
 const service = http.createServer(async (req, res) => {
   if (req.method !== 'POST' || !req.url?.endsWith('/responses')) { res.writeHead(404).end(); return; }
   const chunks: Buffer[] = []; for await (const chunk of req) chunks.push(Buffer.from(chunk));
-  const bytes = Buffer.concat(chunks), value = JSON.parse((req.headers['content-encoding'] === 'zstd' ? zstdDecompressSync(bytes) : bytes).toString()); received.push({ bytes: bytes.length, summary: value.tool_choice === 'none' });
+  const bytes = Buffer.concat(chunks), encoding = req.headers['content-encoding'];
+  const decoded = encoding === 'zstd' ? zstdDecompressSync(bytes) : bytes;
+  JSON.parse(decoded.toString('utf8'));
+  received.push({ bytes: bytes.length, encoding, hash: sha256(decoded) });
   assert.equal(req.headers.authorization, 'Bearer LOCAL_FAKE_KEY');
   const item = { type: 'message', id: 'msg_' + received.length, role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'GUARD_OK', annotations: [] }] };
   res.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -44,7 +48,9 @@ const legacyArgs = ['app-server', '-c', 'model_provider=workbench_guard_openai',
   '-c', 'model_providers.workbench_guard_openai.name=OpenAI', '-c', 'model_providers.workbench_guard_openai.base_url=http://127.0.0.1',
   '-c', 'model_providers.workbench_guard_openai.wire_api=responses', '-c', 'model_providers.workbench_guard_openai.requires_openai_auth=true',
   '-c', 'model_providers.workbench_guard_openai.supports_websockets=false'];
-const guardOptions = legacy ? { sourceConfig: { model_provider: 'openai', openai_base_url: upstream }, preserveOpenaiAlias: true as const } : undefined;
+const boundaryThread = 'guard-boundary-fixture';
+const guardOptions = { requireCompactionAtThreshold: (threadId: string) => threadId === boundaryThread,
+  ...(legacy ? { sourceConfig: { model_provider: 'openai', openai_base_url: upstream }, preserveOpenaiAlias: true as const } : {}) };
 let rpc = new JsonRpc(executable, legacy ? legacyArgs : ['app-server'], root, false, env);
 let protectedRoute: Awaited<ReturnType<typeof createCodexRequestGuard>> | undefined;
 const events: any[] = []; rpc.on('message', event => { if (event.id !== undefined) rpc.reject(event.id, 'Synthetic check does not authorize tools'); else events.push(event); });
@@ -68,6 +74,51 @@ try {
   assert.equal((await wait(2)).params.turn.status, 'failed');
   assert.equal(received.length, 1, 'oversized original must never reach model service');
   assert.equal(protectedRoute.guard.stats.forwarded, 1); assert.equal(protectedRoute.guard.stats.rejected, 1);
+  // A fixture with exact encoded byte counts avoids depending on the installed
+  // CLI's varying tool catalog and prompt overhead for the threshold assertions.
+  const guardUrl = await protectedRoute.guard.start();
+  const prefix = '{"input":[{"role":"user","content":"', suffix = '"}]}';
+  const bodyAt = (bytes: number) => prefix + 'x'.repeat(bytes - prefix.length - suffix.length) + suffix;
+  const sendBoundary = (body: string, compact = false) => fetch(guardUrl + '/responses', { method: 'POST', body,
+    headers: { authorization: 'Bearer LOCAL_FAKE_KEY', 'content-type': 'application/json', 'thread-id': boundaryThread,
+      ...(compact ? { 'x-codex-turn-metadata': '{"request_kind":"compaction"}' } : {}) }, signal: AbortSignal.timeout(5000) });
+  const justBelowThreshold = bodyAt(799_999);
+  const allowed = await sendBoundary(justBelowThreshold);
+  assert.equal(allowed.status, 200);
+  await allowed.text();
+  assert.deepEqual(received.pop(), { bytes: 799_999, encoding: undefined, hash: sha256(Buffer.from(justBelowThreshold)) });
+  const exactThreshold = await sendBoundary(bodyAt(800_000));
+  assert.equal(exactThreshold.status, 400);
+  const thresholdError = await exactThreshold.json() as { error: { code: string } };
+  assert.equal(thresholdError.error.code, codexGuardCompactionRequired);
+  assert.equal(received.length, 1);
+  const exactLimit = bodyAt(1_000_000);
+  const compactAtLimit = await sendBoundary(exactLimit, true);
+  assert.equal(compactAtLimit.status, 200);
+  await compactAtLimit.text();
+  const exactUpload = received.pop()!;
+  assert.equal(exactUpload.hash, sha256(Buffer.from(exactLimit)));
+  if (provider === 'openai') {
+    assert.equal(exactUpload.encoding, 'zstd');
+    assert(exactUpload.bytes < 1_000_000);
+  } else {
+    assert.equal(exactUpload.encoding, undefined);
+    assert.equal(exactUpload.bytes, 1_000_000);
+  }
+  const largeCompactBody = JSON.stringify({ input: [{ type: 'reasoning', encrypted_content: randomBytes(1_060_000).toString('base64') }] });
+  const largeCompact = await sendBoundary(largeCompactBody, true);
+  assert.equal(largeCompact.status, 200);
+  await largeCompact.text();
+  const largeUpload = received.pop()!;
+  assert.equal(largeUpload.hash, sha256(Buffer.from(largeCompactBody)));
+  assert(largeUpload.bytes >= 1_000_000);
+  if (provider === 'openai') {
+    assert.equal(largeUpload.encoding, 'zstd');
+    assert(largeUpload.bytes < Buffer.byteLength(largeCompactBody));
+  } else {
+    assert.equal(largeUpload.encoding, undefined);
+    assert.equal(largeUpload.bytes, Buffer.byteLength(largeCompactBody));
+  }
   await rpc.close(); await protectedRoute.guard.close();
   rpc = new JsonRpc(executable, legacy ? legacyArgs : ['app-server'], root, false, env); events.length = 0;
   rpc.on('message', event => { if (event.id !== undefined) rpc.reject(event.id, 'No tools'); else events.push(event); });
@@ -81,7 +132,7 @@ try {
   await rpc.request('turn/start', { threadId, input: [{ type: 'text', text: 'Continue; only reply GUARD_OK.' }] });
   assert.equal((await wait(1)).params.turn.status, 'completed'); assert.equal(received.length, 2);
   assert.deepEqual(await fs.readFile(path.join(root, 'config.toml')), before);
-  console.log(JSON.stringify({ passed: true, provider, legacy, underBudgetBytes: received[0].bytes, oversizedRejectedLocally: true, reconnected: true, configUnchanged: true }));
+  console.log(JSON.stringify({ passed: true, provider, legacy, underBudgetBytes: received[0].bytes, oversizedRejectedLocally: true, exactCompactionThreshold: 800_000, compactAtOneMillion: provider === 'openai' ? 'lossless-zstd' : 'original', oversizedCompactForwarded: true, reconnected: true, configUnchanged: true }));
 } catch (error) {
   console.error(JSON.stringify({ received, stats: protectedRoute?.guard.stats, errors: events.filter(e => e.method === 'error' || e.method === 'turn/completed').map(e => e.params) })); throw error;
 } finally { await rpc.close(); await protectedRoute?.guard.close(); service.closeAllConnections(); await new Promise<void>(resolve => service.close(() => resolve())); }

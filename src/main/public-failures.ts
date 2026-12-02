@@ -15,7 +15,7 @@ const exactOperationNames: Record<string, string> = {
   'content.list':'读取团队成果', 'content.history':'读取团队历史', 'content.preview':'预览团队文件', 'conclusion.list':'读取个人成果',
   'assignment.list':'读取项目任务', 'question.sync':'同步求助记录', 'draft.deleteMany':'删除整理记录', 'draft.retry':'重新整理成果', 'settings.agent.save':'保存 Agent 设置',
   'provider.catalog':'读取模型和额度', 'provider.permissions':'检查执行权限',
-  'session.record.save':'保存本机会话记录', 'session.status':'读取会话状态', 'session.mode':'切换对话模式', 'session.modes':'读取可用对话模式',
+  'session.record.save':'保存本机会话记录', 'session.status':'读取会话状态', 'session.mode':'切换对话模式', 'session.modes':'读取可用对话模式', 'session.compact':'压缩会话上下文',
   'session.tools.configuration':'打开工具配置', 'session.skills.configure':'保存 Skill 设置', 'session.mcp.login':'登录 MCP 服务',
   'session.mcp.add':'添加 MCP 服务', 'session.mcp.update':'修改 MCP 服务', 'session.mcp.remove':'删除 MCP 服务', 'session.mcp.toggle':'切换 MCP 服务开关',
   'session.plan.execute':'执行计划', 'session.plan.revise':'修改计划', 'session.plan.confirmRetry':'确认计划未执行', 'session.connection.restore':'恢复会话连接',

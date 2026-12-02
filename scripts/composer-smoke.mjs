@@ -6,6 +6,7 @@ import path from 'node:path';
 import { authLauncher } from '../tests/fixtures/auth-launcher.mjs';
 import { dismissStartupLogin } from './connection-helpers.mjs';
 const expect = baseExpect.configure({ timeout: 20000 });
+const compactOnly = process.argv.includes('--compact-only');
 const root = process.cwd(), data = path.join(root, '.test-data', 'composer-' + Date.now());
 const fixture = await authLauncher(path.join(data, 'cli'), { status: 'ready', turn: 'success' });
 await fs.mkdir(path.join(data, '.cursor'), { recursive: true });
@@ -106,6 +107,22 @@ try {
     const invocation = (await rpcCalls()).find(message => message.method === (provider === 'codex' ? 'turn/start' : 'session/prompt') && (message.params.input?.[0]?.text || message.params.prompt?.[0]?.text || '').includes('第一行\n第二行'));
     if (provider === 'codex') {
       assert(invocation.params.input[0].text.startsWith('$codex-fixture-skill @fixture-plugin 第一行\n第二行'));
+      await expect.poll(async () => (await current()).status).toBe('idle');
+      await fixture.write({ status: 'ready', turn: 'success', manualCompact: true });
+      const existing = await current();
+      await input.fill('/');
+      await page.getByRole('option', { name: /压缩上下文/ }).click();
+      await expect(page.getByText('正在压缩上下文…', { exact: true })).toBeVisible();
+      await expect(input).toHaveValue('');
+      await input.fill('/compact'); await input.press('Enter'); await expect(input).toHaveValue('');
+      await input.fill('/compact'); await page.getByRole('button', { name: '发送任务', exact: true }).click(); await expect(input).toHaveValue('');
+      await fixture.write({ status: 'ready', turn: 'success', manualCompact: 'failed' });
+      await input.fill('/compact'); await input.press('Enter');
+      await expect(page.getByText(/压缩测试拒绝/)).toBeVisible(); await expect(input).toHaveValue('/compact');
+      assert.equal((await rpcCalls()).filter(message => message.method === 'thread/compact/start' && message.params.threadId === existing.nativeId).length, 4);
+      assert.equal((await rpcCalls()).filter(message => message.method === 'turn/start').length, 1);
+      assert.equal((await current()).messages.length, existing.messages.length);
+      if (compactOnly) break;
       assert(invocation.params.input.some(item => item.type === 'skill' && item.name === 'codex-fixture-skill'));
       assert(invocation.params.input.some(item => item.type === 'mention' && item.path === 'plugin://fixture-plugin@fixture-marketplace'));
     } else {
@@ -169,5 +186,5 @@ try {
     await call('session.close', { id: session.id });
   }
   assert.deepEqual(errors, []);
-  console.log('Composer UI passed: native Skill/plugin selection and one-message chips/invocation, inline model/permission menus, quotas, noninterrupting switch preserving native identity and drafts, retry, compact viewport geometry; for Codex and Cursor: Enter sends, Shift+Enter inserts newline, Chinese IME confirmation and repeat do not send, empty input does not send, Ctrl+Enter stays supported, busy-session draft remains intact.');
+  console.log(compactOnly ? 'Manual Codex compact passed: menu, Enter and send button use the same native thread; failures keep the input and no command is sent as chat.' : 'Composer UI passed: native Skill/plugin selection and one-message chips/invocation, inline model/permission menus, quotas, noninterrupting switch preserving native identity and drafts, retry, compact viewport geometry; for Codex and Cursor: Enter sends, Shift+Enter inserts newline, Chinese IME confirmation and repeat do not send, empty input does not send, Ctrl+Enter stays supported, busy-session draft remains intact.');
 } finally { await app.close(); }

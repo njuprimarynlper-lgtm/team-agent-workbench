@@ -1925,6 +1925,27 @@ export class Workbench {
     if (s.provider === 'cursor' && (s.mode || 'default') === mode) return s;
     return this.updateSessionSettings(s, () => { s.mode = mode; });
   }
+  async compactSession(id: string) {
+    this.assertWorkspace();
+    const session = this.session(id); this.assertCanWork(session.binding);
+    if (session.provider !== 'codex' || session.purpose !== 'work' || session.codexRemote) throw new Error('手动压缩仅支持本机 Codex 工作会话');
+    if (!session.nativeId) throw new Error('当前会话还没有需要压缩的上下文');
+    if (session.codexPrivateFork) throw new Error('请先恢复本机独立会话，再压缩上下文');
+    if (session.closedAt || this.closing || this.stoppingSessions.has(id)) throw new Error('会话已关闭或正在停止');
+    if (this.sending.has(id) || this.steering.has(id) || this.attachingCodex.has(id) || this.changingSettings.has(id) || session.directoryMove
+      || this.questions.lockedPeer(id) || session.inputQueue?.editing || session.contextCompacting || !['idle', 'error'].includes(session.status))
+      throw new Error('会话仍有操作待处理，请等本轮结束后再压缩');
+    this.sending.add(id);
+    const cancelled = () => this.closing || this.canceledSends.has(id);
+    try {
+      if (!session.codexDesktop) await this.requireAuth('codex', session.cwd, session.networkRoute);
+      if (cancelled()) throw new Error('会话已停止，未启动压缩');
+      const runtime = await this.runtime(session);
+      if (!(runtime instanceof AgentRuntime)) throw new Error('当前会话未连接 Codex');
+      await runtime.compactContext(cancelled);
+      return true;
+    } finally { this.sending.delete(id); this.canceledSends.delete(id); }
+  }
   async executePlan(id: string, messageId: string) {
     const s = this.session(id); this.assertCanWork(s.binding);
     const plan = s.proposedPlan;

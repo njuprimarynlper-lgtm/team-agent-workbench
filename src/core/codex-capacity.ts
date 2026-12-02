@@ -31,7 +31,6 @@ export interface CodexSubmission {
   selection: { model?: string; effort?: string };
   progressed: boolean; rerouted: boolean; recovering: boolean; cancelled?: boolean;
   pendingError?: unknown; errorTimer?: ReturnType<typeof setTimeout>;
-  guardRecoveries?: number;
+  guardRecovered?: boolean;
   lastSteerText?: string;
-  pressureAttempt?: { bytes: number; count: number };
 }

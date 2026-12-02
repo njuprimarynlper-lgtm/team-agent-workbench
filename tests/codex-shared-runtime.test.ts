@@ -42,6 +42,39 @@ function setup() {
   original.removeAllListeners(); runtime.rpc = rpc;
   return { session, runtime, rpc, emit: (method: string, params: any, id?: string) => rpc.emit('message', { method, params, ...(id ? { id } : {}) }) };
 }
+test('manual compact uses the existing shared thread and waits for both native completion events without sending a turn', async () => {
+  const f = setup();
+  try {
+    await f.runtime.ensureStarted();
+    f.session.status = 'error'; f.session.error = 'previous turn failed';
+    const before = [...f.session.messages];
+    let settled = false;
+    const job = f.runtime.compactContext(() => false).finally(() => { settled = true; });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.deepEqual(f.rpc.calls.filter(item => item.method === 'thread/compact/start'), [{ method: 'thread/compact/start', params: { threadId: 'thread' } }]);
+    assert.equal(f.session.contextCompacting, true);
+    assert.equal(settled, false, 'the empty acknowledgement is not success');
+    await assert.rejects(f.runtime.compactContext(() => false), /非空闲/);
+    f.emit('turn/started', { threadId: 'thread', turn: { id: 'compact' } });
+    f.emit('item/completed', { threadId: 'thread', turnId: 'compact', item: { type: 'contextCompaction' } });
+    await Promise.resolve(); assert.equal(settled, false);
+    f.emit('turn/completed', { threadId: 'thread', turn: { id: 'compact', status: 'completed' } });
+    await job;
+    assert.equal(f.session.contextCompacting, undefined);
+    assert.equal(f.session.status, 'error'); assert.equal(f.session.error, 'previous turn failed');
+    assert.deepEqual(f.session.messages, before);
+    assert(!f.rpc.calls.some(item => item.method === 'turn/start' || item.method === 'turn/steer'));
+  } finally { await f.runtime.close(); }
+});
+test('manual compact refuses a desktop turn not yet reflected in the local session', async () => {
+  const f = setup();
+  try {
+    await f.runtime.ensureStarted();
+    f.rpc.onRead = async () => ({ thread: f.rpc.thread('active') });
+    await assert.rejects(f.runtime.compactContext(() => false), /未确认原生会话空闲/);
+    assert(!f.rpc.calls.some(item => item.method === 'thread/compact/start'));
+  } finally { await f.runtime.close(); }
+});
 test('joining mid-turn hydrates a prefix, replays authoritative completion, and excludes other threads', async () => {
   const f = setup();
   f.rpc.onResume = () => f.emit('item/agentMessage/delta', { threadId: 'other', itemId: 'foreign', delta: 'must not appear' });

@@ -276,6 +276,7 @@ async function dispatch(action: string, raw: unknown, owner: BrowserWindow, pref
     case 'provider.catalog': { const p = z.object({ provider, cwd: text.min(1), networkRoute: z.enum(['direct', 'management']).optional(), forceRefresh: z.boolean().optional() }).parse(raw); return workbench.catalog(p.provider, p.cwd, p.networkRoute, p.forceRefresh); }
     case 'session.capabilities': { const p = z.object({ id, forceRefresh: z.boolean().optional(), kind: z.enum(['skill', 'plugin']).optional() }).parse(raw); return workbench.capabilities(p.id, p.forceRefresh, p.kind); }
     case 'session.modes': return workbench.modes(z.object({ id }).parse(raw).id);
+    case 'session.compact': return workbench.compactSession(z.object({ id }).parse(raw).id);
     case 'session.mode': { const p = z.object({ id, mode: z.enum(['default', 'plan', 'ask']) }).parse(raw); return workbench.changeMode(p.id, p.mode); }
     case 'session.plan.confirmRetry': { const p = planExecuteSchema.parse(raw); return workbench.confirmPlanRetry(p.id, p.messageId); }
     case 'session.plan.execute': { const p = planExecuteSchema.parse(raw); return workbench.executePlan(p.id, p.messageId); }

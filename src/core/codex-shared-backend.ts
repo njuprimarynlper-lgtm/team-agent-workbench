@@ -81,13 +81,15 @@ export function sharedGuardConfigArgs(config: Record<string, any>) {
   };
   return Object.entries(values).flatMap(([key, value]) => ['-c', `${key}=${typeof value === 'string' ? JSON.stringify(value) : value}`]);
 }
-async function startSharedGuard(options: { executable: string; sourceHome: string; cwd: string; env?: NodeJS.ProcessEnv; certificateFile?: string }) {
+async function startSharedGuard(options: { executable: string; sourceHome: string; cwd: string; env?: NodeJS.ProcessEnv; certificateFile?: string },
+  requireCompactionAtThreshold: (threadId: string) => boolean) {
   const rpc = new JsonRpc(options.executable, ['app-server', '-c', 'sqlite_home=' + JSON.stringify(options.sourceHome)], options.cwd, true,
     { ...options.env, CODEX_HOME: options.sourceHome, CODEX_SQLITE_HOME: options.sourceHome });
   try {
     await rpc.request('initialize', { clientInfo: { name: 'team_agent_guard_bootstrap', version: '1' } }, 10000);
     rpc.notify('initialized');
-    return await createCodexRequestGuard(rpc, options.cwd, options.env || {}, options.certificateFile ? () => options.certificateFile! : undefined);
+    return await createCodexRequestGuard(rpc, options.cwd, options.env || {}, options.certificateFile ? () => options.certificateFile! : undefined,
+      { requireCompactionAtThreshold });
   } finally { await rpc.close(); }
 }
 export async function startCodexSharedBackend(options: { executable: string; sourceHome: string; cwd: string; stateDirectory: string; env?: NodeJS.ProcessEnv; configArgs?: string[]; recover?: boolean; requestGuard?: { enabled: boolean; certificateFile?: string } }) {
@@ -107,6 +109,7 @@ export async function startCodexSharedBackend(options: { executable: string; sou
   let descriptor: CodexDesktopBridge;
   let monitor: ReturnType<typeof setInterval> | undefined;
   const clients = new Set<WebSocket>(), router = new CodexApprovalRouter();
+  const requireCompactionAtThreshold = (threadId: string) => router.ownsWorkbenchTurn(threadId);
   const websocket = new WebSocketServer({ noServer: true, maxPayload: localCodexPayloadLimit });
   const match = (target: string | undefined) => {
     if (!target || target.length !== route.length) return false;
@@ -193,7 +196,7 @@ export async function startCodexSharedBackend(options: { executable: string; sou
     if (record && alive) { backendPort = record.port; backendToken = record.token; identity = record.process; adopted = true; }
     else {
       if (options.requestGuard?.enabled) {
-        const prepared = await startSharedGuard({ ...options, certificateFile: options.requestGuard.certificateFile });
+        const prepared = await startSharedGuard({ ...options, certificateFile: options.requestGuard.certificateFile }, requireCompactionAtThreshold);
         guard = prepared.guard;
         guardArgs = sharedGuardConfigArgs(prepared.config);
       }
@@ -217,7 +220,7 @@ export async function startCodexSharedBackend(options: { executable: string; sou
     }
     if (adopted && record?.guard) {
       guard = new CodexRequestGuard({ upstream: record.guard.upstream, compression: record.guard.compression,
-        env: await guardNetworkEnvironment(options.env || {}), route: record.guard.route,
+        env: await guardNetworkEnvironment(options.env || {}), route: record.guard.route, requireCompactionAtThreshold,
         certificateFile: record.guard.certificateFile ? () => record.guard!.certificateFile! : undefined });
       await guard.start();
     }

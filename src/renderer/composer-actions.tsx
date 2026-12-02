@@ -46,6 +46,7 @@ export function ComposerActions({ session, activeTurnId, text, busy, locked, sen
   if (locked) return <button className="send" aria-label="发送任务" disabled title="自动对话进行中，不能手动发送"><ArrowUp size={20}/></button>;
   if (session.cursorNative && !isCursorFileSession(session)) return <button className="send" aria-label="发送任务" disabled title={cursorSharedSessionUnavailable}><ArrowUp size={20}/></button>;
   return <>
+    {session.contextCompacting && <span className="muted small" role="status">正在压缩上下文…</span>}
     {paused && !session.inputQueue?.items.length && resume && <button className="primary compact" aria-label="继续对话" title="从停下的地方继续这次对话" disabled={busy} onClick={resume}>继续</button>}
     {mode !== 'wait' && <button className="send" aria-label={sendLabel} title={sendLabel} disabled={!text.trim() || busy} onClick={send}>{busy ? <LoaderCircle size={18} className="spin"/> : <ArrowUp size={20}/>}</button>}
     {confirmStop && <span role="status">再按 Esc 停止</span>}

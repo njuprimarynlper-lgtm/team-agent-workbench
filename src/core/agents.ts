@@ -27,7 +27,7 @@ import { CliConnectionTracker } from './cli-connection';
 import type { CliConnection } from '../shared/cli-connection';
 import { codexModelUnavailableMessage } from '../shared/model-selection';
 import { TurnTimingTracker } from './turn-timing';
-import { createCodexRequestGuard, type CodexRequestGuard, type GuardRequestSize } from './codex-request-guard';
+import { codexGuardCompactionRequired, createCodexRequestGuard, type CodexRequestGuard, type GuardUploadCheck } from './codex-request-guard';
 import { CodexAutoCompaction } from './codex-auto-compaction';
 import { capacityFallbackModel, isCodexCapacityError, type CodexSubmission } from './codex-capacity';
 export interface AgentHooks { diagnostic?: (error: unknown) => void; changed: () => void; messageChanged?: (id?: string) => void; historyChanged?: (ids: string[]) => void; event: (value: unknown) => void; done: () => void; authFailed?: (error: unknown) => void; needsApproval?: (kind: 'question' | 'approval') => void; connectionChanged?: (value: CliConnection) => void; }
@@ -142,7 +142,7 @@ export class AgentRuntime {
       });
       this.autoCompaction?.close();
       this.autoCompaction = new CodexAutoCompaction(guard, this.rpc, () => this.session.nativeId, undefined,
-        (request, body) => this.checkCodexUpload(request, body), () => ({ cwd: this.executionCwd, id: this.session.id }));
+        (_request, body) => this.checkCodexUpload(body));
     }
   }
   private discardEmptyCursorSession() {
@@ -332,6 +332,7 @@ export class AgentRuntime {
     } else if (s.provider === 'codex') {
       await this.connectCodex();
       if (this.closing) return;
+      if (this.localCodexHistory && s.purpose === 'work') this.autoCompaction ||= new CodexAutoCompaction(undefined, this.rpc, () => s.nativeId);
       if (this.guardEnabled && !this.guardConfig) {
         const legacy = this.storage?.legacyGuardProvider;
         const sourceConfig = legacy ? (await this.authBridge!.configuration('config/read', { includeLayers: false, cwd: s.cwd })).config : undefined;
@@ -652,6 +653,38 @@ export class AgentRuntime {
     if (this.session.provider === 'cursor' && resolved.filter(item => item.kind === 'skill').length > 1) throw new Error('Cursor 每条消息只能显式调用一个 Skill，请重新选择');
     return resolved;
   }
+  async compactContext(cancelled: () => boolean) {
+    const s = this.session, threadId = s.nativeId;
+    if (s.provider !== 'codex' || !threadId) throw new Error('当前没有可以压缩的 Codex 上下文');
+    const previous = { status: s.status, error: s.error, failure: s.failure };
+    const assertIdle = () => {
+      if (this.closing || cancelled() || s.closedAt || s.nativeId !== threadId) throw new Error('会话已关闭、停止或变更，未启动压缩');
+      if (this.uncertainCodexTurn) throw new Error('尚未确认上一轮已结束，请先恢复会话连接');
+      if (this.turnActive || this.compacting || s.contextCompacting || !['idle', 'error'].includes(s.status)) throw new Error('当前会话非空闲，请等本轮结束后再压缩');
+    };
+    assertIdle();
+    await this.ensureStarted();
+    assertIdle();
+    const compact = this.autoCompaction ||= new CodexAutoCompaction(undefined, this.rpc, () => s.nativeId);
+    await compact.assertReady();
+    const { thread } = await this.rpc.request('thread/read', { threadId }, 5000);
+    assertIdle();
+    if (thread?.id !== threadId || thread.status?.type !== 'idle') throw new Error('未确认原生会话空闲，请等 Codex 中的操作结束后再压缩');
+    this.compacting = true; s.contextCompacting = true; s.status = 'running'; this.hooks.changed();
+    try {
+      const job = compact.startManual();
+      if (!job) throw new Error('当前连接无法发起原生压缩，请恢复会话连接或检查 Codex CLI 版本');
+      const result = await job;
+      this.hooks.event({ method: 'workbench/manualCompact', ...result });
+      if (result.status === 'uncertain' || result.status === 'closed') {
+        previous.status = 'error'; previous.error = result.message || '压缩期间 CLI 连接已关闭，请恢复连接后核对压缩结果'; previous.failure = undefined;
+      }
+      if (result.status !== 'completed') throw new Error(result.message || previous.error || '原生上下文压缩未完成');
+    } finally {
+      this.compacting = false; s.contextCompacting = undefined;
+      if (!this.closing) { Object.assign(s, previous); this.hooks.changed(); }
+    }
+  }
   async prompt(text: string, options?: { userText: string; context: Omit<MessageContext, 'nativeId' | 'accepted'>; capabilities?: AgentCapabilityOption[]; submitted?: () => void; messageId?: string }) {
     if (this.uncertainCodexTurn) throw new Error('尚未确认上一轮已结束，请停止任务或重新连接后再发送；本次输入已保留。');
     if (this.session.cursorNative) assertCursorSharedSessionAvailable();
@@ -732,53 +765,51 @@ export class AgentRuntime {
     this.retiredCodexTurns.add(id);
     if (this.retiredCodexTurns.size > 100) this.retiredCodexTurns.delete(this.retiredCodexTurns.values().next().value!);
   }
-  private checkCodexUpload(request: GuardRequestSize, body: Buffer) {
+  private checkCodexUpload(body: Buffer | undefined): ReturnType<GuardUploadCheck> {
     const job = this.codexSubmission;
     if (!job || !this.turnActive) return;
     if (this.closing || job.cancelled || this.session.stoppedAt) throw Error('会话已停止，原请求未上传');
     if (job.recovering) throw Error('原请求正在等待原生压缩，未上传');
-    const mandatory = request.uploadBytes === undefined;
-    if (job.pressureAttempt && !mandatory) return;
-    if (job.pressureAttempt && (request.inputBytes >= job.pressureAttempt.bytes || job.pressureAttempt.count >= 3))
-      throw Error(`原生 compact 后请求仍无法无损压至 1 MB 以下（解码后 ${request.inputBytes} 字节），输入已保留；请缩小本次输入。`);
-    if (!this.turnId || this.session.approvals.length || this.steering) {
-      if (!mandatory) return;
-      throw Error('当前轮次状态无法安全启动压缩，原请求未上传');
-    }
-    if (!this.autoCompaction?.canStartAtUpload(request.inputBytes, mandatory)) return;
+    if (!body || job.guardRecovered || job.rerouted || !this.turnId || this.session.approvals.length || this.steering ||
+      !this.autoCompaction?.canStartAutomatic()) return 'compaction-required';
     // thread/read can still show a started item after Codex has serialized
     // its result. Keep only result IDs for reconciliation after native compact.
-    const items = JSON.parse(body.toString('utf8')).input;
+    let items: unknown;
+    try { items = JSON.parse(body.toString('utf8'))?.input; }
+    catch { return 'compaction-required'; }
     const results = new Set<string>();
     if (Array.isArray(items)) for (const item of items) {
       if (['function_call_output', 'custom_tool_call_output'].includes(item?.type) &&
           typeof item.call_id === 'string' && item.output != null) results.add(item.call_id);
     }
-    return this.compactCodexSubmission(job, this.turnId, { bytes: request.inputBytes, results });
+    return this.compactCodexSubmission(job, this.turnId, results);
   }
-  private recoverCodexGuard(): boolean {
-    const job = this.codexSubmission, rejection = this.autoCompaction?.localRejection;
-    if (!job || !rejection || !this.turnActive || this.closing) return false;
+  private isCodexGuardCompactionRequired(error: any) {
+    if (!this.localCodexHistory && !this.autoCompaction?.guard) return false;
+    return [error, error?.code, error?.message, error?.additionalDetails, error?.data?.code, error?.data?.message]
+      .some(value => typeof value === 'string' && value.includes(codexGuardCompactionRequired));
+  }
+  private recoverCodexGuard(failedTurn: string, error: unknown): boolean {
+    const job = this.codexSubmission;
+    if (!job || !this.isCodexGuardCompactionRequired(error) || !this.turnActive || this.closing) return false;
     if (job.recovering) return true;
     clearTimeout(job.errorTimer); job.pendingError = undefined;
-    const failedTurn = this.turnId;
     this.retireCodexTurn(failedTurn); // Ignore duplicate terminal errors even when recovery is refused.
-    const refusal = rejection.replace(/原生 compact 尚未执行.*$/, '').trim();
-    const fail = (detail: string) => this.finish(`${refusal}\n${detail}已有对话和本次输入已保留。`);
+    const fail = (detail: string) => this.finish(`请求达到 800,000 字节，未上传。${detail}已有对话和本次输入已保留。`);
     if (job.cancelled || this.session.stoppedAt) { fail('已停止，原生 compact 未启动。'); return true; }
-    if (job.guardRecoveries) { fail('原生 compact 已执行一次，但重试仍被大小保护拒发；已停止自动重试，请减少附件或拆分本轮输入。'); return true; }
-    if (job.progressed || job.rerouted || this.steering || this.session.approvals.length) {
-      fail('本轮已有输出、工具操作或状态变化，原生 compact 未启动；已停止自动重放以免重复执行。'); return true;
+    if (job.guardRecovered) { fail('原生 compact 后请求仍达到 800,000 字节，请减少附件或拆分本轮输入。'); return true; }
+    if (job.rerouted || this.steering || this.session.approvals.length || this.session.desktopWaitingApproval) {
+      fail('本轮状态无法安全续写，请核对已执行的操作后手动压缩。'); return true;
     }
     if (!failedTurn) { fail('无法确认原轮次。'); return true; }
     void this.compactCodexSubmission(job, failedTurn);
     return true;
   }
-  private async compactCodexSubmission(job: CodexSubmission, previousTurn: string, pressure?: { bytes: number; results: Set<string> }) {
-    const reason = pressure ? 'pre-upload-overflow' : 'local-rejection';
+  private async compactCodexSubmission(job: CodexSubmission, previousTurn: string, heldResults?: Set<string>) {
+    const reason = heldResults ? 'pre-upload-overflow' : 'local-rejection';
     job.recovering = true; ++job.revision;
     this.compacting = true; this.session.contextCompacting = true; this.hooks.changed();
-    if (pressure) {
+    if (heldResults) {
       this.uncertainCodexTurn = { id: previousTurn };
       this.retireCodexTurn(previousTurn);
     }
@@ -788,17 +819,24 @@ export class AgentRuntime {
       const user = thread?.turns?.flatMap((turn: any) => turn.items || []).findLast((item: any) => item.type === 'userMessage');
       return user?.content?.filter((part: any) => part.type === 'text').map((part: any) => part.text).join('\n') === (job.lastSteerText ?? job.userText);
     };
+    const verifyTools = (items: any[]) => {
+      const unknown = items.find(item => !['userMessage', 'reasoning', 'agentMessage', 'plan', 'contextCompaction'].includes(item.type)
+        && !['completed', 'failed', 'declined'].includes(item.status) && !(item.type === 'commandExecution' && Number.isInteger(item.exitCode))
+        && !heldResults?.has(item.id));
+      if (unknown) throw Error(`没有找到工具「${unknown.command || unknown.tool || unknown.id}」的执行结果，已暂停续写以避免重复执行。`);
+    };
     try {
-      if (!pressure) {
+      if (!heldResults) {
         const before = (await read()).thread;
         if (!live()) return;
         const last = before?.turns?.at(-1);
-        if (!['idle', 'notLoaded', 'systemError'].includes(before?.status?.type) || last?.id !== previousTurn || last.status !== 'failed'
-          || !sameInput(before) || !Array.isArray(last.items) || last.items.some((item: any) => !['userMessage', 'reasoning'].includes(item.type))) {
+        if (before?.id !== job.params.threadId || !['idle', 'notLoaded', 'systemError'].includes(before?.status?.type) || last?.id !== previousTurn || last.status !== 'failed'
+          || !sameInput(before) || !Array.isArray(last.items)) {
           throw Error('无法确认原轮次和保留输入，原生 compact 未启动。');
         }
+        verifyTools(last.items);
       }
-      const compact = pressure ? this.autoCompaction?.startAtUpload(previousTurn, pressure.bytes) : this.autoCompaction?.start(previousTurn, true);
+      const compact = this.autoCompaction?.startAutomatic(previousTurn);
       if (!compact) throw Error('原生 compact 暂不可用，请稍后重试。');
       this.hooks.event({ method: 'workbench/autoCompact', reason, status: 'started' });
       const result = await compact;
@@ -812,15 +850,9 @@ export class AgentRuntime {
         || ![previousTurn, result.turnId].includes(after?.turns?.at(-1)?.id)
         || !['interrupted', 'failed', 'completed'].includes(previous?.status) || !Array.isArray(previous.items))
         throw Error('原生 compact 已完成，但无法核对保留输入或会话状态。');
-      if (pressure) {
-        const unknown = previous.items.find((item: any) => !['userMessage', 'reasoning', 'agentMessage', 'plan', 'contextCompaction'].includes(item.type)
-          && !['completed', 'failed', 'declined'].includes(item.status) && !(item.type === 'commandExecution' && Number.isInteger(item.exitCode))
-          && !pressure.results.has(item.id));
-        if (unknown) throw Error(`没有找到工具「${unknown.command || unknown.tool || unknown.id}」的执行结果，已暂停续写以避免重复执行。`);
-      }
+      verifyTools(previous.items);
       this.uncertainCodexTurn = undefined; this.turnId = undefined;
-      job.guardRecoveries = (job.guardRecoveries || 0) + 1;
-      if (pressure) job.pressureAttempt = { bytes: pressure.bytes, count: (job.pressureAttempt?.count || 0) + 1 };
+      job.guardRecovered = true;
       job.params = { ...job.params, input: [] }; job.recovering = false;
       this.compacting = false; this.session.contextCompacting = undefined; this.hooks.changed();
       this.connection.begin();
@@ -999,35 +1031,17 @@ export class AgentRuntime {
   private finish(error?: string) {
     if (this.compacting) return;
     this.session.contextCompacting = undefined;
-    if (this.codexSubmission?.attempts || this.codexSubmission?.guardRecoveries) this.retireCodexTurn(this.turnId);
+    if (this.codexSubmission?.attempts || this.codexSubmission?.guardRecovered) this.retireCodexTurn(this.turnId);
     clearTimeout(this.codexSubmission?.errorTimer); this.codexSubmission = undefined;
     this.timing.finish(error ? 'error' : this.session.stoppedAt ? 'stopped' : 'completed');
     this.connection.finish(error);
     const capacityError = this.session.provider === 'codex' && isCodexCapacityError(error);
     const modelError = this.session.provider === 'codex' && !capacityError ? codexModelUnavailableMessage(error, this.session.model || this.nativeModel) : undefined;
-    const completedTurn = this.turnActive, completedTurnId = this.turnId; this.turnActive = false;
+    const completedTurn = this.turnActive; this.turnActive = false;
     if (error && !modelError && !capacityError) { const issue = permissionIssue(error); if (issue) this.session.permissionIssue = issue; else if (!this.session.cursorNative) this.hooks.authFailed?.(error); }
     this.session.status = error ? 'error' : 'idle'; this.session.error = modelError || error; this.session.approvals = [];
     this.session.desktopWaitingApproval = false; this.session.desktopSyncPending = false; clearTimeout(this.sharedRefresh); this.sharedRefresh = undefined;
     this.turnId = undefined; this.requests.clear(); this.fileChanges.clear();
-    const compact = completedTurn && !error && !this.session.stoppedAt && !this.closing ? this.autoCompaction?.start(completedTurnId) : undefined;
-    if (compact) {
-      // Keep the existing per-session queue blocked until native maintenance has
-      // ended. It is not a second user turn, timing entry, answer or completion.
-      this.compacting = true; this.session.contextCompacting = true; this.session.status = 'running'; this.hooks.changed();
-      void compact.then(result => {
-        this.compacting = false; this.session.contextCompacting = undefined;
-        if (this.closing) return;
-        const unsafe = result.status === 'uncertain' || result.status === 'closed';
-        this.session.status = unsafe ? 'error' : 'idle';
-        this.session.error = unsafe ? result.message || '自动压缩期间 CLI 连接已关闭，请重新连接后继续。' : undefined;
-        if (result.status === 'failed') this.message(randomUUID(), 'system', result.message || '原生 compact 未完成，后续请求继续使用大小保护。');
-        this.hooks.event({ method: 'workbench/autoCompact', status: result.status, message: result.message });
-        this.hooks.changed(); this.hooks.done();
-      });
-      return;
-    }
-    this.autoCompaction?.discardPending();
     this.hooks.changed(); if (completedTurn) this.hooks.done();
   }
   private onMessage(m: RpcMessage) {
@@ -1135,20 +1149,23 @@ export class AgentRuntime {
         this.message(randomUUID(), 'system', `Codex 服务已将本轮从「${p.fromModel || '原模型'}」切换至「${p.toModel}」（${p.reason || '服务端路由'}）。`);
         this.hooks.event({ method, params: p }); return;
       }
-      if (method === 'error' && !p.willRetry && submission && (this.autoCompaction?.localRejection || isCodexCapacityError(p.error || p))) {
+      const error = p.error || p;
+      const compactRequired = method === 'error' && this.isCodexGuardCompactionRequired(error);
+      if (method === 'error' && !p.willRetry && submission && (compactRequired || isCodexCapacityError(error))) {
         if (submission.recovering) return;
         // Error is not proof of a completed turn. Wait for its terminal event before retrying.
-        submission.pendingError = p.error || p;
+        submission.pendingError = error;
         clearTimeout(submission.errorTimer);
         submission.errorTimer = setTimeout(() => {
           if (this.codexSubmission === submission) {
             this.uncertainCodexTurn = { id: this.turnId };
-            this.finish(this.autoCompaction?.localRejection ? '请求被本地大小保护拒发，尚未确认本轮结束；原生 compact 未启动，输入已保留，请停止任务或重新连接后继续。' : 'Codex 模型容量不足，尚未确认本轮结束；未自动重试。请停止任务或重新连接后继续，已有输入保留。');
+            this.finish(compactRequired ? '请求达到 800,000 字节，尚未确认本轮结束；原生 compact 未启动，输入已保留，请停止任务或重新连接后继续。' : 'Codex 模型容量不足，尚未确认本轮结束；未自动重试。请停止任务或重新连接后继续，已有输入保留。');
           }
         }, 5000);
         return;
       }
-      if (method === 'turn/completed' && p.turn?.status === 'failed' && this.recoverCodexGuard()) return;
+      if (method === 'turn/completed' && p.turn?.status === 'failed' &&
+        (this.recoverCodexGuard(p.turn.id, p.turn.error) || this.recoverCodexGuard(p.turn.id, submission?.pendingError))) return;
       if (method === 'turn/completed' && p.turn?.status !== 'interrupted' && (p.turn?.status === 'failed' || p.turn?.error) && this.recoverCodexCapacity(p.turn?.error || submission?.pendingError, true)) return;
       if (!this.timing.active && this.turnActive && method.startsWith('item/')) this.timing.begin(s.messages.findLast(message => message.role === 'user')?.id, p.turnId, true);
       if (s.cliConnection?.state === 'connecting' && (method === 'item/started' || method.startsWith('item/reasoning/') || method === 'item/agentMessage/delta')) this.timing.wait('network', false);
