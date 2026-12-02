@@ -100,6 +100,8 @@ export interface DraftArtifact { classificationVersion?: number; resultStatus?: 
 export type PreparationScope = 'full' | 'incremental';
 export interface PreparationSnapshot { compact?: { at: string; nativeHash?: string }; capturedAt: string; messageCount: number; totalMessageCount?: number; lastMessageId?: string; lastMessageLength?: number; conversationHash: string; scope?: PreparationScope; baseDraftId?: string; baseLastMessageId?: string; baseCapturedAt?: string }
 export interface PreparationCheckpoint { draftId: string; snapshot: PreparationSnapshot }
+export interface Draft { preparationMode?: 'side-question' }
+export interface PreparationSnapshot { baseLastMessageLength?: number }
 export interface ContentMergeSource { category?: ContributionCategory; resultStatus?: import('./result-model').ResultStatus; id: string; revision: number; title: string; author: string; updatedAt: string }
 export interface ContentMergeAnalysis { overview: string; consensus: string[]; conflicts: { topic: string; positions: { sourceIds: string[]; statement: string }[]; resolution?: string; requiresDecision: boolean }[]; evidence: { claim: string; sourceIds: string[] }[]; scope?: string; unresolved: string[] }
 export interface ContentUpdateAction { kind: 'saved_conclusion' | 'attached_session' | 'detached_session' | 'kept_conclusion' | 'deleted_conclusion' | 'acknowledged' | 'archived'; at: string; targetId?: string; targetTitle?: string; sourceRevision?: number; sourceTitle?: string; correctedFromTitle?: string }

@@ -294,13 +294,14 @@ export class AgentRuntime {
     const result = await this.rpc.request('thread/fork', {
       threadId: this.session.nativeId, ephemeral: true, excludeTurns: true,
       cwd: this.executionCwd, developerInstructions: sideConversationInstructions,
+      ...(session.purpose === 'prepare' ? codexPermissionParams(session) : {}),
       ...(this.guardConfig ? { config: this.guardConfig, modelProvider: this.guardConfig.model_provider } : {}),
     });
     const threadId = result.thread?.id;
     if (!threadId || threadId === this.session.nativeId) throw new Error('Codex 未返回独立的临时侧聊');
     // A retained parent already uses a branch-bound RPC. The new side branch
     // must subscribe to the owning transport, not through the parent's guard.
-    const borrowed = new CodexSideRpc(this.forkOwner?.rpc || this.rpc, threadId);
+    const borrowed = new CodexSideRpc(this.forkOwner?.rpc || this.rpc, threadId, session.purpose === 'prepare' ? '成果整理' : '侧边提问');
     this.sideConnections.set(threadId, borrowed);
     borrowed.once('closed', () => this.sideConnections.delete(threadId));
     try {

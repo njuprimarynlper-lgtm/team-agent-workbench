@@ -14,6 +14,8 @@ fs.appendFileSync(path.join(root, 'cli-launches.jsonl'), JSON.stringify(process.
 fs.appendFileSync(path.join(root, 'cli-env.jsonl'), JSON.stringify({ HTTP_PROXY: process.env.HTTP_PROXY, HTTPS_PROXY: process.env.HTTPS_PROXY, NODE_USE_ENV_PROXY: process.env.NODE_USE_ENV_PROXY, NODE_OPTIONS: process.env.NODE_OPTIONS, managementNetwork: process.env.TEAM_AGENT_MANAGEMENT_PROXY }) + '\n');
 let approvalPolicy = mode.permissionConfig?.approval || 'on-request';
 let threadId = 'fake-thread';
+const forkThreads = new Set();
+const threadPolicies = new Map();
 let cursorMode = 'agent';
 let cursorConfigValues = {};
 let cursorSessionId = 'fake-session-' + process.pid;
@@ -138,7 +140,7 @@ else if (command === 'login' && process.argv[3] === 'status') {
       else if (current.status === 'expired') send({ id: m.id, error: { code: -32000, message: 'refresh_token_expired' } });
       else { const reply = () => send({ id: m.id, result: { requiresOpenaiAuth: current.status !== 'custom', account: current.status === 'ready' ? { type: 'chatgpt', email: 'fake@example.com', planType: 'pro' } : null } }); if (current.delay) setTimeout(reply, current.delay); else reply(); }
     } else if (m.method === 'thread/inject_items') {
-      if (m.params.threadId !== threadId) send({ id: m.id, error: { code: -32602, message: 'Wrong thread' } });
+      if (m.params.threadId !== threadId && !forkThreads.has(m.params.threadId)) send({ id: m.id, error: { code: -32602, message: 'Wrong thread' } });
       else send({ id: m.id, result: {} });
     } else if (current.manualCompact && m.method === 'thread/read') {
       send({ id: m.id, result: { thread: { id: threadId, status: { type: 'idle' } } } });
@@ -156,7 +158,18 @@ else if (command === 'login' && process.argv[3] === 'status') {
         send({ method: 'item/completed', params: { threadId, turnId, item } });
         send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed' } } });
       }, 500);
+    } else if (m.method === 'thread/unsubscribe' || m.method === 'turn/interrupt') {
+      respond({ id: m.id, result: {} });
+    } else if (m.method === 'thread/fork') {
+      const forkId = randomUUID(); forkThreads.add(forkId);
+      threadPolicies.set(forkId, { approval: m.params.approvalPolicy || approvalPolicy, sandbox: m.params.sandbox || 'workspace-write' });
+      respond({ id: m.id, result: { thread: { id: forkId, ephemeral: m.params.ephemeral === true }, modelProvider: m.params.modelProvider,
+        sandbox: { type: m.params.sandbox === 'danger-full-access' ? 'dangerFullAccess' : 'workspaceWrite' }, approvalPolicy: m.params.approvalPolicy || approvalPolicy } });
     } else if (m.method === 'thread/start' || m.method === 'thread/resume') {
+      if (m.method === 'thread/resume' && threadPolicies.has(m.params.threadId)) {
+        const policy = threadPolicies.get(m.params.threadId);
+        respond({ id: m.id, result: { thread: { id: m.params.threadId }, approvalPolicy: policy.approval, sandbox: { type: policy.sandbox === 'danger-full-access' ? 'dangerFullAccess' : 'workspaceWrite' } } }); return;
+      }
       threadId = m.params.threadId || (current.nativeHistory ? randomUUID() : m.params.ephemeral ? 'fake-background-' + process.pid : 'fake-thread');
       if (current.nativeHistory && process.env.CODEX_HOME) {
         const file = path.join(process.env.CODEX_HOME, 'sessions', `rollout-${threadId}.jsonl`);
@@ -176,6 +189,8 @@ else if (command === 'login' && process.argv[3] === 'status') {
       send({ method: 'session/update', params: { sessionId: cursorSessionId, update: { sessionUpdate: 'available_commands_update', availableCommands: current.cursorCommands ?? [{ name: 'copy-request-id', description: 'internal' }, { name: 'cursor-fixture-skill', description: 'Cursor fixture skill' }] } } });
     }
     else if (m.method === 'turn/start') {
+      const threadId = m.params.threadId;
+      const turnApprovalPolicy = m.params.approvalPolicy || threadPolicies.get(threadId)?.approval || approvalPolicy;
       log('turn/start');
       if (current.modelErrorOnTurn) { send({ id: m.id, error: { code: -32000, message: current.modelErrorOnTurn } }); return; }
       if (current.rejectTurn) { send({ id: m.id, error: { code: -32000, message: 'Request rejected before acceptance' } }); return; }
@@ -190,19 +205,19 @@ else if (command === 'login' && process.argv[3] === 'status') {
       if (current.userQuestion) { send({ id: 'user-question', method: 'item/tool/requestUserInput', params: { threadId, turnId, questions: [{ id: 'direction', question: '下一步做什么？', options: [{ label: '继续验证' }, { label: '先整理' }] }] } }); return; }
       if (current.refreshAuth) { send({ id: 'auth-refresh', method: 'account/chatgptAuthTokens/refresh', params: { reason: 'unauthorized', previousAccountId: 'fixture-account' } }); return; }
       if (current.permissionDenied) { send({ method: 'item/completed', params: { threadId, item: { id: 'denied-command', type: 'commandExecution', command: 'test command', exitCode: 1, status: 'failed', aggregatedOutput: current.permissionDenied } } }); send({ method: 'turn/completed', params: { threadId, turn: { id: turnId } } }); return; }
-      if (current.toolApproval || current.policyApproval && approvalPolicy !== 'never') { send({ id: 'tool-approval', method: 'item/commandExecution/requestApproval', params: { threadId, turnId, command: 'test command', cwd: process.cwd(), reason: 'Needs approval outside sandbox', availableDecisions: current.denyOnly ? ['decline'] : ['accept', 'decline'] } }); return; }
+      if (current.toolApproval || current.policyApproval && turnApprovalPolicy !== 'never') { send({ id: 'tool-approval', method: 'item/commandExecution/requestApproval', params: { threadId, turnId, command: 'test command', cwd: process.cwd(), reason: 'Needs approval outside sandbox', availableDecisions: current.denyOnly ? ['decline'] : ['accept', 'decline'] } }); return; }
       if (current.turn === 'hang') return;
       if (current.turn === 'crash') { process.exit(9); return; }
       if (current.turn === 'success') {
         const done = () => {
           send({ method: 'item/completed', params: { threadId, item: { id: 'answer', type: 'agentMessage', text: answer('codex') } } });
-          send({ method: 'turn/completed', params: { turn: { id: turnId } } });
+          send({ method: 'turn/completed', params: { threadId, turn: { id: turnId } } });
         }; if (current.turnDelay) setTimeout(done, current.turnDelay); else done();
-      } else if (current.turn === 'network') send({ method: 'turn/completed', params: { turn: { id: turnId, error: { message: 'Network timeout: connection reset' } } } });
+      } else if (current.turn === 'network') send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, error: { message: 'Network timeout: connection reset' } } } });
       else if (current.fileApproval) {
         send({ method: 'item/started', params: { threadId, turnId, item: { id: 'patch-item', type: 'fileChange', changes: [{ path: 'solution.py', kind: { type: 'update' }, diff: '-old_value\n+new_value' }] } } });
         send({ id: 'patch-approval', method: 'item/fileChange/requestApproval', params: { threadId, turnId, itemId: 'patch-item', reason: 'fixture file change' } });
-      } else send({ method: 'turn/completed', params: { turn: { id: turnId, error: { message: '401 Unauthorized: Please log in again' } } } });
+      } else send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, error: { message: '401 Unauthorized: Please log in again' } } } });
     } else if (m.method === 'turn/steer') {
       const reply = () => {
         if (current.steer === 'finish-reject' || current.steer === 'finish-accept') send({ method: 'turn/completed', params: { threadId, turn: { id: turnId } } });

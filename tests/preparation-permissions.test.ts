@@ -38,8 +38,10 @@ for (const provider of ['codex', 'cursor'] as const) test(provider + ': preparat
     await legacyRuntime.ensureStarted(); assert.equal(legacy.permissionMode, 'full');
     const calls = (await fs.readFile(path.join(root, 'cli', 'rpc-calls.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     if (provider === 'codex') {
-      const starts = calls.filter(c => c.method === 'thread/start'); assert(starts.length >= 3);
-      assert(starts.every(c => c.params.approvalPolicy === 'never' && c.params.sandbox === 'danger-full-access'));
+      const forks = calls.filter(c => c.method === 'thread/fork'); assert.equal(forks.length, 2);
+      assert(forks.every(c => c.params.ephemeral === true && c.params.approvalPolicy === 'never' && c.params.sandbox === 'danger-full-access'));
+      const starts = calls.filter(c => c.method === 'thread/start'); assert.equal(starts.length, 2, 'source and legacy adapter only');
+      assert.equal(starts[0].params.approvalPolicy, 'on-request', 'source permissions are preserved');
     } else {
       const modes = calls.filter(c => c.method === 'session/set_mode'); assert(modes.length >= 3); assert(modes.every(c => c.params.modeId === 'agent'));
       const launches = (await fs.readFile(path.join(root, 'cli', 'cli-launches.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line)).filter(args => args.includes('acp'));

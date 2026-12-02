@@ -262,7 +262,9 @@ test('legacy category drafts on local storage retain upload, immutable packages,
     assert((await wb.remote.contentList(wb.remote.binding(p.id))).some(item => item.path === directTeamTransfer.target), 'team members can find the submitted result');
     const next = await wb.prepare(s.id); await until(() => next.generation === 'ready'); assert.notEqual(next.id, d.id);
     await admin.operation({ op: 'group_member', username: 'alice', group: 'local_prepare', role: 'remove', handoffs: { local_prepare: 'bob' } });
-    const denied = await wb.submitDraft(next.id); await until(() => denied.status === 'error'); assert.match(denied.error!, /不属于|项目入口配置已改变/);
+    const denied = await wb.submitDraft(next.id); await until(() => denied.status === 'error');
+    assert.equal(denied.bytes, 0); assert.match(denied.error!, /文件还没开始传输/);
+    assert(!(await bob.remote.contentList(bob.remote.binding(p.id))).some(item => item.path === denied.target), 'revoked membership cannot publish a result');
     const original = await diskPath(share, bob.remote.binding(p.id).project.uploadPath + '/findings/teammate.md'); assert((await fs.stat(original)).size > 0);
   } finally { await Promise.all([wb.close(), bob.close()]); admin.disconnect(); assert(root.startsWith(path.join(os.tmpdir(), 'wb-prepare-local-'))); await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
@@ -279,7 +281,9 @@ test('SFTP candidate discovery skips other-member submissions and trajectories; 
     assert(found.destinations.some(x => x.path.endsWith('/资料'))); assert(!found.destinations.some(x => x.path.endsWith('/bob') || x.path.includes('trajectories')));
     const file = path.join(root, 'notes.txt'); await fs.writeFile(file, 'notes');
     await wb.configureWorkspace(server.profile('bob'), 'test-password', root, async () => true); await wb.connectProject(p.id);
-    const transfer = await wb.queue.enqueue(file, wb.remote.binding(p.id), p.remoteRoot + '/资料', 'upload'); await until(() => transfer.status === 'error'); assert.match(transfer.error!, /只能修改自己的提交/);
+    const transfer = await wb.queue.enqueue(file, wb.remote.binding(p.id), p.remoteRoot + '/资料', 'upload'); await until(() => transfer.status === 'error');
+    assert.equal(transfer.phase, 'rejected'); assert.match(transfer.error!, /服务器没有接受这次上传/);
+    assert(!server.nodes.has(transfer.target), 'a denied write never creates a server file');
     wb.remote.disconnect(); const offline = await discoverDestinations(wb.remote, b, () => true); assert.equal(offline.destinations.length, 1); assert(offline.note);
   } finally { await wb.close(); await server.close(); await fs.rm(root, { recursive: true, force: true }); }
 });
@@ -347,7 +351,8 @@ test('cancel preparation preserves notes and supplements, stops only the helper,
     assert.equal((await wb.prepare(parent.id)).id, d.id); assert.equal(d.generation, 'canceled');
     await fixture.write({ status: 'ready', turn: 'success' });
     await wb.retryPreparation(d.id); await until(() => d.generation === 'ready');
-    assert.equal(d.inputDir, originalInput); assert.equal(d.supplement, '取消后仍保留的补充');
+    assert.notEqual(d.inputDir, originalInput); assert.equal(d.supplement, '取消后仍保留的补充');
+    assert.equal(parent.status, 'running'); assert.equal(parent.closedAt, undefined);
     const body = d.body;
     await wb.cancelPreparation(d.id); assert.equal(d.generation, 'ready'); assert.equal(d.body, body);
     assert.equal(wb.store.transfers.length, 0);

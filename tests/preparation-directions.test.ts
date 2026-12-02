@@ -69,3 +69,15 @@ test('category controls expose one multiline field per checked category, with de
     assert(!again.includes('每个项目整理一条'));
   } finally { (globalThis as any).window = previous; }
 });
+
+test('temporary preparation preserves category rules and custom directions while consuming inherited context', () => {
+  const draft = { inputDir: '/frozen', preparationMode: 'side-question', preparationScope: 'incremental', snapshot: { messageCount: 4, conversationHash: 'range-hash', baseLastMessageId: 'previous', baseCapturedAt: '2026-12-01' }, resultRules: { contract: 4, categories: ['exploration', 'todo'] }, preparationDirections: { exploration: '保留吞吐量实测范围', todo: '逐条保留剩余验证事项' } } as Draft;
+  const prompt = preparationPrompt(draft, []);
+  assert(prompt.includes(JSON.stringify(draft.preparationDirections)));
+  assert(prompt.includes('独立待办') || prompt.includes('不同待办逐条提取'));
+  assert(prompt.includes('不读取或重放 conversation.json'));
+  assert(!prompt.includes('conversationPages 顺序读取'));
+  assert(!prompt.includes('必须读完这 4 条'));
+  assert(prompt.includes('previous') && prompt.includes('2026-12-01'));
+  assert(prompt.includes('"inputCount":4') && prompt.includes('"conversationHash":"range-hash"'));
+});
