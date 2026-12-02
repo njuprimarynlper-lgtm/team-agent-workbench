@@ -28,6 +28,7 @@ import { humanReadableWritingGuide } from '../shared/result-reading';
 import type { ContentUpdateAction } from '../shared/types';
 import { draftDeleteIdsSchema, type DraftDeleteResult } from '../shared/draft-delete';
 import { createHash } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { assertKnownWorkspace, makeWorkspaceSnapshot } from './workspace-access';
 import { gitRevision } from './git-revision';
 import { projectBriefMarkdown } from '../shared/project-brief';
@@ -199,10 +200,27 @@ export class Workbench {
   private projectBackgroundSync?: Promise<void>;
   private projectSyncRequest = 0;
   private readonly memberUsage: MemberUsageSync;
+  private personalMemberUsage?: MemberUsageSync;
+  private readonly usageAccount = new AsyncLocalStorage<{ owner?: string; receipt?: string }>();
+  memberUsageOwner() {
+    if (this.personal) return;
+    const profile = this.remote.profile || this.store.settings.workspaceSnapshot?.profile;
+    return profile && profile.id !== PERSONAL_PROJECT_ID ? accountIdentity(profile) : undefined;
+  }
+  withUsageAccount<T>(owner: string | undefined, operation: () => T, receipt?: string): T {
+    return this.usageAccount.run({ owner, receipt }, operation);
+  }
+  includePersonalUsage(personal: Workbench) {
+    if (personal === this || !personal.personal) return;
+    this.personalMemberUsage = personal.memberUsage;
+    this.syncMemberUsage();
+  }
   private recordMemberUsage(session: AgentSession, kind: 'tasks' | 'steers', receipt?: string) {
     const binding = session.binding;
-    if (!binding || isPersonalBinding(binding) || session.purpose !== 'work' || session.scheduledRun) return;
-    void this.memberUsage.record(accountIdentity(binding), kind, receipt).catch(error => {
+    if (session.purpose !== 'work' || session.scheduledRun) return;
+    const attribution = this.usageAccount.getStore();
+    const owner = binding && !isPersonalBinding(binding) ? accountIdentity(binding) : attribution?.owner;
+    void this.memberUsage.record(owner, kind, receipt || attribution?.receipt).catch(error => {
       logsFor(this.store.root).record('diagnostic', 'usage.record', accountLogScope(this.store.root), { level: 'warning', detail: redactLogText(error) });
     });
   }
@@ -212,7 +230,8 @@ export class Workbench {
     const epoch = this.accountEpoch, owner = accountIdentity(profile);
     const current = () => epoch === this.accountEpoch && !this.configuring && !this.closing
       && this.remote.connected && !!this.remote.profile && accountIdentity(this.remote.profile) === owner;
-    void this.memberUsage.sync(owner, current, report => this.remote.submitUsage(report)).catch(error => {
+    const sources = [this.memberUsage, this.personalMemberUsage].filter((source): source is MemberUsageSync => !!source);
+    void Promise.all(sources.map(source => source.sync(owner, current, report => this.remote.submitUsage(report)))).catch(error => {
       if (current()) logsFor(this.store.root).record('diagnostic', 'usage.sync', accountLogScope(this.store.root), { level: 'warning', detail: redactLogText(error) });
     });
   }
@@ -338,14 +357,15 @@ export class Workbench {
         || this.sending.has(s.id) || this.steering.has(s.id) || this.stoppingSessions.has(s.id)
         || this.changingSettings.has(s.id) || this.attachingCodex.has(s.id) || !!this.questions.lockedPeer(s.id)
         || !!s.contextCompacting || ['starting', 'running', 'approval', 'error'].includes(s.status),
-      send: (id, input, submitted) => this.runAccountOperation('session.send', async () => {
+      send: (id, input, submitted, item) => this.withUsageAccount(item.usageOwner || undefined, () => this.runAccountOperation('session.send', async () => {
         const side = [...this.sideChats.values()].find(entry => entry.view.session.id === id);
         if (side) return this.sendSideChat(side.view.id, input.text, input, submitted);
         const s = this.session(id);
         if (s.title === '新会话') s.title = input.text.trim().slice(0, 40);
         return this.send(id, input.text, input.sourceIds, input.capabilities || [], submitted);
-      }),
-      steer: (id, turnId, input) => this.sideChatParentId(id) ? this.steerSideChat(id, turnId, input) : this.steer(id, turnId, input.text, input.sourceIds, input.capabilities || []),
+      }), item.id),
+      steer: (id, turnId, input, item) => this.withUsageAccount(item.usageOwner || undefined,
+        () => this.sideChatParentId(id) ? this.steerSideChat(id, turnId, input) : this.steer(id, turnId, input.text, input.sourceIds, input.capabilities || []), item.id),
     });
     this.scheduled = new ScheduledTasks(root, {
       resolve: (projectId, taskId) => this.scheduledLocation(projectId, taskId),
@@ -1263,7 +1283,8 @@ export class Workbench {
     if (this.closing || this.stoppingSessions.has(id)) throw new Error('正在停止会话，请稍候');
     if (this.questions.lockedPeer(id)) throw new Error('自动对话进行中，暂不能手动排队');
     if (input.editingQueueItemId) throw Error('请先保存或取消正在编辑的排队消息');
-    return this.inputQueue.enqueue(id, input, session.contextCompacting || input.nextTurnOnly ? undefined : steerTurnId);
+    return this.inputQueue.enqueue(id, input, session.contextCompacting || input.nextTurnOnly ? undefined : steerTurnId,
+      this.usageAccount.getStore()?.owner);
   }
   shouldQueueInput(id: string) {
     const s = this.session(id);

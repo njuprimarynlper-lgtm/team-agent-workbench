@@ -907,6 +907,7 @@ async function createDataContext(root: string, personal = false): Promise<DataCo
   },
     (session, value) => { if (session.networkRoute === 'management') egress?.reportCliStatus(session.provider, session.id, value, session.binding?.username || ''); },new CodexDesktopService({workerFile:path.join(__dirname,runtimeAssets,'codex-desktop-worker.cjs')}), undefined, personal, emitSessionDelta);
   try {
+    if (!personal && personalContext) workbench.includePersonalUsage(personalContext.workbench);
     await workbench.init();
     workbench.store.settings.trustedServerIdentities = serverIdentities.snapshot();
     const egressSecretFile = path.join(root, 'egress-access.bin'), settings = workbench.store.settings.egress, accessCode = await readProtected(egressSecretFile);
@@ -1008,7 +1009,9 @@ if (ownDataDirectory(latestWindow, queueLauncherWindow)) app.whenReady().then(as
         const profile = executing.workbench.store.settings.workspaceSnapshot?.profile;
         if (!profile || accountIdentity(profile) !== payload.expectedAccountKey) throw new Error('账号已改变，输入未写入其他账号；请切回原账号重试');
       }
-      const value = await logContext.run({ operationId: finishLog.operationId }, () => executing.workbench.runAccountOperation(operation, () => dispatch(operation, payload, owner, preferPersonal)));
+      const operationId = finishLog.operationId;
+      const value = await executing.workbench.withUsageAccount(context.workbench.memberUsageOwner(),
+        () => logContext.run({ operationId }, () => executing.workbench.runAccountOperation(operation, () => dispatch(operation, payload, owner, preferPersonal))));
       if (!['snapshot', 'remote.connect', 'project.connection.open'].includes(operation) && contexts.get(owner) !== context) throw new Error('账号已改变，未返回上一个账号的操作结果，请刷新后重试');
       finishLog?.();
       return { ok: true, value: publicErrorState(value, operation, applicationLogs, executing.workbench.store.root) };

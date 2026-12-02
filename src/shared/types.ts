@@ -27,7 +27,7 @@ export interface AgentCapabilitySelection { id: string; kind: AgentCapabilityKin
 export interface AgentCapabilityOption extends AgentCapabilitySelection { description: string; invocation: string; path?: string; source?: string; enabled: boolean; unavailableReason?: string }
 export interface AgentCapabilityCatalog { provider: Provider; skills: AgentCapabilityOption[]; plugins: AgentCapabilityOption[]; checkedAt: string; skillError?: string; pluginError?: string }
 export interface SessionInput { editingQueueItemId?: string; nextTurnOnly?: boolean; text: string; sourceIds: string[]; answers: Record<string, string>; capabilities?: AgentCapabilitySelection[] }
-export interface QueuedSessionInput { id: string; input: SessionInput; state: 'queued' | 'sending'; submitted?: boolean; steerTurnId?: string; failure?: { message: string; uncertain?: boolean } }
+export interface QueuedSessionInput { id: string; input: SessionInput; state: 'queued' | 'sending'; submitted?: boolean; steerTurnId?: string; usageOwner?: string | null; failure?: { message: string; uncertain?: boolean } }
 export interface WorkspaceAccess { path: string; canonicalPath: string; canCreateProject: boolean; role?: import('./team-groups').GroupRole; creator?: string; groupName?: string; groupLabel?: string; accessError?: string; isEmpty?: boolean }
 export interface RemoteEntry { name: string; path: string; kind: 'directory' | 'file' | 'link'; size: number; modified: number }
 export interface FilePreview { name: string; path: string; type: 'text' | 'image' | 'binary'; content: string; truncated: boolean; size: number }

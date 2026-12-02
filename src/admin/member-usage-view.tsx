@@ -31,7 +31,7 @@ export function MemberUsageView({ enabled }: { enabled: boolean }) {
   const members = [...(summary?.members || [])].sort((a, b) => b.tasks - a.tasks || a.username.localeCompare(b.username, 'zh-CN'));
   return <div className="people-page">
     <div className="page-title">
-      <div><h1>使用统计</h1><p className="muted small">按北京时间统计已上报的工作台用量。</p></div>
+      <div><h1>使用统计</h1><p className="muted small">按北京时间汇总已上报的未分项目、个人项目和团队项目用量。每次手动提交计为一次 AI 任务，引导单列。</p></div>
       {enabled && <div className="row">
         <label className="row">任务统计范围<select value={period} onChange={event => setPeriod(event.target.value as UsagePeriod)}>
           <option value="today">今天</option><option value="week">本周</option><option value="last30">最近 30 天</option>

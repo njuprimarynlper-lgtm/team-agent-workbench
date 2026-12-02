@@ -40,3 +40,53 @@ test('offline counts survive restart and preserve submissions made during an upl
     assert.deepEqual(usageRange('week', monday), { today: '2026-11-30', from: '2026-11-30', weekStart: '2026-11-30' });
   } finally { await fs.rm(root, { recursive: true, force: true, maxRetries: 3 }); }
 });
+
+
+test('unassigned events belong to the first syncing account through restart and lost acknowledgement', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'wb-pending-member-usage-'));
+  const at = Date.parse('2026-11-30T00:00:00Z');
+  try {
+    const usage = new MemberUsageSync(root);
+    await usage.record(undefined, 'tasks', undefined, at);
+    await usage.record(undefined, 'steers', undefined, at);
+    await usage.record('alice', 'tasks', undefined, at);
+    await usage.sync('bob', () => false, async () => assert.fail('claimed while offline'));
+
+    let attempted: UsageReport | undefined;
+    await assert.rejects(usage.sync('alice', () => true, async report => {
+      attempted = report;
+      return false;
+    }), /未确认/);
+    assert.deepEqual(attempted?.days, [{ day: usageDay(at), tasks: 1, steers: 1 }]);
+
+    const restarted = new MemberUsageSync(root), uploads: UsageReport[] = [];
+    await restarted.sync('bob', () => true, async () => assert.fail('claimed events cannot change accounts'));
+    await restarted.sync('alice', () => true, async report => { uploads.push(report); return true; });
+    assert.equal(uploads.length, 2);
+    assert.deepEqual(uploads[0], attempted);
+    assert.notEqual(uploads[1].deviceId, uploads[0].deviceId);
+    assert.deepEqual(uploads[1].days, [{ day: usageDay(at), tasks: 1, steers: 0 }]);
+    await restarted.sync('alice', () => true, async () => assert.fail('already acknowledged'));
+  } finally { await fs.rm(root, { recursive: true, force: true, maxRetries: 3 }); }
+});
+
+test('new unassigned events can be claimed by another account during an upload', { timeout: 5000 }, async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'wb-member-usage-concurrent-'));
+  const at = Date.parse('2026-11-30T00:00:00Z'), receipt = randomUUID();
+  try {
+    const usage = new MemberUsageSync(root);
+    await usage.record(undefined, 'tasks', receipt, at);
+    await usage.sync('alice', () => true, async aliceReport => {
+      assert.deepEqual(aliceReport.days, [{ day: usageDay(at), tasks: 1, steers: 0 }]);
+      await usage.record(undefined, 'tasks', receipt, at);
+      await usage.record(undefined, 'steers', undefined, at);
+      await usage.sync('bob', () => true, async bobReport => {
+        assert.notEqual(bobReport.deviceId, aliceReport.deviceId);
+        assert.deepEqual(bobReport.days, [{ day: usageDay(at), tasks: 0, steers: 1 }]);
+        return true;
+      });
+      return true;
+    });
+    for (const owner of ['alice', 'bob']) await usage.sync(owner, () => true, async () => assert.fail('already acknowledged'));
+  } finally { await fs.rm(root, { recursive: true, force: true, maxRetries: 3 }); }
+});
