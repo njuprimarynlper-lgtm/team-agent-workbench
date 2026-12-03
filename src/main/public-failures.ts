@@ -5,6 +5,7 @@ import { accountLogScope, type LogService } from '../core/logging';
 import type { LogScope } from '../shared/logs';
 import type { SessionNetworkRoute } from '../shared/types';
 import { transferFailureMessage } from '../shared/transfer-failure';
+import { codexSyncIssue } from '../shared/codex-sync';
 
 const operationNames: Record<string, string> = { remote: '连接中央节点', project: '处理项目设置', session: '处理会话', content: '读取或更新团队成果', conclusion: '处理个人成果', question: '处理求助', assignment: '处理项目任务', egress: '处理管理端出口', logs: '读取日志', rsi: '处理 AI 推荐', group: '管理项目', member: '管理成员', connect: '连接中央节点', operation: '执行服务器管理操作', settings: '保存设置', scheduledTask: '处理定时任务' };
 const exactOperationNames: Record<string, string> = {
@@ -21,6 +22,8 @@ const exactOperationNames: Record<string, string> = {
   'session.plan.execute':'执行计划', 'session.plan.revise':'修改计划', 'session.plan.confirmRetry':'确认计划未执行', 'session.connection.restore':'恢复会话连接',
   'session.native.list':'读取可导入会话', 'session.native.link':'导入会话', 'session.native.linkMany':'批量导入会话', 'session.native.refresh':'同步原生会话消息',
   'session.codexDesktop.open':'在 Codex 桌面版中打开会话', 'session.codexDesktop.sync':'开启 Codex 桌面版同步', 'session.desktopSync.restore':'恢复桌面版同步',
+  'session.codexDesktop.createSync':'新建同步会话',
+  'session.codexDesktop.check':'核实同步状态',
   'assignment.create':'派发任务', 'assignment.update':'修改任务', 'assignment.members':'读取任务负责人', 'assignment.file.download':'下载任务附件',
   'content.edit':'保存团队成果', 'content.download':'下载团队文件', 'content.delete':'删除团队成果',
   'conclusion.save':'保存个人成果', 'conclusion.delete':'删除个人成果', 'conclusion.upload':'上传个人成果',
@@ -63,6 +66,8 @@ export function publicErrorState<T>(input: T, action: string, logger?: LogServic
     if (!value || typeof value !== 'object' || depth > 12 || value instanceof Date || Buffer.isBuffer(value)) return value;
     if (Array.isArray(value)) return value.map((item, index) => visit(item, path + '.' + index, depth + 1));
     const output: any = { ...value };
+    // Classify legacy raw failures before their display text is sanitized.
+    if (value.provider === 'codex' && value.purpose === 'work' && !value.codexRemote && !value.codexSyncIssue && value.desktopSyncError) output.codexSyncIssue = codexSyncIssue(value.desktopSyncError, value.createdAt);
     if (value.type === 'notice' && typeof value.message === 'string' && !/^(?:收到求助(?:答复)?|收到提问(?:答复)?|收到问题(?:答复)?|求助已关闭|问题已关闭|待授权|自动对话建议结束|求助有后续|定时任务(?:完成|结束))：/.test(value.message) && (value.failure?.version === 1 || /^(?:定时任务后台|会话记录保存失败)：/.test(value.message) || /失败|未能|未保存|未完成|未加入|未恢复|未上传|未更新|未清理|暂不可用|出现问题|异常|\bE[A-Z]{2,}\b|Error:|\[WB_NET|Traceback/.test(value.message))) {
       const operationId = createHash('sha256').update(`${logger?.instance || ''}:${scopeRoot}:${value.message}`).digest('hex').slice(0,32);
       const ref = logger?.record('diagnostic', 'ui.notice_failure', accountLogScope(scopeRoot || logger.root, { ...scope, operationId }), { level: 'error', detail: value.message });

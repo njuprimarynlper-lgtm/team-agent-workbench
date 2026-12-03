@@ -361,6 +361,8 @@ async function dispatch(action: string, raw: unknown, owner: BrowserWindow, pref
     }
     case 'session.cursorNative.queue': { const p=z.object({id,action:z.enum(['cancel','resume','reconcile','confirm','withdraw']),requestId:z.string().uuid().optional(),nativeMessageId:z.string().uuid().optional()}).parse(raw);return workbench.cursorQueueAction(p.id,p.action,p.requestId,p.nativeMessageId); }
     case 'session.codexDesktop.sync': return workbench.syncCodexDesktop(sessionInput.parse(raw).id);
+    case 'session.codexDesktop.createSync': return workbench.createCodexSyncSession(sessionInput.parse(raw).id);
+    case 'session.codexDesktop.check': return workbench.checkCodexSync(sessionInput.parse(raw).id);
     case 'session.codexDesktop.cancel': return workbench.cancelCodexSync(sessionInput.parse(raw).id);
     case 'session.codexDesktop.disable': return workbench.disableCodexDesktop(sessionInput.parse(raw).id);
     case 'sidechat.create': { const p = z.object({ parentId: id, selectedText: z.string().max(128 * 1024).default('') }).parse(raw); return workbench.createSideChat(p.parentId, p.selectedText); }

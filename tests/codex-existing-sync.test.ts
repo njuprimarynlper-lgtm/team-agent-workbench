@@ -15,6 +15,7 @@ import { CodexDesktopOption, NativeDesktopControls } from '../src/renderer/nativ
 import { NativeDesktopStatus } from '../src/renderer/native-desktop-controls';
 import { SessionSyncFrame } from '../src/renderer/session-sync-frame';
 import { grantTestWorkspace, offlineProjectId } from './fixtures/offline-workspace';
+import { codexSyncIssue } from '../src/shared/codex-sync';
 
 const renderSyncFrame = (session: AgentSession, locked = false) => renderToStaticMarkup(React.createElement(SessionSyncFrame, {
   session, locked, api: { call: async () => { throw Error('No IPC during rendering'); } } as unknown as WorkbenchAPI,
@@ -32,7 +33,7 @@ const history = (id: string) => [
 async function fixture() {
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'wb-existing-sync-')),desktop=path.join(root,'desktop'),data=path.join(root,'data'),privateHome=path.join(data,'codex-home');
   await fs.mkdir(path.join(privateHome,'sessions'),{recursive:true});await fs.mkdir(desktop,{recursive:true});
-  let prepares=0,starts=0,failStart=false,ready=true,opens=0;
+  let prepares=0,starts=0,failStart=false,ready=true,opens=0,startError='backend temporarily unavailable';
   let preflight=async()=>{};
   const service={sourceHome:desktop,readyToPrepare:async()=>ready,prepare:async(s:AgentSession,home:string)=>{prepares++;await preflight();return prepareDesktopRollout(s,home,desktop);},storage:async()=>{throw Error('fixture runtime only');},open:async()=>{opens++;}};
   const wb=new Workbench(data,()=>{},()=>{},undefined,undefined,undefined,service);
@@ -58,14 +59,87 @@ async function fixture() {
       starts++;
       const saved=JSON.parse(await fs.readFile(path.join(data,'sessions.json'),'utf8')).find((item:any)=>item.id===s.id);
       assert.equal(saved.codexDesktop,true,'new execution ownership is durable before resuming');
-      if(failStart)throw Error('backend temporarily unavailable');
+      assert.equal(saved.reasoningEffort,s.reasoningEffort,'inherited effort is durable before native initialization');
+      if(failStart)throw Error(startError);
       s.nativeId ||= randomUUID();s.nativeLive=true;s.desktopSyncState='connected';s.status='idle';s.error=undefined;
     }};
     (wb as any).runtimes.set(s.id,runtime);return runtime;
   };
   (wb as any).openCodexDesktopIfClosed=async()=>{opens++;};
-  return {wb,session,original,root,desktop,privateHome,service,opened:()=>opens,setReady(value:boolean){ready=value;},counts:()=>({prepares,starts}),setPreflight(fn:()=>Promise<void>){preflight=fn;},setFailure(value:boolean){failStart=value;},async close(){await wb.close();await fs.rm(root,{recursive:true,force:true});}};
+  return {wb,session,original,root,desktop,privateHome,service,opened:()=>opens,setReady(value:boolean){ready=value;},counts:()=>({prepares,starts}),setPreflight(fn:()=>Promise<void>){preflight=fn;},setFailure(value:boolean,message?:string){failStart=value;if(message)startError=message;},async close(){await wb.close();await fs.rm(root,{recursive:true,force:true});}};
 }
+
+test('history failure offers an explicit blank replacement, verifies it and reuses it across concurrent and repeated requests',async()=>{
+  const f=await fixture();try{
+    f.session.model='fixture-model';f.session.reasoningEffort='high';
+    const bytes=await fs.readFile(f.session.nativePath!);
+    await assert.rejects(f.wb.createCodexSyncSession(f.session.id),/先尝试同步/);
+    f.setPreflight(async()=>{throw Error('failed to scan paginated model context lineage: cutoff byte offset is past the source rollout');});
+    await assert.rejects(f.wb.syncCodexDesktop(f.session.id),/cutoff byte/);
+    assert.equal(f.session.codexSyncIssue?.reason,'history-incomplete');
+    const html=renderSyncFrame(f.session);assert.match(html,/同步未完成/);assert.match(html,/新建同步会话/);assert.doesNotMatch(html,/aria-label="桌面同步设置" hidden/);
+    const [next,duplicate]=await Promise.all([f.wb.createCodexSyncSession(f.session.id),f.wb.createCodexSyncSession(f.session.id)]);
+    assert.equal(next.id,duplicate.id);assert.notEqual(next.id,f.session.id);assert.notEqual(next.nativeId,f.session.nativeId);
+    assert.equal(next.desktopSyncState,'connected');assert.equal(next.model,'fixture-model');assert.equal(next.reasoningEffort,'high');assert.equal(next.cwd,f.session.cwd);assert.equal(next.binding?.project.id,f.session.binding?.project.id);
+    assert.deepEqual(next.messages,[]);assert.deepEqual(next.sources,[]);assert.equal(next.parentId,undefined);assert.equal(next.fork,undefined);assert.equal(f.wb.store.inputs[next.id],undefined);
+    assert.deepEqual(f.session.messages,f.original.messages);assert.equal(f.wb.store.inputs[f.session.id].text,'未发送的草稿');assert.deepEqual(await fs.readFile(f.session.nativePath!),bytes);
+    assert.equal((await f.wb.createCodexSyncSession(f.session.id)).id,next.id);assert.equal(f.counts().starts,1);assert.equal(f.wb.store.sessions.length,2);
+    const saved=new Store(f.wb.store.root);await saved.init();assert.equal(saved.sessions.find(s=>s.id===f.session.id)?.codexSyncReplacementId,next.id);assert.equal(saved.sessions.find(s=>s.id===next.id)?.codexSyncSourceId,f.session.id);
+  }finally{await f.close();}
+});
+
+test('candidate identity must be durable before native creation, including retries after a disk failure',async()=>{
+  const f=await fixture(),save=f.wb.store.save.bind(f.wb.store);let fail=true;
+  try{
+    f.session.codexSyncIssue=codexSyncIssue('missing source rollout');
+    f.wb.store.save=async()=>{if(fail){fail=false;throw Error('fixture disk failure');}await save();};
+    await assert.rejects(f.wb.createCodexSyncSession(f.session.id),/disk failure/);
+    const id=f.session.codexSyncReplacementId;assert.ok(id);assert.equal(f.counts().starts,0);
+    const next=await f.wb.createCodexSyncSession(f.session.id);assert.equal(next.id,id);assert.equal(f.counts().starts,1);
+    const saved=new Store(f.wb.store.root);await saved.init();assert.equal(saved.sessions.find(s=>s.id===f.session.id)?.codexSyncReplacementId,id);
+  }finally{f.wb.store.save=save;await f.close();}
+});
+
+test('environment, login, permissions and uncertain outcomes cannot create replacements',async()=>{
+  const f=await fixture();try{
+    for(const message of ['请保存并退出 Codex 桌面版','Unauthorized 401','EACCES: permission denied','thread/start timeout','unexpected backend failure']){
+      f.session.codexSyncIssue=codexSyncIssue(Error(message));
+      await assert.rejects(f.wb.createCodexSyncSession(f.session.id),/尚未确认为历史问题/);
+      assert.equal(f.wb.store.sessions.length,1);
+    }
+    f.session.codexSyncIssue=codexSyncIssue('missing source rollout');f.setReady(false);
+    await assert.rejects(f.wb.createCodexSyncSession(f.session.id));assert.equal(f.wb.store.sessions.length,1);
+    f.setReady(true);(f.wb as any).requireAuth=async()=>{throw Error('Unauthorized 401');};
+    await assert.rejects(f.wb.createCodexSyncSession(f.session.id),/401/);assert.equal(f.wb.store.sessions.length,1);
+  }finally{await f.close();}
+});
+
+test('a rejected replacement initialization retains one candidate and retries that candidate',async()=>{
+  const f=await fixture();try{
+    f.session.codexSyncIssue=codexSyncIssue('missing source rollout');f.setFailure(true);
+    await assert.rejects(f.wb.createCodexSyncSession(f.session.id),/unavailable/);
+    const id=f.session.codexSyncReplacementId!;assert.ok(id);assert.equal(f.wb.store.sessions.length,2);assert.equal(f.session.codexDesktop,undefined);
+    f.setFailure(false);const next=await f.wb.createCodexSyncSession(f.session.id);
+    assert.equal(next.id,id);assert.equal(next.desktopSyncState,'connected');assert.equal(next.codexSyncIssue,undefined);assert.equal(f.wb.store.sessions.length,2);
+    assert.equal(f.wb.store.inputs[f.session.id].text,'未发送的草稿');
+  }finally{await f.close();}
+});
+
+test('an unknown creation outcome cannot issue another thread/start; checking without a known shared ID is nonmutating',async()=>{
+  const f=await fixture();try{
+    f.session.codexSyncIssue=codexSyncIssue('missing source rollout');f.setFailure(true,'thread/start timeout');
+    await assert.rejects(f.wb.createCodexSyncSession(f.session.id),/timeout/);
+    const target=f.wb.store.sessions.find(s=>s.id===f.session.codexSyncReplacementId)!;
+    assert.equal(target.codexSyncIssue?.reason,'pending');assert.equal(target.nativeId,undefined);
+    f.setFailure(false);
+    await assert.rejects(f.wb.createCodexSyncSession(f.session.id),/尚未确认/);
+    await assert.rejects(f.wb.checkCodexSync(target.id),/不会新建/);
+    assert.equal(f.counts().starts,1);assert.equal(f.wb.store.sessions.length,2);
+    // Once the native ID is known, reconnect resumes that exact thread.
+    target.nativeId=randomUUID();const nativeId=target.nativeId;
+    const restored=await f.wb.checkCodexSync(target.id);assert.equal(restored.nativeId,nativeId);assert.equal(restored.codexSyncIssue,undefined);assert.equal(f.wb.store.sessions.length,2);
+  }finally{await f.close();}
+});
 
 test('existing private history keeps its identity, tools, compaction and draft when attached; repeat clicks do not create another thread',async()=>{
   const f=await fixture();try{
