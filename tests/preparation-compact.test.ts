@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { zstdCompressSync } from 'node:zlib';
 import { Workbench } from '../src/core/workbench';
 import { grantTestWorkspace, offlineProjectId } from './fixtures/offline-workspace';
@@ -11,6 +12,7 @@ import { authLauncher } from './fixtures/auth-launcher.mjs';
 import { preparationCompact, injectPreparationState } from '../src/core/preparation-compact';
 import { preparationSnapshot, prepareReadableInputs } from '../src/core/preparation-snapshot';
 import { preparationDelta } from '../src/shared/preparation-progress';
+import { projectJournalDeltaPrefix } from '../src/shared/project-journal';
 import type { AgentSession, Message } from '../src/shared/types';
 
 const at = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
@@ -149,4 +151,25 @@ test('uses a native-only state, excludes future and rolled-back checkpoints, and
   assert.equal(await read(), undefined);
   await f.history(meta, compact(3, 'earlier'), compact(4, ''));
   assert.equal(await read(), undefined);
+});
+
+test('compact journal deltas reject other-session checkpoints in raw and retained native context', async t => {
+  const f = await fixture(t), own = randomUUID(), peer = randomUUID();
+  f.session.id = own;
+  for (const retained of [false, true]) for (const owner of [own, peer]) {
+    const text = projectJournalDeltaPrefix
+      + path.join(f.session.cwd, '.workbench', 'sessions', own, 'project-journal', 'index.md')
+      + `\n\n会话：${owner}\n摘要已更新。`;
+    const content = [{ type: 'input_text', text }];
+    if (retained) {
+      await f.history(meta, { timestamp: at(3), type: 'compacted', payload: { message: '', replacement_history: [
+        { type: 'compaction', encrypted_content: 'NATIVE_STATE' }, { type: 'message', role: 'user', content },
+      ] } });
+    } else {
+      await f.history(meta, { type: 'response_item', timestamp: at(2), payload: { role: 'user', content } }, compact(3, '', 'NATIVE_STATE'));
+    }
+    const result = await preparationCompact(f.session, f.session.messages, at(8));
+    if (owner === own) assert.ok(result?.checkpoint.nativeHash, 'own-session context remains eligible');
+    else assert.equal(result, undefined, `a compact peer delta in ${retained ? 'retained' : 'raw'} context must exclude opaque state`);
+  }
 });

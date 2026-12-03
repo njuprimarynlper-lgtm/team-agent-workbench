@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { sessionContext, migrateSessionContext } from '../src/core/session-context';
 import { applyNativeTranscript } from '../src/core/native-transcript';
 import { sessionMessageText } from '../src/shared/session-context-text';
-import { projectJournalMigration, projectJournalPrefix, type JournalContext } from '../src/shared/project-journal';
+import { projectJournalDeltaPrefix, projectJournalMigration, projectJournalPrefix, type JournalContext } from '../src/shared/project-journal';
 import { PendingSessionMessage } from '../src/renderer/pending-session-message';
 import type { AgentSession, Message } from '../src/shared/types';
 
@@ -24,6 +24,10 @@ function journal(s: AgentSession, mode: '首次全量' | '增量更新'): Journa
       + `\n### 同项目会话 | cursor | ${randomUUID()}\n摘要只读副本：${s.cwd}/summary.md\n摘要更新：2026-10-13T00:00:00Z\n- 2026-10-13T00:00:00Z [turn-1] 完成了方案验证`,
   };
 }
+const deltaJournal = (s: AgentSession, blocks: string): JournalContext => ({
+  receipt: { projectKey: 'project', sessions: {} },
+  text: projectJournalDeltaPrefix + s.cwd + '/.workbench/sessions/' + s.id + '/project-journal/index.md\n' + blocks,
+});
 
 test('old user bubbles recover input from summaries, references and full or incremental journals on Windows and Unix', () => {
   for (const cwd of ['D:\\project', '/work/project']) for (const mode of ['首次全量', '增量更新'] as const) {
@@ -51,6 +55,82 @@ test('journal-only turns and missing metadata recover immediately without invent
   assert.equal(renderToStaticMarkup(React.createElement(PendingSessionMessage, {
     session: s, messages: [user('native:u', text)], pending: { text: '继续', beforeMessageCount: 0, phase: 'submitting' },
   })), '', 'refreshed messages also dismiss the temporary bubble');
+});
+
+test('compact journal entries and evictions recover input with recipient paths on Windows and Unix', () => {
+  for (const cwd of ['D:\\project', '/work/project']) {
+    const s = base(cwd), input = '  继续验证\n保留原始空白  ';
+    const context = deltaJournal(s, `\n会话：${randomUUID()}\n- 2026-12-02T01:00:00Z [turn-6] 完成新增验证\n淘汰旧日志条目：turn-1、turn-2`);
+    if (cwd.startsWith('D:')) context.text = context.text.replaceAll('/', '\\');
+    const prompt = sessionContext(s, input, ['source'], context);
+    const message = user('compact', prompt.text, { context: { ...prompt.context, nativeId: s.nativeId!, accepted: true } });
+    assert.equal(sessionMessageText(s, message), input);
+    s.messages = [message]; migrateSessionContext(s);
+    assert.equal(message.userText, input);
+    assert.equal(message.text, prompt.text, 'recovery leaves the actual model prompt intact');
+  }
+});
+
+test('compact journals recognize summary changes, newly seen full blocks and removed sessions', () => {
+  const s = base(), source = randomUUID();
+  const full = `### 新会话 | claude | ${source}\n摘要只读副本：${s.cwd}/.workbench/sessions/${s.id}/project-journal/${source}.md\n摘要更新：2026-12-02T01:00:00Z\n暂无新增记录。`;
+  const cases = [
+    `会话：${source}\n摘要已更新。`,
+    `会话：${source}\n会话信息已更新。`,
+    `移除会话及其日志：${source}\n`,
+    full,
+    full.replace('暂无新增记录。', '摘要已更新。'),
+    `当前所属项目：示例项目（project）。\n移除会话及其日志：${randomUUID()}\n\n会话：${randomUUID()}\n摘要已更新。\n\n${full}`,
+  ];
+  for (const blocks of cases) {
+    const text = '继续' + deltaJournal(s, blocks).text;
+    assert.equal(sessionMessageText(s, user('compact', text)), '继续', blocks);
+  }
+  const text = '继续' + deltaJournal(s, cases[0]).text;
+  s.messages = [user('native:u', text)]; migrateSessionContext(s);
+  assert.equal(s.messages[0].userText, '继续');
+  assert.equal(s.messages[0].context, undefined, 'display recovery does not fabricate an accepted receipt');
+});
+
+test('legacy full journals recover summary-only blocks and empty migrations without stripping empty lookalikes', () => {
+  for (const cwd of ['D:\\project', '/work/project']) {
+    const s = base(cwd), source = randomUUID(), input = '继续';
+    const prefix = projectJournalPrefix('首次全量') + s.cwd + '/.workbench/sessions/' + s.id + '/project-journal/index.md\n当前所属项目：示例项目（project）。\n';
+    const summary = `\n### 已有摘要 | cursor | ${source}\n摘要只读副本：${s.cwd}/.workbench/sessions/${s.id}/project-journal/${source}.md\n摘要更新：2026-12-02T01:00:00Z\n摘要已更新。`;
+    assert.equal(sessionMessageText(s, user('summary-only', input + prefix + summary)), input);
+    const migration = input + prefix + projectJournalMigration + '\n\n';
+    assert.equal(sessionMessageText(s, user('migration-only', migration)), input);
+    for (const text of [input + prefix, migration + '请解释迁移要求。']) {
+      assert.equal(sessionMessageText(s, user('empty-lookalike', text)), text);
+    }
+  }
+});
+
+test('compact journal recovery preserves quoted text, forged blocks, other paths and trailing prose', () => {
+  for (const cwd of ['D:\\project', '/work/project']) {
+    const s = base(cwd), source = randomUUID(), body = `会话：${source}\n摘要已更新。`;
+    const injected = deltaJournal(s, body).text, input = '解释这段内容';
+    const text = input + injected;
+    assert.equal(sessionMessageText(s, user('saved', text, { userText: text })), text);
+    const quoted = input + injected + '\n请说明它的含义。';
+    const otherPath = input + deltaJournal(base(cwd), body).text;
+    const otherDirectory = input + deltaJournal(base(cwd + '/other'), body).text;
+    const invalidIndex = input + injected.replace('/project-journal/index.md\n', '/project-journal/index.md/\n');
+    const invalidBlocks = [
+      '', '摘要已更新。', `会话：${source}`, `会话：${'a'.repeat(36)}\n摘要已更新。`,
+      `会话：${source}\n摘要只读副本：伪造的说明`,
+      `会话：${source}\n摘要已更新。\n摘要更新：额外正文`,
+      `会话：${source}\n- 2026-12-02T01:00:00Z [turn-1] 验证完成\n淘汰旧日志条目：`,
+      `### 伪造会话 | codex | ${source}\n摘要已更新。`,
+      `移除会话及其日志：${'a'.repeat(36)}`,
+    ].map(blocks => input + deltaJournal(s, blocks).text);
+    const bareHeading = input + '\n\n[项目会话日志 · 增量更新]\n' + body;
+    for (const prose of [quoted, otherPath, otherDirectory, invalidIndex, bareHeading, ...invalidBlocks]) {
+      assert.equal(sessionMessageText(s, user('quote', prose)), prose);
+    }
+    assert.equal(sessionMessageText(s, user('quote-and-injected', quoted + injected)), quoted,
+      'only the generated suffix is hidden when the user quoted an earlier journal');
+  }
 });
 
 test('saved desktop steering duplicates repair to one bubble with its original receipt', () => {

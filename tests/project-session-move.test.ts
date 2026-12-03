@@ -114,7 +114,7 @@ test('A to B to A always supplies a full project journal once after each move', 
   const f = await fixture();
   try {
     let session = await f.create(); session.nativeId = randomUUID();
-    accept(session, (await f.wb.journal.context(session))!);
+    assert.equal(await f.wb.journal.context(session), undefined);
     await f.wb.moveWithinLocal(targetId, { sessionId: session.id }); session = f.wb.session(session.id);
     const second = (await f.wb.journal.context(session))!; assert.match(second.text, /首次全量/); accept(session, second);
     assert.equal(await f.wb.journal.context(session), undefined);
