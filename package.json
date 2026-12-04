@@ -1,10 +1,12 @@
 {
   "name": "team-agent-workbench",
-  "version": "2.3.70",
+  "version": "2.3.71",
   "private": true,
   "description": "Windows team workspace for local Codex, Cursor and Claude Code agents with Linux SFTP sharing",
   "main": "dist/user/main.cjs",
   "scripts": {
+    "commit:prepare": "node scripts/prepare-commit.mjs",
+    "commit:check": "node scripts/prepare-commit.mjs --check",
     "build": "node scripts/build.mjs",
     "build:check": "node scripts/build.mjs --check",
     "start": "npm run build && electron dist/user",
