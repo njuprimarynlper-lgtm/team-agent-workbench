@@ -79,6 +79,11 @@
 .composer-reference-body .markdown{font-size:12px;line-height:1.65}
 .composer-reference-body pre{white-space:pre-wrap;font-size:11px;line-height:1.6}
 .composer-reference-body img{max-width:100%;height:auto}
+.composer-welink-preview h3{margin:5px 0 3px;color:#415c4b;font-size:12px}
+.composer-welink-preview :is(ol,ul){margin:0 0 8px;padding:0;list-style:none}
+.composer-welink-preview li{padding:6px 0;border-bottom:1px solid #edf0ed}
+.composer-welink-preview p{margin:3px 0 0;white-space:pre-wrap}
+.composer-welink-preview small{color:#617569}
 .composer-reference-panel>footer{display:flex;justify-content:flex-end;border-top:1px solid #edf0ed;padding:3px 4px 0;margin-top:8px}
 .composer-reference-panel .inline-error{margin:6px 0 0;padding:8px}
 .composer-reference-remove-error{position:absolute;right:0;bottom:calc(100% + 8px);z-index:31;max-width:100%;padding:8px 12px;border:1px solid #d9b8b3;border-radius:6px;background:white;color:#8b392e;font-size:12px}

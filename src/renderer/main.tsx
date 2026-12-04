@@ -52,6 +52,8 @@ import { cursorSharedSessionUnavailable } from '../shared/cursor-session-consist
 import { CursorNativeQueue } from './cursor-native-record';
 import { CodexDesktopOption, NativeDesktopControls, NativeDesktopStatus } from './native-desktop-controls';
 import { SessionMoreMenu } from './session-more-menu';
+import { WeLinkPicker } from './welink-picker';
+import { weLinkConversationKey, type WeLinkLinkedSource, type WeLinkPickedSource } from '../shared/welink';
 import { SessionSyncFrame } from './session-sync-frame';
 import { SessionName } from './session-name';
 import './session-name.css';
@@ -322,6 +324,7 @@ function AccountWorkspace({ state, refresh, inputDrafts }: { state: Snapshot; re
   const [networkBusy, setNetworkBusy] = useState(false);
   const [sessionFiles, setSessionFiles] = useState<{ id: string; path?: string }>();
   const [referenceSessionId, setReferenceSessionId] = useState('');
+  const [welinkSessionId, setWelinkSessionId] = useState('');
   const [assignments, setAssignments] = useState<ProjectAssignment[]>([]), [assignmentError, setAssignmentError] = useState(''), [assignmentLoading, setAssignmentLoading] = useState(false), [startingAssignment, setStartingAssignment] = useState<ProjectAssignment>();
   const assignmentSequence = useRef(0);
   const [libraryFocus, setLibraryFocus] = useState<{ projectId: string; path: string }>(); const [contentUpdates, setContentUpdates] = useState<ContentUpdate[]>([]);
@@ -470,6 +473,7 @@ function AccountWorkspace({ state, refresh, inputDrafts }: { state: Snapshot; re
   const networkSession = state?.sessions.find(s => s.id === networkSessionId);
   const networkActiveTasks = state?.sessions.filter(s => s.networkRoute === 'management' && ['starting', 'running', 'approval'].includes(s.status)).length || 0;
   const referenceSession = state.sessions.find(s => s.id === referenceSessionId);
+  const welinkSession = state.sessions.find(s => s.id === welinkSessionId && !s.closedAt);
   const referenceHashes = referenceSession ? acceptedSessionContext(referenceSession).sourceHashes : {};
   const includedSources = uniqueSources(referenceSession?.sources || []).filter(source => referenceHashes[source.id] === source.sha256);
   const workSessions = projectWorkSessions(state.sessions, project, sharedTeamProjects, personal, personalGroup, historicalProjectIds);
@@ -523,15 +527,22 @@ function AccountWorkspace({ state, refresh, inputDrafts }: { state: Snapshot; re
   };
   const setComposer = (text: string) => editInput(sessionId, { text });
   const setSelectedSources = (sourceIds: string[]) => editInput(sessionId, { sourceIds });
-  const detachPendingSource = async (source: SourceFile) => {
+  const detachPendingSource = async (source: SourceFile, weLinkGroup = false) => {
     if (!session || detachingSourceId) return;
     const id = session.id; setDetachingSourceId(source.id);
     try {
-      const result = await api.call<{ sourceIds: string[] }>('session.detachPendingSource', { id, sourceId: source.id });
+      const result = await api.call<{ sourceIds: string[] }>(weLinkGroup ? 'welink.detach' : 'session.detachPendingSource', { id, sourceId: source.id });
       const removed = new Set(result.sourceIds), current = localInputs.current[id] || state?.inputs[id];
       if (current) editInput(id, { sourceIds: current.sourceIds.filter(value => !removed.has(value)) });
       setNotice(`已从当前输入移除“${source.name}”`);
     } finally { setDetachingSourceId(''); }
+  };
+  const attachWeLink = async (targetId: string, selections: WeLinkPickedSource[]) => {
+    const files = await rawApi.call<SourceFile[]>('welink.attach', { id: targetId, sources: selections });
+    const draft = localInputs.current[targetId] || state.inputs[targetId];
+    editInput(targetId, { sourceIds: [...new Set([...(draft?.sourceIds || []), ...files.map(source => source.id)])] });
+    await flushInput(targetId);
+    setNotice('WeLink 资料已关联，可随下一条消息发送');
   };
   const setSelectedCapabilities = (capabilities: AgentCapabilitySelection[]) => editInput(sessionId, { capabilities });
   useEffect(() => { if (!projects.some(p => p.id === projectId)) setProjectId(projects[0]?.id || ''); }, [connection?.connected, JSON.stringify(projects)]);
@@ -854,11 +865,15 @@ function AccountWorkspace({ state, refresh, inputDrafts }: { state: Snapshot; re
               <button type="button" onClick={() => setSessionFiles({ id: session.id })}><FolderOpen size={14}/>会话文件</button>
               {canMoveFolder(session) && <button type="button" onClick={() => setFolderMoveId(session.id)}><FolderInput size={14}/>移动到项目文件夹</button>}
               <button type="button" onClick={() => setReferenceSessionId(session.id)}><FileText size={14}/>AI 参考内容</button>
+              {!historyOnly && !session.closedAt && !session.codexRemote && session.purpose === 'work' && <button type="button" onClick={event => {
+                event.currentTarget.closest('details')?.querySelector('summary')?.focus();
+                setWelinkSessionId(session.id);
+              }}><MessageSquare size={14}/>关联 WeLink 资料</button>}
               <button type="button" onClick={() => void run(async () => setHistory({ id: session.id, text: await api.call<string>('session.history', { id: session.id }) }))}><Upload size={14}/>{isPersonalBinding(session.binding) ? '会话记录' : '轨迹上传'}</button>
             </div>
             {session.provider !== 'claude' && <div className="session-menu-group">
               <NativeDesktopControls session={session} run={run} showStatus={false}/>
-              {!session.cursorNative && !session.closedAt && <button type="button" onClick={() => setToolsSessionId(session.id)}>{session.provider === 'codex' ? 'Codex 设置' : 'Cursor 自定义'}</button>}
+              {session.provider === 'cursor' && !session.cursorNative && !session.closedAt && <button type="button" onClick={() => setToolsSessionId(session.id)}>Cursor 自定义</button>}
             </div>}
             <div className="session-menu-group">
               {session.closedAt ? <><button type="button" onClick={() => void run(async () => { await api.call('session.reopen', { id: session.id }); setClosedHistory(undefined); })}>重新打开会话</button><button type="button" className="danger" onClick={() => setDeletingSession(session)}>删除会话</button></> : <button type="button" onClick={() => requestSessionClose(session)}><X size={14}/>关闭会话</button>}
@@ -870,7 +885,7 @@ function AccountWorkspace({ state, refresh, inputDrafts }: { state: Snapshot; re
       {failedInputs[session.id] && <div className="send-failure" role="alert"><span>{failedInputs[session.id].uncertain ? '' : '消息没有发出：'}{failedInputs[session.id].error} <ErrorLogLink message={failedInputs[session.id].error}/></span>{failedInputs[session.id].uncertain && session.cursorNative && <button className="secondary compact" onClick={() => void run(() => api.call('session.cursorNative.focus', { id: session.id }))}>在 Cursor 桌面版中打开</button>}<button className="text-button" disabled={sendingIds.includes(session.id)} onClick={() => { const failed = failedInputs[session.id]; const draft = localInputs.current[session.id] || currentInput; if ((draft.text.trim() || draft.sourceIds.length || draft.capabilities?.length) && JSON.stringify(draft) !== JSON.stringify(failed.input)) { setNotice('输入框中有新的草稿，请先保存草稿后再恢复上一条消息。'); return; } editInput(session.id, failed.input); setFailedInputs(current => { const next = { ...current }; delete next[session.id]; return next; }); }}>{failedInputs[session.id].uncertain ? `${session.provider === 'cursor' ? 'Cursor 桌面版中' : '此会话中'}没有这条消息，恢复草稿` : '恢复草稿'}</button></div>}{scrolling.away && <button className="scroll-latest" onClick={scrolling.latest}>↓ 回到最新消息</button>}{session.status === 'error' && session.approvals.length > 0 && <button className="secondary" onClick={() => void run(() => api.call('session.connection.restore', { id: session.id }))}>恢复会话连接</button>}{session.approvals.map(a => <RequestCard key={a.id} request={a} disabled={session.status === 'error' || session.status === 'starting'} onAnswer={(option, answers) => void run(() => api.call('session.answer', { id: session.id, requestId: a.id, option, answers }))}/>)}</div>
       {!session.closedAt && <SessionInputDraft drafts={inputDrafts} id={session.id} initial={state.inputs[session.id]}>{(currentInput, inputError) => { const follow = followUpAction(session, state.activeTurns?.[session.id], currentInput, activeSettings.followUpMode); const composer = currentInput.text, selectedSources = currentInput.sourceIds, selectedCapabilities = currentInput.capabilities || []; return <div className="composer-wrap"><DirectoryMoveNotice key={'directory-' + session.id} session={session} api={api} changed={refresh}/>{selectedCapabilities.length > 0 && <div className="capability-chips" aria-label="下一条消息使用的能力"><span>下一条消息</span>{selectedCapabilities.map(item => <button key={item.id} title="点击移除" onClick={() => setSelectedCapabilities(selectedCapabilities.filter(value => value.id !== item.id))}><Puzzle size={11}/>{item.name}<X size={11}/></button>)}</div>}{!session.cursorNative && <ActivityRecommendations key={'activity-' + session.id} ref={activityPanel} session={session} jobs={state.activity?.jobs || []} changed={refresh} view={viewActivityResult}
           sourcesAdded={ids => { const input = localInputs.current[session.id] || state.inputs[session.id] || currentInput; editInput(session.id, { sourceIds: [...new Set([...input.sourceIds, ...ids])] }); }}
-          send={async () => { if (selectedSession.current !== session.id) return; const input = localInputs.current[session.id] || state.inputs[session.id] || currentInput; if (input.text.trim()) await sendInput(session.id, input); }}/>}<PendingQueueMessage pending={pendingMessages[session.id]}/><SessionInputQueue key={'queue-' + session.id} session={session} activeTurnId={state.activeTurns?.[session.id]} api={api} changed={refresh} locked={!!autoLock || sendingIds.includes(session.id)} lockDraft={lock => lockQueueDraft(session.id, lock)} draft={currentInput} replace={input => editInput(session.id, input)} followUpMode={activeSettings.followUpMode} sideChat={session.provider === 'codex' ? itemId => openQueueSideChat(session, itemId) : undefined}/><SessionSyncFrame key={'sync-' + session.id} session={session} api={api} changed={refresh} beforeCreate={() => flushInput(session.id)} locked={!!autoLock || sendingIds.includes(session.id)} references={{ sourceIds: selectedSources, select: setSelectedSources, detach: detachPendingSource, detaching: !!detachingSourceId }}><div className="composer"><ComposerResizeHandle height={composerHeight} resize={resizeComposer}/><MarkdownEditor aria-label="任务输入" readOnly={swappingQueueDrafts.current.has(session.id)} style={{ height: composerHeight }} disabled={!!autoLock} placeholder={autoLock ? `正在与${autoLock.name}自动对话，不能手动发送` : currentInput.editingQueueItemId ? '编辑排队消息…' : follow === 'steer' ? '补充本轮要求…' : follow === 'queue' ? '输入下一条消息，回车加入队列…' : "描述你的任务…"} value={composer} onChange={e => setComposer(e.target.value)} onBlur={() => { void flushInput(session.id).catch(() => {}); }} onKeyDown={e => { if (autoLock) return; if (e.key === 'Escape' && currentInput.editingQueueItemId && !e.nativeEvent.isComposing) { e.preventDefault(); e.stopPropagation(); void finishQueueEdit(session.id, currentInput, true); return; } if (e.key === 'ArrowUp' && !composer && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && !e.nativeEvent.isComposing) { const previous = session.messages.findLast(message => message.role === 'user'); if (previous) { e.preventDefault(); setComposer(sessionMessageText(session, previous)); } return; } if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) { e.preventDefault(); if (!e.repeat) void send(e.ctrlKey || e.metaKey); } }}/><div className="composer-bottom"><ComposerCapabilities key={'capabilities-' + session.id} openSettings={() => setToolsSessionId(session.id)} session={session} selected={selectedCapabilities} change={setSelectedCapabilities} text={composer} changeText={setComposer} changed={refresh}
+          send={async () => { if (selectedSession.current !== session.id) return; const input = localInputs.current[session.id] || state.inputs[session.id] || currentInput; if (input.text.trim()) await sendInput(session.id, input); }}/>}<PendingQueueMessage pending={pendingMessages[session.id]}/><SessionInputQueue key={'queue-' + session.id} session={session} activeTurnId={state.activeTurns?.[session.id]} api={api} changed={refresh} locked={!!autoLock || sendingIds.includes(session.id)} lockDraft={lock => lockQueueDraft(session.id, lock)} draft={currentInput} replace={input => editInput(session.id, input)} followUpMode={activeSettings.followUpMode} sideChat={session.provider === 'codex' ? itemId => openQueueSideChat(session, itemId) : undefined}/><SessionSyncFrame key={'sync-' + session.id} session={session} api={api} changed={refresh} beforeCreate={() => flushInput(session.id)} locked={!!autoLock || sendingIds.includes(session.id)} references={{ sourceIds: selectedSources, select: setSelectedSources, detach: detachPendingSource, detachWeLink: sources => detachPendingSource(sources[0], true), detaching: !!detachingSourceId }}><div className="composer"><ComposerResizeHandle height={composerHeight} resize={resizeComposer}/><MarkdownEditor aria-label="任务输入" readOnly={swappingQueueDrafts.current.has(session.id)} style={{ height: composerHeight }} disabled={!!autoLock} placeholder={autoLock ? `正在与${autoLock.name}自动对话，不能手动发送` : currentInput.editingQueueItemId ? '编辑排队消息…' : follow === 'steer' ? '补充本轮要求…' : follow === 'queue' ? '输入下一条消息，回车加入队列…' : "描述你的任务…"} value={composer} onChange={e => setComposer(e.target.value)} onBlur={() => { void flushInput(session.id).catch(() => {}); }} onKeyDown={e => { if (autoLock) return; if (e.key === 'Escape' && currentInput.editingQueueItemId && !e.nativeEvent.isComposing) { e.preventDefault(); e.stopPropagation(); void finishQueueEdit(session.id, currentInput, true); return; } if (e.key === 'ArrowUp' && !composer && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && !e.nativeEvent.isComposing) { const previous = session.messages.findLast(message => message.role === 'user'); if (previous) { e.preventDefault(); setComposer(sessionMessageText(session, previous)); } return; } if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) { e.preventDefault(); if (!e.repeat) void send(e.ctrlKey || e.metaKey); } }}/><div className="composer-bottom"><ComposerCapabilities key={'capabilities-' + session.id} openSettings={() => setToolsSessionId(session.id)} session={session} selected={selectedCapabilities} change={setSelectedCapabilities} text={composer} changeText={setComposer} changed={refresh}
           compact={session.provider === 'codex' && session.purpose === 'work' && !session.codexRemote && !autoLock && !currentInput.editingQueueItemId ? () => void compactInput(session.id, composer) : undefined}
           attach={() => void run(async () => { const files = await api.call<any[]>('session.attachLocal', { id: session.id }); editInput(session.id, { sourceIds: [...new Set([...(localInputs.current[session.id]?.sourceIds || selectedSources), ...files.map(f => f.id)])] }); })}
           handoff={sessionHandoffBetaEnabled ? () => setHandoffPickerId(session.id) : undefined}/>{session.provider === 'claude' && session.binding && <button className="text-button" title="查看项目内各会话最近 5 条日志，详细摘要按需读取" onClick={() => setJournalId(session.id)}>项目会话日志</button>}{session.provider !== 'claude' && !session.cursorNative && <ComposerMode key={'mode-' + session.id} session={session}/>}<ComposerSettings key={session.id} session={session} networkEnabled={activeEgress?.enabled} authCheckedAt={activeAuth[session.provider].checkedAt} openConnection={() => setNetworkSessionId(session.id)}/><div className="spacer"/><ComposerActions session={session} activeTurnId={state.activeTurns?.[session.id]} text={composer} followUpMode={activeSettings.followUpMode} nextTurnOnly={currentInput.nextTurnOnly} busy={sendingIds.includes(session.id)} locked={!!autoLock} send={() => { if (!autoLock) void send(); }} stop={() => void run(() => api.call('session.stop', { id: session.id }))} resume={() => { if (!autoLock) void sendInput(session.id, { text: '请继续', sourceIds: [], answers: {} }); }}/></div></div></SessionSyncFrame>{inputError && <div className="inline-error" role="alert">{inputError} <button className="text-button" onClick={() => void flushInput(session.id).catch(() => {})}>保存输入草稿</button><ErrorLogLink message={inputError}/></div>}{sendingIds.includes(session.id) && <div className="composer-submit-status" role="status"><span className="status-pulse"/>{swappingQueueDrafts.current.has(session.id) ? "正在更新草稿…" : session.stoppedAt ? "正在结束已停止的发送…" : "正在发送…"}</div>}</div>; }}</SessionInputDraft>}</> : personal ? <div className="personal-empty" aria-label="空白工作台"><MessageSquare size={26}/><p>暂无会话</p></div> : <div className="welcome"><span className="eyebrow">YOUR WORK, CONNECTED.</span><h1>个人探索，<br/><em>团队共享。</em></h1><button className="primary large" disabled={!project || currentProjectDirectory === undefined} onClick={() => openNewSession()}><Plus size={18}/>新建工作会话</button><div className="welcome-cards">{state.providers.map(p => <div key={p.provider}><span className={'provider-icon ' + p.provider}>{providerGlyph(p.provider)}</span><b>{providerLabel(p.provider)}</b><span className={p.available ? 'green small' : 'muted small'}>{p.available ? '已检测到 CLI' : '待配置 CLI'}</span></div>)}</div><button className="text-button" onClick={() => setSettingsOpen(true)}>打开 agent管理 <ChevronRight size={14}/></button></div>)}
@@ -942,6 +957,9 @@ function AccountWorkspace({ state, refresh, inputDrafts }: { state: Snapshot; re
     {conclusionMatch && <ConclusionMatchModal matches={conclusionMatch.matches} close={() => setConclusionMatch(undefined)}
       skip={async () => { const pending = conclusionMatch; setConclusionMatch(undefined); await sendInput(pending.sessionId, { text: pending.text, sourceIds: pending.sourceIds, answers: {}, capabilities: pending.capabilities }); }}
       confirm={async ids => { const pending = conclusionMatch, sourceIds = [...pending.sourceIds]; for (const conclusionId of ids) { const source = await api.call<SourceFile>('session.attachConclusion', { id: pending.sessionId, conclusionId, expectedVersion: pending.matches.find(match => match.conclusion.id === conclusionId)?.conclusion.version }); sourceIds.push(source.id); } const sent = { text: pending.text, sourceIds: [...new Set(sourceIds)], answers: {}, capabilities: pending.capabilities }; editInput(pending.sessionId, sent); setConclusionMatch(undefined); await sendInput(pending.sessionId, sent); }}/>}
+    {welinkSession && <WeLinkPicker key={welinkSession.id} sessionId={welinkSession.id} sessionTitle={welinkSession.title} api={rawApi}
+      linked={linkedWeLinkSources(welinkSession, (localInputs.current[welinkSession.id] || state.inputs[welinkSession.id])?.sourceIds || [])}
+      onClose={() => setWelinkSessionId('')} onCommit={selections => attachWeLink(welinkSession.id, selections)}/>}
     {referenceSession && <Modal title="AI 参考内容" close={() => setReferenceSessionId('')}>
       <div className="modal-body">
         <p className="muted small">已带入的资料会保留在当前对话中，无需再次选择。阶段摘要和日志由后台自动维护。</p>
@@ -1079,6 +1097,21 @@ installFontSizeShortcuts();
 createRoot(document.getElementById('root')!).render(<App/>);
 
 interface SessionHandoffOption { id: string; title: string; createdAt: string; closedAt?: string; updatedAt: string; sha256: string; text: string; error?: string }
+function linkedWeLinkSources(session: AgentSession, selectedIds: string[]) {
+  const groups = new Map<string, WeLinkLinkedSource>();
+  const selected = new Set(selectedIds);
+  for (const source of session.sources) {
+    const origin = source.welink;
+    if (!origin || !selected.has(source.id) || source.hiddenFromComposer || source.supersededBy) continue;
+    const key = weLinkConversationKey(origin.conversation);
+    const group = groups.get(key) || { conversation: origin.conversation, messages: [], files: [] };
+    if (origin.kind === 'file') group.files.push(origin.file);
+    else group.messages.push(...origin.messageIds.map(id => ({ id })));
+    groups.set(key, group);
+  }
+  return [...groups.values()];
+}
+
 function SessionHandoffPicker({ targetId, close, attached }: { targetId: string; close: () => void; attached: (source: SourceFile) => void }) {
   const [items, setItems] = useState<SessionHandoffOption[]>([]), [selectedId, setSelectedId] = useState(''), [loading, setLoading] = useState(true), [busy, setBusy] = useState(false), [error, setError] = useState('');
   const load = async () => { setLoading(true); setError(''); try { const next = await api.call<SessionHandoffOption[]>('handoff.list', { id: targetId }); setItems(next); setSelectedId(id => next.some(item => item.id === id) ? id : next[0]?.id || ''); } catch (e: any) { setError(uiErrorMessage(e)); } finally { setLoading(false); } };

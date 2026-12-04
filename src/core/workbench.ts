@@ -74,6 +74,8 @@ import { invalidateContentActivities } from './content-activity-lifecycle';
 import { assertContentReadable, missingContentFiles } from '../shared/content-files-state';
 import { resolveProvider, inspectProvider } from './providers';
 import { freezeFile, packageDraftArtifact, packageHistory, hashFile, contributionBody, artifactContributionBody } from './artifacts';
+import { prepareWeLinkReferences } from './welink-references';
+import { weLinkConversationKey, type WeLinkPickedSource } from '../shared/welink';
 import { listSessionFiles } from './session-files';
 import { attachmentList, freezeDraftAttachments } from './draft-attachments';
 import { attachmentPath } from '../shared/attachments';
@@ -327,7 +329,7 @@ export class Workbench {
   async runAccountOperation<T>(action: string, operation: () => Promise<T>): Promise<T> {
     const independent = ['snapshot', 'remote.connect', 'project.connection.open'].includes(action);
     if (!independent) this.assertAccountReady();
-    const readOnly = ['result.directory.list', 'team.cache.read', 'directions.list', 'rsi.view', 'rsi.inbox', 'rsi.settings', 'rsi.summary', 'remote.list', 'remote.preview', 'remote.manifest', 'content.list', 'content.history', 'content.sync', 'content.updates', 'account.sync', 'project.brief', 'question.members', 'question.sync', 'assignment.list', 'assignment.members', 'conclusion.list', 'conclusion.match', 'content.deletion.conclusions', 'session.history', 'session.transcriptPage', 'session.resultCandidates', 'session.files', 'session.file.preview', 'session.source.preview', 'handoff.read', 'handoff.list', 'subsession.history', 'subsession.historyPage', 'sidechat.historyPage', 'sidechat.transcriptPage', 'subsession.report.preview', 'draft.attachment.preview', 'content.attachment.preview', 'conclusion.file.preview', 'question.file.preview', 'choose.directory', 'choose.executable', 'choose.certificate', 'guard.connection.test', 'copy', 'open.link', 'open.data'].includes(action);
+    const readOnly = ['welink.searchConversations', 'welink.listMessages', 'welink.getGroupSpace', 'welink.verifyGroupSpace', 'welink.listOnebox', 'welink.preview', 'result.directory.list', 'team.cache.read', 'directions.list', 'rsi.view', 'rsi.inbox', 'rsi.settings', 'rsi.summary', 'remote.list', 'remote.preview', 'remote.manifest', 'content.list', 'content.history', 'content.sync', 'content.updates', 'account.sync', 'project.brief', 'question.members', 'question.sync', 'assignment.list', 'assignment.members', 'conclusion.list', 'conclusion.match', 'content.deletion.conclusions', 'session.history', 'session.transcriptPage', 'session.resultCandidates', 'session.files', 'session.file.preview', 'session.source.preview', 'handoff.read', 'handoff.list', 'subsession.history', 'subsession.historyPage', 'sidechat.historyPage', 'sidechat.transcriptPage', 'subsession.report.preview', 'draft.attachment.preview', 'content.attachment.preview', 'conclusion.file.preview', 'question.file.preview', 'choose.directory', 'choose.executable', 'choose.certificate', 'guard.connection.test', 'copy', 'open.link', 'open.data'].includes(action);
     const epoch = this.accountRevision, token = Symbol(action);
     if (!independent && !readOnly) this.accountMutations.add(token);
     try {
@@ -3604,6 +3606,36 @@ export class Workbench {
       session.status = 'error'; session.error = failure.message; session.failure = failure; throw failureError(failure);
     } finally { this.sending.delete(id); this.broadcast(); }
   }
+  welinkSession(id: string) {
+    const session = this.session(id);
+    this.assertCanWork(session.binding);
+    if (session.codexRemote || session.closedAt || session.purpose !== 'work') throw new Error('请选择未关闭的本机工作会话');
+    return session;
+  }
+  async attachWeLink(id: string, selections: WeLinkPickedSource[], boundSpace: (groupId: string) => Promise<string | undefined>) {
+    return this.edit('source-attach:' + id, async () => {
+      const session = this.welinkSession(id);
+      const directory = path.join(this.store.sessionDir(id), 'sources');
+      const { created, reused, discard } = await prepareWeLinkReferences(directory, selections, session.sources, boundSpace);
+      const hidden = reused.filter(source => source.hiddenFromComposer);
+      try {
+        if (this.welinkSession(id) !== session) throw new Error('目标会话已改变，请重新打开 WeLink 资料选择');
+        if (created.length || hidden.length) {
+          session.sources = [...session.sources, ...created];
+          for (const source of hidden) delete source.hiddenFromComposer;
+          await this.store.saveSession(id);
+        }
+      } catch (error) {
+        const added = new Set(created.map(source => source.id));
+        session.sources = session.sources.filter(source => !added.has(source.id));
+        for (const source of hidden) source.hiddenFromComposer = true;
+        await discard();
+        throw error;
+      }
+      this.broadcast();
+      return [...reused, ...created];
+    }, false);
+  }
   async attachLocal(id: string, files: string[]) {
     return this.edit('source-attach:' + id, async () => {
       const s = this.composerSession(id);
@@ -3708,7 +3740,7 @@ export class Workbench {
     this.conclusion(conclusionId);
     return this.resultReferences.one(id, 'personal', conclusionId, expectedVersion);
   }
-  async detachPendingSource(id: string, sourceId: string) {
+  async detachPendingSource(id: string, sourceId: string, weLinkGroup?: boolean) {
     return this.edit('source-detach:' + id, async () => {
       const session = this.composerSession(id); this.assertCanWork(session.binding);
       if (session.closedAt || session.purpose !== 'work') throw new Error('请选择未关闭的工作会话');
@@ -3717,10 +3749,43 @@ export class Workbench {
       if (!source) throw new Error('引用不属于当前会话');
       if (isProtectedSessionSource(session, source)) throw new Error('项目说明、任务资料或父会话继承内容不能在此撤销');
       if (!isRemovableSessionReference(session, source)) throw new Error('此参考资料不能在此撤销');
-      const identity = sourceIdentity(source), matches = session.sources.filter(item => sourceIdentity(item) === identity);
+      const identity = sourceIdentity(source), origin = source.welink;
+      if (weLinkGroup && !origin) throw new Error('此参考资料不是 WeLink 资料');
+      const matches = session.sources.filter(item => weLinkGroup && origin
+        ? item.welink && weLinkConversationKey(item.welink.conversation) === weLinkConversationKey(origin.conversation) && isRemovableSessionReference(session, item)
+        : sourceIdentity(item) === identity);
       const removed = new Set(matches.map(item => item.id));
-      const accepted = sourceWasAccepted(session, source);
       const queue = session.inputQueue;
+      if (weLinkGroup) {
+        const queuedIds = new Set([
+          ...(queue?.items.flatMap(row => row.input.sourceIds) || []),
+          ...(queue?.removed?.flatMap(row => row.item.input.sourceIds) || []),
+          ...(queue?.editing?.previousDraft?.sourceIds || []),
+        ]);
+        const retained = matches.filter(item => queuedIds.has(item.id) || sourceWasAccepted(session, item));
+        const hidden = retained.filter(item => !item.hiddenFromComposer);
+        const deleted = matches.filter(item => !retained.includes(item));
+        const deletedIds = new Set(deleted.map(item => item.id));
+        const previous = session.sources;
+        session.sources = previous.filter(item => !deletedIds.has(item.id));
+        for (const item of hidden) item.hiddenFromComposer = true;
+        try { await this.store.saveSession(id); }
+        catch (error) {
+          session.sources = previous;
+          for (const item of hidden) delete item.hiddenFromComposer;
+          throw error;
+        }
+        const draft = this.store.inputs[id];
+        if (draft?.sourceIds.some(sourceId => removed.has(sourceId))) {
+          draft.sourceIds = draft.sourceIds.filter(sourceId => !removed.has(sourceId));
+          void this.store.saveInputs().catch(() => {});
+        }
+        this.broadcast();
+        const directory = path.join(this.store.sessionDir(id), 'sources');
+        for (const item of deleted) if (localWithin(directory, item.localPath)) await fs.rm(item.localPath, { force: true }).catch(() => {});
+        return { sourceIds: [...removed] };
+      }
+      const accepted = sourceWasAccepted(session, source);
       const stillReferenced = (input?: SessionInput) => input?.sourceIds.some(id => removed.has(id));
       const queued = queue?.items.some(row => stillReferenced(row.input)) || queue?.removed?.some(row => stillReferenced(row.item.input)) || stillReferenced(queue?.editing?.previousDraft);
       if (isSessionFileAttachment(session, source) && (accepted || queued)) {

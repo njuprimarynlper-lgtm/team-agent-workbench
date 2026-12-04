@@ -31,6 +31,10 @@ import { z } from 'zod';
 import { resultDirectoryCommandSchema, resultDirectoryMoveSchema, resultFolderIdSchema, resultFolderSelectionsSchema } from '../shared/result-directories';
 import { serverIdentityKey } from '../shared/server-identity';
 import { Workbench } from '../core/workbench';
+import { getWeLinkGroupSpace, handleWeLinkAction } from './welink-actions';
+import { WeLinkAuthActions } from './welink-auth-actions';
+import { weLinkAttachSchema } from '../shared/welink';
+import { previewWeLinkReferences } from '../core/welink-references';
 import { CodexDesktopService } from '../core/codex-desktop-service';
 import { mcpServerInputSchema } from '../core/codex-mcp';
 import { SharedFiles } from '../core/shared-files';
@@ -66,6 +70,7 @@ async function saveFrozenAttachment(owner: BrowserWindow, file: { name: string; 
   return true;
 }
 const windows = new Set<BrowserWindow>(), contexts = new Map<BrowserWindow, WindowContext>(), activeSlots = new Set<number>(), closingWindows = new Set<BrowserWindow>();
+const weLinkAuth = new WeLinkAuthActions();
 function liveConnectionContexts() { return [...contexts.entries()].filter(([window, context]) => !switchingWindows.has(window) && !closingWindows.has(window) && context.workbench.remote.connected).map(([, context]) => context); }
 function broadcastConnections() { for (const window of windows) if (!window.isDestroyed()) window.webContents.send('workbench:event', { type: 'state' }); }
 const taskbarSeen = new WeakMap<BrowserWindow, TaskbarAttention>();
@@ -124,7 +129,7 @@ function actionContext(action: string, raw: any, owner: BrowserWindow, preferPer
 }
 async function alignPersonalRelay(team: DataContext, action: string, raw: any) {
   // Importing history must not inherit, validate, or switch the model's relay.
-  if (!personalContext || action === 'settings.agent.save' || isNativeSessionRecordAction(action) || action === 'session.codexDesktop.disable' || action === 'session.codexDesktop.cancel') return;
+  if (!personalContext || action.startsWith('welink.') || action === 'settings.agent.save' || isNativeSessionRecordAction(action) || action === 'session.codexDesktop.disable' || action === 'session.codexDesktop.cancel') return;
   const local = personalContext.workbench;
   if (!local.store.settings.egress && team.workbench.store.settings.egress) {
     const settings = structuredClone(team.workbench.store.settings.egress), accessCode = await readProtected(team.egressSecretFile);
@@ -159,6 +164,32 @@ async function dispatch(action: string, raw: unknown, owner: BrowserWindow, pref
   const setupActions = new Set(['project.create', 'project.connection.setup.dismiss', 'project.directory.prompt.dismiss', 'project.connection.disconnect', 'project.connection.retry', 'snapshot', 'workspace.select', 'local.move', 'project.creation.dismiss', 'group.control', 'team.cache.read', 'content.updates', 'content.updates.read', 'content.updates.clear', 'content.updates.dismiss', 'settings.save', 'settings.agent.save', 'layout.sidebar', 'providers.detect', 'provider.auth', 'provider.login.cancel', 'choose.directory', 'choose.executable', 'choose.certificate', 'guard.connection.test', 'server.identity.forget', 'remote.connect', 'project.connection.open', 'remote.disconnect', 'provider.login', 'open.data', 'open.link', 'copy', 'session.stop', 'session.completion.read', 'remote.manifest', 'session.history', 'handoff.read', 'egress.configure', 'egress.test']);
   if (!setupActions.has(action)) workbench.assertWorkspace();
   switch (action) {
+    case 'welink.searchConversations':
+    case 'welink.listMessages':
+    case 'welink.getGroupSpace':
+    case 'welink.verifyGroupSpace':
+    case 'welink.bindGroupSpace':
+    case 'welink.listOnebox':
+      return handleWeLinkAction(action, raw, workbench);
+    case 'welink.attach': {
+      const { id, sources } = weLinkAttachSchema.parse(raw);
+      return workbench.attachWeLink(id, sources, async groupId => (await getWeLinkGroupSpace(workbench, groupId))?.spaceId);
+    }
+    case 'welink.preview': {
+      const { id: sessionId, sourceIds } = z.object({ id, sourceIds: z.array(z.uuid()).min(1) }).parse(raw);
+      const available = new Map(workbench.welinkSession(sessionId).sources.map(source => [source.id, source]));
+      const selected = [...new Set(sourceIds)].map(sourceId => {
+        const source = available.get(sourceId);
+        if (!source?.welink) throw new Error('WeLink 资料不属于当前会话，或已移除');
+        return source;
+      });
+      return previewWeLinkReferences(selected);
+    }
+    case 'welink.detach': {
+      const params = z.object({ id, sourceId: z.uuid() }).parse(raw);
+      workbench.welinkSession(params.id);
+      return workbench.detachPendingSource(params.id, params.sourceId, true);
+    }
     case 'workspace.select': {
       const p = z.object({ personal: z.boolean(), projectId: z.string().optional() }).parse(raw);
       return routeAccount(async () => {
@@ -803,6 +834,7 @@ async function loginWindow(window: BrowserWindow, profile: import('../shared/typ
       await atomicJson(windowStateFile(previous.slot), { profile: target.workbench.remote.profile || result, sidebarProjectHeight: previous.sidebarProjectHeight, sidebarPanes: previous.sidebarPanes, selectedProjectId: localProjectId || selection.projectId });
       try { await previous.release(); }
       catch (error) { await atomicJson(windowStateFile(previous.slot), { profile: previous.workbench.store.settings.workspaceSnapshot?.profile, sidebarProjectHeight: previous.sidebarProjectHeight, sidebarPanes: previous.sidebarPanes, selectedProjectId: previous.selectedProjectId }); throw error; }
+      weLinkAuth.release(destination);
       contexts.set(destination, { ...target, projectLinkTarget: localProjectId, projectDirectorySetupTarget: firstAccountLink ? selection.projectId : undefined, projectCreation: createProject ? { id: randomUUID(), ...createProject } : undefined, slot: previous.slot, selectedProjectId: localProjectId || selection.projectId, sidebarProjectHeight: previous.sidebarProjectHeight, sidebarPanes: previous.sidebarPanes, release: acquired.release }); acquired = undefined;
       const signedIn = target.workbench.remote.profile || result;
       if (signedIn.mode !== 'local' && signedIn.host) await rememberServerEndpoint(signedIn.host, signedIn.port);
@@ -959,6 +991,7 @@ async function createWindow(preferredSlot?: number, fresh = false, reuse?: { pro
     void requestWindowClose(window);
   });
   window.on('closed', () => {
+    weLinkAuth.release(window);
     for (const current of contexts.values()) current.workbench.activity.removeWindow(String(window.id));
     personalWindows.delete(window);
     windows.delete(window); const context = contexts.get(window); contexts.delete(window);
@@ -966,6 +999,10 @@ async function createWindow(preferredSlot?: number, fresh = false, reuse?: { pro
     broadcastConnections();
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  window.webContents.on('render-process-gone', () => weLinkAuth.release(window));
+  window.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+    if (isMainFrame && !isInPlace) weLinkAuth.release(window);
+  });
   window.webContents.on('will-navigate', event => event.preventDefault());
   window.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   await window.loadFile(entry);
@@ -1007,6 +1044,12 @@ if (ownDataDirectory(latestWindow, queueLauncherWindow)) app.whenReady().then(as
     try {
       const requested = z.string().parse(action), preferPersonal = requested.startsWith('personal:'), operation = preferPersonal ? requested.slice(9) : requested, context = contexts.get(owner)!;
       const executing = actionContext(operation, payload, owner, preferPersonal);
+      if (operation.startsWith('welink.auth.')) {
+        if (closingWindows.has(owner) || closing || switchingWindows.has(owner)) throw new Error('当前窗口正在关闭或切换账号，请完成后重试');
+        if (operation !== 'welink.auth.cancel') executing.workbench.assertAccountReady();
+        const value = await weLinkAuth.handle(operation, payload, owner, executing.workbench, context);
+        return { ok: true, value };
+      }
       if (operation.startsWith('logs.')) {
         const selected = executing.workbench.store.sessions.find(item => item.id === payload?.sessionId);
         return { ok: true, value: await handleLogAction(operation, payload, owner, app.getPath('userData'), executing.workbench.store.root,
