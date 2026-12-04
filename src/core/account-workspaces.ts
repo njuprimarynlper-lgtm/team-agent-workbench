@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { accountIdentity } from '../shared/account-data';
 import { ownsBinding } from '../shared/account-scope';
 import { projectDirectoryKey } from '../shared/project-directory';
+import { mergeProjectFolders } from '../shared/project-folders';
 import type { AgentSession, ConnectionProfile, Draft, ProjectConclusion, Settings, Transfer } from '../shared/types';
 import { atomicJson, readSessionIndex } from './store';
 import { loadRsiDocument } from './rsi-journal';
@@ -95,6 +96,11 @@ export async function migrateAccountWorkspace(root: string, profile: ConnectionP
     for (const project of profile.projects) {
       const key = projectDirectoryKey(profile, project.id), directory = source.settings?.projectDirectories?.[key];
       if (directory !== undefined) settings.projectDirectories[key] = directory;
+      const folders = source.settings?.projectFolders?.[key];
+      if (folders) {
+        const stored = settings.projectFolders ||= {};
+        stored[key] = mergeProjectFolders(stored[key], folders);
+      }
     }
   }
   const rekey = (key: string) => key.replace(new RegExp('^[^:]+:' + profile.username.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ':'), prefix);

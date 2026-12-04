@@ -21,7 +21,7 @@ export interface ContentSeenState { files?: import('./content-files-state').Cont
 export type BetaFeature = 'sessionHandoff' | 'subsessions' | 'cursorDesktopSync';
 export interface BetaFeatureSettings { sessionHandoff?: boolean; subsessions?: boolean; cursorDesktopSync?: boolean }
 export type FollowUpMode = 'queue' | 'steer';
-export interface Settings { followUpMode?: FollowUpMode; resultDirectories?: import('./result-directories').PersonalResultDirectory[]; codexRequestGuard?: boolean; codexCaCertificate?: string; personalGroups?: import('./personal-workspace').PersonalGroup[]; betaFeatures?: Record<string, BetaFeatureSettings>; egress?: UserEgressSettings; workspaceSnapshot?: WorkspaceSnapshot; projectDirectories?: Record<string, string>; autoUploadMinutes?: number; sidebarProjectHeight?: number; sidebarPanes?: { workgroups?: number; files?: number; sessions?: number }; defaultServer?: { host: string; port: number }; trustedServerIdentities?: Record<string, string>; contentSeen?: Record<string, Record<string, number | ContentSeenState>>; contentUpdates?: ContentUpdate[]; dismissedContentUpdateIds?: string[]; contentAliases?: Record<string, string>; connections: ConnectionProfile[]; providerPaths: Record<Provider, string>; lastWorkspace: string; localWorkspace?: string; verifiedLocalWorkspace?: string }
+export interface Settings { followUpMode?: FollowUpMode; resultDirectories?: import('./result-directories').PersonalResultDirectory[]; codexRequestGuard?: boolean; codexCaCertificate?: string; personalGroups?: import('./personal-workspace').PersonalGroup[]; betaFeatures?: Record<string, BetaFeatureSettings>; egress?: UserEgressSettings; workspaceSnapshot?: WorkspaceSnapshot; projectDirectories?: Record<string, string>; projectFolders?: Record<string, import('./project-folders').ProjectFolder[]>; autoUploadMinutes?: number; sidebarProjectHeight?: number; sidebarPanes?: { workgroups?: number; files?: number; sessions?: number }; defaultServer?: { host: string; port: number }; trustedServerIdentities?: Record<string, string>; contentSeen?: Record<string, Record<string, number | ContentSeenState>>; contentUpdates?: ContentUpdate[]; dismissedContentUpdateIds?: string[]; contentAliases?: Record<string, string>; connections: ConnectionProfile[]; providerPaths: Record<Provider, string>; lastWorkspace: string; localWorkspace?: string; verifiedLocalWorkspace?: string }
 export type AgentCapabilityKind = 'skill' | 'plugin';
 export interface AgentCapabilitySelection { id: string; kind: AgentCapabilityKind; name: string }
 export interface AgentCapabilityOption extends AgentCapabilitySelection { description: string; invocation: string; path?: string; source?: string; enabled: boolean; unavailableReason?: string }
@@ -78,9 +78,10 @@ export interface AgentSession { traceIncomplete?: boolean;
   mode?: import('./session-mode').SessionMode; proposedPlan?: import('./session-mode').ProposedPlan;
   id: string; title: string; provider: Provider; model?: string; resolvedModel?: string; reasoningEffort?: string; closedAt?: string; nativeId?: string; nativePath?: string; nativeLive?: boolean; codexStorage?: 'workbench'; codexNeedsRegistration?: boolean;
   personalGroupId?: string; relayAccount?: string;
+  projectFolderId?: string;
   projectMigration?: { at: string; fromProjectId: string };
   directoryMode?: 'project' | 'fixed';
-  directoryMove?: { id: string; from: string; to: string; error?: string; retryAt?: number };
+  directoryMove?: { id: string; from: string; to: string; kind?: 'project-folder'; error?: string; retryAt?: number };
   directoryChange?: { id: string; from: string; to: string; conflicts: string[] };
   cwd: string; purpose: 'work' | 'prepare' | 'background'; networkRoute?: SessionNetworkRoute; parentId?: string; fork?: SubsessionFork; reports?: SubsessionReport[]; createdAt: string;
   handoffState?: import('./activity-assistant').HandoffState;

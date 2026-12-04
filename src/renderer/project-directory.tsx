@@ -52,6 +52,9 @@ export function ProjectDirectoryForm({ projectId, projectName, contextKey, direc
 
 export function SessionDirectoryStatus({ session }: { session: AgentSession }) {
   if (!session.directoryMove) return null;
+  if (session.directoryMove.kind === 'project-folder') return <span className={session.directoryMove.error ? 'inline-error small' : 'muted small'} role="status"
+    title={`当前目录：${session.cwd}
+下次在工作台发送时使用：${session.directoryMove.to}`}>{session.directoryMove.error ? ' · 目录未切换' : ' · 下次发送切换目录'}</span>;
   return <span className={session.directoryMove.error ? 'inline-error small' : 'muted small'} role="status" title={`当前：${session.cwd}\n目标：${session.directoryMove.to}\n${session.directoryMove.error || '当前任务结束后自动切换'}\n可在“管理会话归属”中查看。`}>{session.directoryMove.error ? ' · 目录迁移待处理' : ' · 目录待切换'}</span>;
 }
 

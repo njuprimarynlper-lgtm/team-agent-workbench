@@ -13,6 +13,7 @@ const exactOperationNames: Record<string, string> = {
   'session.create':'创建会话', 'session.send':'发送消息', 'session.answer':'提交批准或回答', 'session.model':'切换会话模型', 'session.reasoningEffort':'设置思考强度',
   'session.permissions':'读取执行权限', 'session.permissionMode':'修改执行权限', 'session.capabilities':'读取会话工具', 'session.mcp':'读取 MCP 服务', 'session.rename':'保存会话名称', 'session.network':'保存会话连接方式',
   'project.directory.save':'保存项目代码目录', 'project.directory.impact':'读取会话目录切换状态', 'project.brief':'读取项目说明',
+  'project.folder.save':'保存会话文件夹', 'project.folder.move':'迁移会话到文件夹',
   'content.list':'读取团队成果', 'content.history':'读取团队历史', 'content.preview':'预览团队文件', 'conclusion.list':'读取个人成果',
   'assignment.list':'读取项目任务', 'question.sync':'同步求助记录', 'draft.deleteMany':'删除整理记录', 'draft.retry':'重新整理成果', 'settings.agent.save':'保存 Agent 设置',
   'provider.catalog':'读取模型和额度', 'provider.permissions':'检查执行权限',

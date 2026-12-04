@@ -81,7 +81,8 @@ import { AccountSync } from './account-sync';
 import { accountIdentity } from '../shared/account-data';
 import { ownedLocalProjects, ownsBinding, scopeAccountSnapshot } from '../shared/account-scope';
 import { canFollowProjectDirectory, followsProjectDirectory, projectDirectory, projectDirectoryKey } from '../shared/project-directory';
-import { applyWorkspacePaths, relocateWorkspace, remapWorkspacePath, workspaceRelocationFailure } from './workspace-relocation';
+import { canUseProjectFolder, mergeProjectFolders, projectFolderDirectory, projectFolderInputSchema, projectFolders, type ProjectFolder, type ProjectFolderInput } from '../shared/project-folders';
+import { applyWorkspacePaths, copyWorkspaceHandoff, relocateWorkspace, remapWorkspacePath, workspaceRelocationFailure } from './workspace-relocation';
 import { normalizedResultBody, teamResultDifference } from '../shared/team-result-difference';
 import { linkConclusionPublications } from './conclusion-publications';
 import { applyPreparation, contributionCategoryDirectory, preparationFieldContract, preparationWritingGuide } from './preparation';
@@ -355,7 +356,7 @@ export class Workbench {
       setDraft: (id, draft) => { const side = [...this.sideChats.values()].find(entry => entry.view.session.id === id); if (side) { side.view.input = draft; side.view.draft = draft.text; side.view.pendingReferences = draft; } else this.store.inputs[id] = draft; },
       session: id => this.composerSession(id), save: () => this.store.save(), changed: () => this.broadcast(),
       blocked: s => this.closing || this.configuring || !!s.closedAt || s.purpose !== 'work' || !this.ownsLocal(s.binding)
-        || this.movingIds.has(s.id) || !!s.directoryMove || !!(s.binding && this.linkingProjects.has(s.binding.project.id))
+        || this.movingIds.has(s.id) || !!(s.directoryMove && s.directoryMove.kind !== 'project-folder') || !!(s.binding && this.linkingProjects.has(s.binding.project.id))
         || this.sending.has(s.id) || this.steering.has(s.id) || this.stoppingSessions.has(s.id)
         || this.changingSettings.has(s.id) || this.attachingCodex.has(s.id) || !!this.questions.lockedPeer(s.id)
         || !!s.contextCompacting || ['starting', 'running', 'approval', 'error'].includes(s.status),
@@ -1616,10 +1617,74 @@ export class Workbench {
     return { pendingReload: sessions.filter((s, index) => s.settingsPending || results[index].status === 'rejected').length };
   }
   assertWorkspace() { this.assertAccountReady(); if (!this.workspaceReady && !this.localProfile()?.projects.length) throw new Error(this.remote.connected ? '还没有加入项目，请联系管理员；可创建项目或由创建者添加成员' : '请先连接中央节点并验证成员身份'); }
+  private projectFolderContext(projectId: string) {
+    const profile = this.localProfile();
+    if (!profile || projectId === PERSONAL_PROJECT_ID) throw new Error('请在项目内设置会话文件夹');
+    return { key: projectDirectoryKey(profile, projectId), folders: projectFolders(this.store.settings, profile, projectId), directory: projectDirectory(this.store.settings, profile, projectId) };
+  }
+  getProjectFolderDirectory(projectId: string, folderId?: string) {
+    this.assertCanWork(this.projectBinding(projectId));
+    return this.resolveProjectFolderDirectory(projectId, folderId);
+  }
+  private resolveProjectFolderDirectory(projectId: string, folderId?: string) {
+    const { folders, directory } = this.projectFolderContext(projectId);
+    if (folderId && !folders.some(folder => folder.id === folderId)) throw new Error('目标文件夹不在当前项目，请重新选择');
+    return projectFolderDirectory(folders, folderId, directory).path;
+  }
+  saveProjectFolder(raw: ProjectFolderInput) {
+    const input = projectFolderInputSchema.parse(raw);
+    return this.edit('project-folder:' + input.projectId, async () => {
+      this.assertCanWork(this.projectBinding(input.projectId));
+      const { key, folders, directory } = this.projectFolderContext(input.projectId);
+      if (this.personalMoving || this.linkingProjects.has(input.projectId)) throw new Error('项目正在迁移，请稍后保存文件夹');
+      const previous = input.id && folders.find(folder => folder.id === input.id);
+      if (input.id && !previous) throw new Error('要编辑的文件夹已不存在');
+      const parentId = previous ? previous.parentId : input.parentId;
+      if (parentId && !folders.some(folder => folder.id === parentId)) throw new Error('上级文件夹已不存在');
+      if (folders.some(folder => folder.id !== input.id && folder.parentId === parentId && folder.name === input.name)) throw new Error('该位置已有同名文件夹');
+      let workPath = input.path;
+      if (workPath) {
+        if (!path.isAbsolute(workPath) || (process.platform === 'win32' && path.parse(workPath).root.length < 3)
+          || !(await fs.stat(workPath).catch(() => undefined))?.isDirectory()) throw new Error('请选择已存在的绝对工作路径，或留空继承上级');
+        workPath = await fs.realpath(workPath);
+      }
+      this.assertCanWork(this.projectBinding(input.projectId));
+      if (this.projectFolderContext(input.projectId).key !== key) throw new Error('项目已改变，请重新打开文件夹设置');
+      const folder: ProjectFolder = { id: input.id || randomUUID(), parentId, name: input.name, path: workPath || undefined };
+      const updated = previous ? folders.map(item => item.id === folder.id ? folder : item) : [...folders, folder];
+      const settings = this.store.settings;
+      const before = settings.projectFolders;
+      const sessions = this.store.sessions.filter(session => this.ownsLocal(session.binding) && session.binding?.project.id === input.projectId
+        && session.projectFolderId && !session.closedAt && canUseProjectFolder(session));
+      const moves = sessions.map(session => [session, session.directoryMove] as const);
+      settings.projectFolders = { ...before, [key]: updated };
+      for (const session of sessions) this.queueProjectFolderDirectory(session, projectFolderDirectory(updated, session.projectFolderId, directory).path);
+      try { await this.store.save(); }
+      catch (error) {
+        settings.projectFolders = before;
+        for (const [session, move] of moves) session.directoryMove = move;
+        throw error;
+      }
+      this.broadcast();
+      return folder;
+    }, false);
+  }
+  private queueProjectFolderDirectory(session: AgentSession, directory?: string) {
+    if (!directory || sameNativePath(session.cwd, directory)) delete session.directoryMove;
+    else if (session.directoryMove?.kind !== 'project-folder' || session.directoryMove.to !== directory) {
+      session.directoryMove = { id: randomUUID(), from: session.cwd, to: directory, kind: 'project-folder' };
+    }
+  }
   private queueDirectoryMove(session: AgentSession, directory?: string, retry = false) {
     if (session.purpose !== 'work' || !followsProjectDirectory(session)) { delete session.directoryMove; return; }
     // "Unassigned" is a virtual container; its sessions can have unrelated roots.
     if (session.binding?.project.id === PERSONAL_PROJECT_ID) { delete session.directoryMove; return; }
+    if (session.projectFolderId || session.directoryMove?.kind === 'project-folder') {
+      const profile = this.localProfile();
+      const folders = profile && session.binding ? projectFolders(this.store.settings, profile, session.binding.project.id) : [];
+      this.queueProjectFolderDirectory(session, projectFolderDirectory(folders, session.projectFolderId, directory).path);
+      return;
+    }
     if (!directory || path.resolve(session.cwd) === path.resolve(directory)) { delete session.directoryMove; return; }
     if (session.directoryMove?.to !== directory || retry && session.directoryMove.error) session.directoryMove = { id: randomUUID(), from: session.cwd, to: directory };
   }
@@ -1653,6 +1718,7 @@ export class Workbench {
       }
       const family = candidates.filter(s => ids.has(s.id));
       if (mode === 'project' && family.some(s => !canFollowProjectDirectory(s))) throw new Error('关联会话含外部管理的目录，不能跟随项目');
+      if (mode === 'fixed' && family.some(s => s.projectFolderId)) throw new Error('文件夹内的会话使用文件夹工作路径，请先移到项目根目录');
       const previous = family.map(s => ({ session: s, mode: s.directoryMode, move: s.directoryMove, queuePaused: !!s.inputQueue?.paused })), profile = this.localProfile();
       for (const s of family) {
         if (s.directoryMove && s.inputQueue?.items.length) s.inputQueue.paused = true;
@@ -1672,7 +1738,7 @@ export class Workbench {
       for (const session of this.store.sessions) {
         if (this.closing || this.configuring || this.personalMoving) break;
         const move = session.directoryMove;
-        if (!move || move.error || session.closedAt || !this.ownsLocal(session.binding) || (move.retryAt || 0) > Date.now()) continue;
+        if (!move || move.kind === 'project-folder' || move.error || session.closedAt || !this.ownsLocal(session.binding) || (move.retryAt || 0) > Date.now()) continue;
         // Any session sharing the source or destination may still be writing files.
         const roots = await Promise.all([move.from, move.to].map(dir => fs.realpath(dir).catch(() => path.resolve(dir))));
         const peerCandidates = await Promise.all(this.store.sessions.map(async s => ({ s, cwd: await fs.realpath(s.cwd).catch(() => path.resolve(s.cwd)) })));
@@ -2126,7 +2192,7 @@ export class Workbench {
     if ((s.reasoningEffort || undefined) === next) return s;
     return this.updateSessionSettings(s, () => { if (next) s.reasoningEffort = next; else delete s.reasoningEffort; }, s.provider !== 'codex');
   }
-  async createSession(provider: Provider, cwd: string, projectId?: string, purpose: 'work' | 'prepare' = 'work', parentId?: string, model?: string, permissionMode: PermissionMode = 'inherit', includeBrief = true, networkRoute?: SessionNetworkRoute, desktopSync = false, personalGroupId?: string, deferRegistration = false, scheduled?: { sessionId: string; taskId: string; runId: string }) {
+  async createSession(provider: Provider, cwd: string, projectId?: string, purpose: 'work' | 'prepare' = 'work', parentId?: string, model?: string, permissionMode: PermissionMode = 'inherit', includeBrief = true, networkRoute?: SessionNetworkRoute, desktopSync = false, personalGroupId?: string, deferRegistration = false, scheduled?: { sessionId: string; taskId: string; runId: string }, projectFolderId?: string) {
     this.assertWorkspace();
     if (personalGroupId && (!this.personal || !this.store.settings.personalGroups?.some(group => group.id === personalGroupId))) throw new Error('个人分组已改变，请重新选择');
     if (desktopSync && provider === 'cursor') assertCursorSharedSessionAvailable();
@@ -2136,7 +2202,12 @@ export class Workbench {
     if(desktopSync && (route || (this.store.settings.egress?.enabled?'management':'direct'))==='management')throw new Error('桌面版联动当前仅支持本机网络；请选择本机网络或关闭桌面版联动');
     if (route === 'management' && !this.store.settings.egress?.enabled) throw new Error('请先应用并检测管理端网络出口');
     const directoryProfile = this.localProfile();
-    cwd = cwd.trim() || (purpose === 'work' && !deferRegistration && projectId && projectId !== PERSONAL_PROJECT_ID && directoryProfile && projectDirectory(this.store.settings, directoryProfile, projectId)) || await this.researchWorkspace();
+    if (projectFolderId) {
+      if (provider !== 'codex' || purpose !== 'work' || !projectId || deferRegistration || scheduled) throw new Error('项目文件夹支持本机 Codex 工作会话');
+      cwd = this.getProjectFolderDirectory(projectId, projectFolderId) || await this.researchWorkspace();
+    } else {
+      cwd = cwd.trim() || (purpose === 'work' && !deferRegistration && projectId && projectId !== PERSONAL_PROJECT_ID && directoryProfile && projectDirectory(this.store.settings, directoryProfile, projectId)) || await this.researchWorkspace();
+    }
     if (this.store.sessions.some(s => this.movingIds.has(s.id) && path.resolve(s.cwd) === path.resolve(cwd))) throw new Error('此目录正在迁移，请稍后创建会话');
     if (purpose === 'prepare') permissionMode = 'full';
     if (provider === 'cursor' && purpose === 'work' && permissionMode === 'auto') throw new Error('当前 Cursor 接入方式暂不支持切换 Auto-review，请选择其他模式');
@@ -2151,6 +2222,7 @@ export class Workbench {
     const session: AgentSession = { relayAccount: parentId ? this.session(parentId).relayAccount : undefined, personalGroupId: parentId ? this.session(parentId).personalGroupId : personalGroupId, id, title: purpose === 'prepare' ? '成果整理' : '新会话', provider, model, permissionMode, cwd, purpose, networkRoute: route || (this.store.settings.egress?.enabled ? 'management' : 'direct'), parentId, createdAt: new Date().toISOString(), status: 'idle', messages: [], approvals: [], sources: [], binding, autoUpload: false, handoffPath, ...(purpose === 'work' ? { followProjectBrief: includeBrief } : {}) };
     if (scheduled) session.scheduledRun = { taskId: scheduled.taskId, runId: scheduled.runId, managed: true };
     session.directoryMode = deferRegistration ? 'fixed' : 'project';
+    if (projectFolderId) session.projectFolderId = projectFolderId;
     if(desktopSync && provider==='codex')session.codexDesktop=true;
     if (deferRegistration) return session;
     this.store.sessions.unshift(session);
@@ -2159,7 +2231,8 @@ export class Workbench {
       const profile = this.remote.connected ? this.remote.profile : cached;
       // Legacy callers may still supply a directory on their first session.
       // Once a project choice exists (including an explicit skip), never replace it here.
-      if (profile) (this.store.settings.projectDirectories ||= {})[projectDirectoryKey(profile, binding.project.id)] ??= managed ? '' : cwd;
+      if (profile && !projectFolderId) (this.store.settings.projectDirectories ||= {})[projectDirectoryKey(profile, binding.project.id)] ??= managed ? '' : cwd;
+      if (projectFolderId) this.queueProjectFolderDirectory(session, this.getProjectFolderDirectory(binding.project.id, projectFolderId));
       if (includeBrief) await this.refreshProjectContext(session.id).catch(e => this.notice('项目资料引用未加入：' + e.message));
     }
     this.store.settings.lastWorkspace = purpose === 'work' && !managed ? cwd : this.store.settings.lastWorkspace; await this.store.save();
@@ -2182,14 +2255,51 @@ export class Workbench {
       || this.store.transfers.some(transfer => transfer.sessionId && ids.has(transfer.sessionId) && ['queued', 'running'].includes(transfer.status));
     if (busy) throw new Error('请先结束会话、侧边提问、成果整理和上传，再迁移');
   }
-  private rebindMovedSession(session: AgentSession, binding: RemoteBinding, target: Workbench = this) {
+  private assignProjectFolder(session: AgentSession, folderId?: string, directory?: string) {
+    session.projectFolderId = folderId;
+    session.directoryMode = 'project';
+    this.queueProjectFolderDirectory(session, directory);
+  }
+  moveSessionToProjectFolder(projectId: string, sessionId: string, folderId?: string) {
+    return this.edit('project-folder-move:' + sessionId, async () => {
+      if (this.personalMoving || this.linkingProjects.has(projectId)) throw new Error('项目正在迁移，请稍后移动会话');
+      const directory = this.getProjectFolderDirectory(projectId, folderId);
+      const source = this.session(sessionId);
+      if (!canUseProjectFolder(source) || source.binding?.project.id !== projectId || source.closedAt) throw new Error('请选择此项目中未关闭的本机 Codex 工作会话');
+      const ids = sessionMoveFamilyIds(this.store.sessions, [sessionId]);
+      const family = this.store.sessions.filter(session => ids.has(session.id));
+      if (family.some(session => session.binding?.project.id !== projectId || !this.ownsLocal(session.binding))) throw new Error('关联会话的项目归属不一致，请先核对');
+      const work = family.filter(session => session.purpose === 'work');
+      if (work.some(session => !canUseProjectFolder(session))) throw new Error('关联会话包含由外部或独立目录管理的会话，无法一起移入项目文件夹');
+      this.assertMoveIdle(family);
+      const before = work.map(session => [session, session.projectFolderId, session.directoryMode, session.directoryMove] as const);
+      for (const session of work) this.assignProjectFolder(session, folderId, directory);
+      try { await this.store.save(); }
+      catch (error) {
+        for (const [session, folder, mode, move] of before) {
+          session.projectFolderId = folder; session.directoryMode = mode; session.directoryMove = move;
+        }
+        throw error;
+      }
+      this.broadcast();
+      return source;
+    }, false);
+  }
+  private rebindMovedSession(session: AgentSession, binding: RemoteBinding, target: Workbench = this, folderId?: string) {
+    const destination = folderId || (session.binding?.project.id === binding.project.id ? session.projectFolderId : undefined);
     session.projectMigration = { at: new Date().toISOString(), fromProjectId: session.binding!.project.id };
     session.binding = structuredClone(binding); delete session.personalGroupId;
     delete session.projectBrief; delete session.assignment; session.autoUpload = false;
+    if (destination && session.purpose === 'work') {
+      target.assignProjectFolder(session, destination, target.resolveProjectFolderDirectory(binding.project.id, destination));
+      return;
+    }
+    delete session.projectFolderId;
+    if (session.directoryMove?.kind === 'project-folder') delete session.directoryMove;
     const profile = target.localProfile();
-    this.queueDirectoryMove(session, profile && projectDirectory(target.store.settings, profile, binding.project.id));
+    target.queueDirectoryMove(session, profile && projectDirectory(target.store.settings, profile, binding.project.id));
   }
-  async moveWithinLocal(projectId: string, selection: { sessionId?: string; groupId?: string }) {
+  async moveWithinLocal(projectId: string, selection: { sessionId?: string; groupId?: string; folderId?: string }) {
     this.assertAccountReady(); const binding = this.projectBinding(projectId); this.assertCanWork(binding);
     if ((!this.personal && selection.groupId) || !!selection.sessionId === !!selection.groupId) throw new Error('请选择会话或个人分组');
     const seeds = this.store.sessions.filter(session => session.purpose === 'work' && (selection.sessionId ? session.id === selection.sessionId : session.personalGroupId === selection.groupId));
@@ -2199,6 +2309,8 @@ export class Workbench {
     const sourceProjects = new Set(sessions.map(session => session.binding!.project.id));
     if (sourceProjects.size !== 1) throw new Error('关联父子会话的项目归属不一致，请先核对');
     if (sourceProjects.has(projectId)) throw new Error('会话已在目标项目中');
+    if (selection.folderId && sessions.some(session => session.purpose === 'work' && !canUseProjectFolder(session))) throw new Error('仅本机 Codex 工作会话支持迁入项目文件夹');
+    if (selection.folderId) this.getProjectFolderDirectory(projectId, selection.folderId);
     this.assertMoveIdle(sessions);
     const resumeQuestions = this.questions.pauseSessions(ids);
     this.personalMoving = true; ids.forEach(id => this.movingIds.add(id));
@@ -2223,7 +2335,7 @@ export class Workbench {
       const replacements = new Map([...conclusionIds].map(id => [id, retained.has(id) && this.store.conclusions.find(item => item.id === id)?.projectId !== projectId ? randomUUID() : id]));
       const moved = structuredClone(sessions), movedDrafts = structuredClone(drafts);
       for (const session of moved) {
-        this.rebindMovedSession(session, binding);
+        this.rebindMovedSession(session, binding, this, selection.folderId);
         for (const source of session.sources) {
           const match = source.sourcePath.match(/^local-conclusion:([^:]+):v/);
           if (match && replacements.has(match[1])) source.sourcePath = source.sourcePath.replace('local-conclusion:' + match[1] + ':', 'local-conclusion:' + replacements.get(match[1]) + ':');
@@ -2276,10 +2388,16 @@ export class Workbench {
       if (existing && existing.groupName !== groupName) throw new Error('此项目已关联其他项目');
       if (!existing) await target.projectSync.create(project.name, groupName, brief.brief, false, projectId);
       const directory = projectDirectory(this.store.settings, this.localProfile()!, projectId);
+      const folders = projectFolders(this.store.settings, this.localProfile()!, projectId);
+      const contextKey = projectDirectoryKey(profile, projectId);
       if (directory !== undefined) {
-        (target.store.settings.projectDirectories ||= {})[projectDirectoryKey(profile, projectId)] ??= directory;
-        await target.store.save();
+        (target.store.settings.projectDirectories ||= {})[contextKey] ??= directory;
       }
+      if (folders.length) {
+        const targetFolders = target.store.settings.projectFolders ||= {};
+        targetFolders[contextKey] = mergeProjectFolders(folders, targetFolders[contextKey]);
+      }
+      if (folders.length || directory !== undefined) await target.store.save();
       if (sessions.length) {
         const previous = new Map(sessions.map(session => [session.id, session.personalGroupId]));
         const group = await this.savePersonalGroup('项目迁移 ' + randomUUID().slice(0, 8));
@@ -2348,7 +2466,7 @@ export class Workbench {
     try { await this.store.save(); } catch (error) { selected.forEach((item, i) => item.personalGroupId = before[i]); throw error; }
     this.broadcast(); return true;
   }
-  async movePersonalTo(target: Workbench, projectId: string, selection: { sessionId?: string; groupId?: string }) {
+  async movePersonalTo(target: Workbench, projectId: string, selection: { sessionId?: string; groupId?: string; folderId?: string }) {
     this.assertAccountReady(); target.assertAccountReady();
     await this.edits;
     this.assertAccountReady(); target.assertAccountReady();
@@ -2358,6 +2476,7 @@ export class Workbench {
     if (!initial.length) throw new Error('没有可迁移的会话');
     const ids = this.personalFamily(initial.map(session => session.id));
     const sessions = this.store.sessions.filter(session => ids.has(session.id)), drafts = this.store.drafts.filter(draft => ids.has(draft.sessionId));
+    if (selection.folderId && sessions.some(session => session.purpose === 'work' && !canUseProjectFolder(session))) throw new Error('仅本机 Codex 工作会话支持迁入项目文件夹');
     this.assertMoveIdle(sessions);
     if (sessions.some(session => !isPersonalBinding(session.binding))) throw new Error('会话归属已改变，请刷新后重试');
     const sourceProjects = new Set(sessions.map(session => session.binding!.project.id));
@@ -2382,6 +2501,7 @@ export class Workbench {
       const binding = target.projectBinding(projectId); target.assertCanWork(binding);
       target.personalMoving = true; await target.activity.pause();
       await target.edits;
+      if (selection.folderId) target.resolveProjectFolderDirectory(projectId, selection.folderId);
       await target.journal.ready();
       if (sessions.some(session => session.networkRoute === 'management' && session.relayAccount && session.relayAccount !== accountIdentity(binding))) throw new Error('这些会话仍使用另一中央账号中转，请先切换网络方式后再迁移');
       if (conclusions.some(item => target.store.conclusions.some(existing => existing.id === item.id && (existing.projectId !== projectId || existing.version !== item.version || existing.content !== item.content)))) throw new Error('目标项目存在不同版本的关联成果，请先核对后再迁移');
@@ -2392,7 +2512,7 @@ export class Workbench {
       for (const record of journals) { record.owner = accountIdentity(binding); record.projectId = projectId; }
       const moved = structuredClone(sessions);
       for (const session of moved) {
-        this.rebindMovedSession(session, binding, target);
+        this.rebindMovedSession(session, binding, target, selection.folderId);
         if (session.provider === 'codex' && session.nativeId && session.codexStorage === 'workbench') {
           const home = path.join(this.store.root, 'codex-home');
           const rollout = await findCodexRollout(home, session.nativeId);
@@ -2562,14 +2682,56 @@ export class Workbench {
       this.broadcast(); return saved;
     });
   }
+  private applyProjectFolderDirectory(session: AgentSession) {
+    return this.edit('project-folder-directory:' + session.id, async () => {
+      if (session.projectFolderId && session.binding) {
+        this.queueProjectFolderDirectory(session, this.getProjectFolderDirectory(session.binding.project.id, session.projectFolderId));
+      }
+      const move = session.directoryMove;
+      if (move?.kind !== 'project-folder') return;
+      if (session.closedAt || this.closing || this.canceledSends.has(session.id)) throw new Error('会话已停止，工作路径暂未切换');
+      if (!(await fs.stat(move.to).catch(() => undefined))?.isDirectory()) throw new Error('目标工作路径已不可用，请在文件夹设置中重新选择目录');
+      const cwd = await fs.realpath(move.to);
+      let runtime = this.runtimes.get(session.id);
+      if (session.codexDesktop && session.nativeId) {
+        runtime ||= await this.runtime(session);
+        await runtime.ensureStarted();
+        if (!(runtime instanceof AgentRuntime) || !runtime.sharedDesktop) throw new Error('尚未核对 Codex 桌面版会话状态');
+        const { thread } = await runtime.rpc.request('thread/read', { threadId: session.nativeId, includeTurns: false }, 10000);
+        if (!thread?.status?.type || thread.status.type === 'active') throw new Error('请等待 Codex 桌面版当前操作结束后再发送');
+      }
+      if (runtime?.activeTurnId) throw new Error('请等待当前操作结束后再发送');
+      if (runtime) {
+        await runtime.close();
+        this.runtimes.delete(session.id);
+      }
+      const previous = { cwd: session.cwd, handoffPath: session.handoffPath, directoryChange: session.directoryChange, fork: session.fork };
+      const handoffPath = await copyWorkspaceHandoff(session, cwd);
+      if (session.closedAt || this.closing || this.canceledSends.has(session.id)) throw new Error('会话已停止，工作路径暂未切换');
+      session.cwd = cwd;
+      session.handoffPath = handoffPath;
+      if (session.fork?.workspaceKind === 'shared-directory') session.fork = { ...session.fork, workspaceRoot: cwd };
+      session.directoryChange = { id: move.id, from: move.from, to: cwd, conflicts: [] };
+      delete session.directoryMove;
+      try { await this.store.save(); }
+      catch (error) {
+        Object.assign(session, previous, { directoryMove: move });
+        throw error;
+      }
+      await this.journal.invalidate();
+      for (const entry of this.sideChats.values()) if (entry.view.parentId === session.id) entry.view.expired = true;
+      this.broadcast();
+    }, false);
+  }
   async send(id: string, userText: string, sourceIds: string[] = [], capabilitySelections: AgentCapabilitySelection[] = [], submitted?: () => void, questionRunId?: string, agentNotice?: string, draft = false, edit?: { messageId: string; nativeId: string }) {
     this.assertWorkspace();
     if (this.attachingCodex.has(id)) throw new Error('正在同步到 Codex 桌面版，请完成后再发送');
     if (this.changingSettings.has(id)) throw new Error('正在切换会话设置，请稍后发送');
     if (!userText.trim()) throw new Error('请输入任务内容');
-    if (this.store.sessions.find(s => s.id === id)?.directoryMove) await this.flushProjectDirectories();
+    const directoryMove = this.store.sessions.find(s => s.id === id)?.directoryMove;
+    if (directoryMove && directoryMove.kind !== 'project-folder') await this.flushProjectDirectories();
     const s = this.session(id); this.assertCanWork(s.binding);
-    if (s.directoryMove) throw new Error(s.directoryMove.error ? '工作目录尚未切换完成，消息未发送。请在输入框上方选择“继续使用原目录”或“重试切换”。' : '工作目录正在等待切换，消息未发送。可等待切换完成，或在输入框上方选择“继续使用原目录”。');
+    if (s.directoryMove && s.directoryMove.kind !== 'project-folder') throw new Error(s.directoryMove.error ? '工作目录尚未切换完成，消息未发送。请在输入框上方选择“继续使用原目录”或“重试切换”。' : '工作目录正在等待切换，消息未发送。可等待切换完成，或在输入框上方选择“继续使用原目录”。');
     this.providerEnvironment(s.networkRoute, s);
     if (!questionRunId) { const autoPeer = this.questions.lockedPeer(id); if (autoPeer) throw new Error(`这个 Session 正在与${autoPeer}自动对话，不能手动发送`); }
     if (s.cursorNative) {
@@ -2609,6 +2771,7 @@ export class Workbench {
     const canceled = () => this.canceledSends.has(id) || this.closing;
     let handedOff = false;
     try {
+      if (s.projectFolderId || s.directoryMove?.kind === 'project-folder') await this.applyProjectFolderDirectory(s);
       await this.applyDeferredSettings(s);
       if (canceled()) return false;
       if (this.changingSettings.has(id)) throw new Error('正在切换会话设置，请稍后发送');
@@ -3146,17 +3309,20 @@ export class Workbench {
     const assertCurrent = () => { if (this.closing || revision !== this.accountRevision || !this.store.sessions.includes(source) || source.closedAt) throw new Error('会话或账号已改变，请重新选择会话'); this.assertCanWork(source.binding); };
     this.attachingCodex.add(id);
     try {
-      await this.requireAuth('codex', source.cwd, 'direct');
+      const cwd = source.projectFolderId && source.binding
+        ? this.getProjectFolderDirectory(source.binding.project.id, source.projectFolderId) || source.cwd : source.cwd;
+      await this.requireAuth('codex', cwd, 'direct');
       if (!await this.codexDesktop.readyToPrepare()) throw new CodexDesktopRestartRequired();
       assertCurrent();
       let replacement = source.codexSyncReplacementId && this.store.sessions.find(s => s.id === source.codexSyncReplacementId);
       if (replacement && (replacement.closedAt || replacement.codexSyncSourceId !== id || replacement.provider !== 'codex' || !replacement.codexDesktop || replacement.networkRoute !== 'direct' || replacement.binding?.project.id !== source.binding?.project.id)) throw new Error('已创建的同步会话状态已改变，请先在会话列表核对，不要重复创建');
       if (!replacement) {
-        replacement = await this.createSession('codex', source.cwd, source.binding?.project.id, 'work', undefined, source.model || source.resolvedModel, source.permissionMode || 'inherit', false, 'direct', true, source.personalGroupId, true);
+        replacement = await this.createSession('codex', cwd, source.binding?.project.id, 'work', undefined, source.model || source.resolvedModel, source.permissionMode || 'inherit', false, 'direct', true, source.personalGroupId, true);
         assertCurrent();
         replacement.reasoningEffort = source.reasoningEffort;
         replacement.title = source.title.slice(0, 100) + ' · 新同步会话';
         replacement.directoryMode = source.directoryMode;
+        replacement.projectFolderId = source.projectFolderId;
         replacement.codexSyncSourceId = id;
         replacement.status = 'starting';
         source.codexSyncReplacementId = replacement.id;
@@ -4543,6 +4709,7 @@ export class Workbench {
         child.title = title; child.reasoningEffort = captured.reasoningEffort; child.mode = captured.mode;
         child.followProjectBrief = captured.followProjectBrief;
         child.directoryMode = followsProjectDirectory(captured) ? 'project' : 'fixed';
+        child.projectFolderId = captured.projectFolderId;
         child.directoryMove = captured.directoryMove ? { ...captured.directoryMove, id: randomUUID() } : undefined;
         child.fork = { parentId, capturedAt, visibleMessageCount, parentMessageId: captured.messages.at(-1)?.id, parentMessageCount: captured.messages.length, snapshotHash, sourceId, inheritedSourceIds, workspaceKind: 'shared-directory', workspaceRoot: captured.codexRemote?.cwd || captured.cwd, nativeFork: !!native, ...(captured.codexRemote ? { remoteContext: context } : {}), parentWasRunning: active, visibleSnapshotPath };
         if (native) {

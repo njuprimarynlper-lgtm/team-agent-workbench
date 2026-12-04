@@ -33,6 +33,7 @@ export function scopeAccountSnapshot(snapshot: Snapshot): Snapshot {
     resultDirectories: (snapshot.settings.resultDirectories || []).filter(item => !snapshot.accountChanging && item.accountOwner === owner && profile?.projects.some(project => project.id === item.projectId)),
     betaFeatures: Object.fromEntries(Object.entries(snapshot.settings.betaFeatures || {}).filter(([key]) => !snapshot.accountChanging && key === owner)),
     projectDirectories: Object.fromEntries(Object.entries(snapshot.settings.projectDirectories || {}).filter(([key]) => !snapshot.accountChanging && directoryKeys.has(key))),
+    projectFolders: Object.fromEntries(Object.entries(snapshot.settings.projectFolders || {}).filter(([key]) => !snapshot.accountChanging && directoryKeys.has(key))),
     ...(snapshot.accountChanging ? { contentAliases: {}, contentSeen: {}, contentUpdates: [], dismissedContentUpdateIds: [] } : {}),
   };
   return { ...snapshot, localRecordSaveFailure: snapshot.accountChanging ? undefined : snapshot.localRecordSaveFailure, settings, sessions, sideChats, activity: { jobs: (snapshot.activity?.jobs || []).filter(j => ids.has(j.sessionId) && j.owner === owner), busy: !snapshot.accountChanging && !!snapshot.activity?.busy, error: snapshot.accountChanging ? undefined : snapshot.activity?.error },
