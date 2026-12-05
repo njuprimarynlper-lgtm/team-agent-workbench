@@ -55,6 +55,7 @@ import { AgentRuntime, clearStoppedNativeFork } from './agents';
 import { ClaudeRuntime } from './claude-runtime';
 import { findCodexRollout, prepareCodexStorage } from './codex-storage';
 import { snapshotDesktopRollout } from './native-publish';
+import { codexSyncIssue, canCreateCodexSyncSession } from '../shared/codex-sync';
 import { codexForkError } from './codex-fork';
 import { existingCodexRollout } from './codex-rollout';
 import { CodexRemoteService, type CodexRemoteIntegration, type RemoteImportSource } from './codex-remote-sessions';
@@ -138,6 +139,7 @@ export class Workbench {
   private steering = new Set<string>();
   private changingSettings = new Set<string>();
   private attachingCodex = new Set<string>();
+  private codexSyncReplacements = new Map<string, Promise<AgentSession>>();
   private codexSyncTimer?: NodeJS.Timeout;
   private codexSyncJob?: Promise<void>;
   private deferredSettings = new Set<string>();
@@ -1316,7 +1318,8 @@ export class Workbench {
       return structuredClone(value);
     } finally { if (this.catalogJobs.get(key) === job) this.catalogJobs.delete(key); }
   }
-  private async runtime(s: AgentSession, attaching = false) {
+  private async runtime(s: AgentSession, attaching = false): Promise<AgentRuntime | ClaudeRuntime> {
+    if (s.codexSyncSourceId && !s.nativeId && s.codexSyncIssue?.reason === 'pending') throw new Error('新同步会话的创建结果尚未确认，请先查看日志核对；本次不会重复创建');
     const side = [...this.sideChats.values()].find(entry => entry.view.session.id === s.id);
     if (side) { this.composerSession(s.id); return side.runtime; }
     if (this.attachingCodex.has(s.id) && !attaching) throw new Error('正在同步到 Codex 桌面版，请稍后重试');
@@ -1419,9 +1422,13 @@ export class Workbench {
     return (await this.runtime(s) as AgentRuntime).rpc.request('cursor/nativeFocus');
   }
   async openCodexDesktop(id: string) {
+    return this.withCodexSyncIssue(this.session(id), () => this.openCodexDesktopOnce(id));
+  }
+  private async openCodexDesktopOnce(id: string) {
     const s=this.session(id);this.assertCanWork(s.binding);
     if(s.closedAt)throw new Error('此会话已关闭，请先重新打开');
     if(!s.codexDesktop)throw new Error('此会话未启用 Codex 桌面版联动');
+    if(this.attachingCodex.has(id))throw new Error('正在调整 Codex 同步，请稍后重试');
     const executable=await resolveProvider('codex',this.store.settings.providerPaths.codex);
     // Opening before the first send also provides the native login screen.
     if(!s.nativeId) {
@@ -1438,6 +1445,9 @@ export class Workbench {
     await this.codexDesktop.open(session, executable, this.providerEnvironment(session.networkRoute, session), { ifClosed: true });
   }
   async reconnectCodexDesktop(id: string) {
+    return this.withCodexSyncIssue(this.session(id), () => this.reconnectCodexDesktopOnce(id));
+  }
+  private async reconnectCodexDesktopOnce(id: string) {
     const session = this.session(id); this.assertCanWork(session.binding);
     if (!session.codexDesktop || session.closedAt) throw new Error('请选择打开的 Codex 桌面版联动会话');
     if (this.sending.has(id) || this.stoppingSessions.has(id)) throw new Error('这条会话仍在处理当前操作，请稍候');
@@ -2747,14 +2757,34 @@ export class Workbench {
     this.ensureNativeTranscriptSync();
     return s;
   }
+  private nativeLinkOwners(provider: 'codex' | 'cursor') {
+    const owners = new Map<string, AgentSession>();
+    const sessions = this.store.sessions.filter(session => session.provider === provider && session.nativeId && this.ownsLocal(session.binding));
+    // A live identity takes precedence over a private fork's historical alias.
+    for (const field of ['nativeId', 'nativeSourceId'] as const) for (const session of sessions) {
+      const nativeId = session[field];
+      if (!nativeId || session.codexReboundTo?.nativeId === nativeId.toLowerCase()) continue;
+      const key = nativeSelectionKey({ nativeId, hostId: session.codexRemote?.hostId });
+      if (!owners.has(key)) owners.set(key, session);
+    }
+    return owners;
+  }
+  private canRebindCodexNative(session: AgentSession, nativeId: string) {
+    return session.provider === 'codex' && session.purpose === 'work' && !session.codexRemote && !session.scheduledRun?.managed
+      && session.networkRoute !== 'management' && (session.nativeId?.toLowerCase() === nativeId
+        || !session.codexDesktop && !session.nativeLive && session.nativeSourceId?.toLowerCase() === nativeId);
+  }
   async listNativeSessions(provider: 'codex' | 'cursor') {
     this.assertWorkspace();
-    const linked = new Map<string, string>();
-    for (const session of this.store.sessions) if (session.provider === provider && session.nativeId && this.ownsLocal(session.binding)) {
-      linked.set(nativeSelectionKey({ nativeId: session.nativeId, hostId: session.codexRemote?.hostId }), session.id);
-      if (session.nativeSourceId) linked.set(nativeSelectionKey({ nativeId: session.nativeSourceId, hostId: session.codexRemote?.hostId }), session.id);
+    const owners = this.nativeLinkOwners(provider);
+    const catalog = await listProviderSessions(provider, new Map([...owners].map(([key, session]) => [key, session.id])));
+    if (provider === 'codex') for (const entry of catalog.sessions) {
+      const owner = owners.get(nativeSelectionKey(entry));
+      if (!entry.hostId && !entry.unavailable && owner && this.canRebindCodexNative(owner, entry.nativeId.toLowerCase())) {
+        entry.rebind = { title: owner.title, failed: !!(owner.codexSyncIssue || owner.desktopSyncError || owner.codexSyncRequest?.error || owner.desktopSyncState === 'disconnected') };
+      }
     }
-    return listProviderSessions(provider, linked);
+    return catalog;
   }
   async listCursorDesktopSessions(cwd: string, launch = false) {
     this.assertAccountReady(); this.assertWorkspace();
@@ -2944,8 +2974,6 @@ export class Workbench {
   private async nativeImportSource(provider: 'codex' | 'cursor', nativeId: string) {
     this.assertWorkspace();
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(nativeId)) throw new Error('原会话标识无效');
-    const existing = this.store.sessions.find(session => session.provider === provider && !session.codexRemote && [session.nativeId, session.nativeSourceId].some(id => id?.toLowerCase() === nativeId.toLowerCase()) && this.ownsLocal(session.binding));
-    if (existing) throw new Error('「' + existing.title + '」已在工作台，请从工作会话列表打开；不能重复导入');
     const source = await resolveNativeSession(provider, nativeId);
     if (!source || !nativeRecordAllowed(provider, source.nativePath)) throw new Error(provider === 'codex' ? '找不到这条 Codex 会话，请刷新列表后再选' : '找不到这条 Cursor 会话，请刷新列表后再选');
     if (!source.cwd) throw new Error('「' + source.name + '」没有工作目录，无法在工作台打开');
@@ -2963,9 +2991,10 @@ export class Workbench {
       const selected = [...new Map(selections.map(source => [nativeSelectionKey(source), { ...source, nativeId: source.nativeId.toLowerCase() }])).values()];
       if (!selected.length) throw new Error('请选择要导入的会话');
       if (selected.length > 50) throw new Error('一次最多导入 50 条会话');
+      const owners = this.nativeLinkOwners(provider);
       for (const source of selected) {
         if (source.hostId && provider !== 'codex') throw new Error('仅 Codex 支持远程会话接入');
-        const existing = this.store.sessions.find(session => session.provider === provider && this.ownsLocal(session.binding) && [session.nativeId, session.nativeSourceId].some(id => id && nativeSelectionKey({ nativeId: id, hostId: session.codexRemote?.hostId }) === nativeSelectionKey(source)));
+        const existing = owners.get(nativeSelectionKey(source));
         if (existing) throw new Error('「' + existing.title + '」已在工作台，不能重复导入');
       }
       const sources: (Awaited<ReturnType<Workbench['nativeImportSource']>> | RemoteImportSource)[] = [];
@@ -2992,7 +3021,172 @@ export class Workbench {
       return sessions;
     }, false);
   }
+  async rebindCodexNativeSession(nativeId: string, expectedSessionId: string, projectId: string) {
+    return this.edit('native-import', async () => {
+      this.assertWorkspace();
+      const id = nativeId.toLowerCase();
+      const old = this.nativeLinkOwners('codex').get(id);
+      if (!old || old.id !== expectedSessionId || !this.canRebindCodexNative(old, id)) throw new Error('原同步关联已改变，请刷新列表后重新选择');
+      this.assertCanWork(old.binding);
+      this.assertCanWork(this.projectBinding(projectId));
+      const active = (session: AgentSession) => session.contextCompacting || ['starting', 'running', 'approval'].includes(session.status);
+      if (this.closing || this.movingIds.has(old.id) || this.attachingCodex.has(old.id) || this.sending.has(old.id) || this.steering.has(old.id)
+        || this.stoppingSessions.has(old.id) || this.changingSettings.has(old.id) || this.runtimeJobs.has(old.id) || active(old)) throw new Error('请等旧会话当前操作结束后再重新同步');
+      const epoch = this.accountRevision;
+      const assertCurrent = () => {
+        if (this.closing || epoch !== this.accountRevision || this.nativeLinkOwners('codex').get(id) !== old || active(old)) throw new Error('旧关联或会话状态已改变，请检查后重试');
+        this.assertCanWork(old.binding);
+        this.assertCanWork(this.projectBinding(projectId));
+      };
+      const privateHome = path.join(this.store.root, 'codex-home');
+      let candidate: AgentSession | undefined, detached: AgentSession | undefined, snapshot: string | undefined;
+      let committed = false;
+      this.attachingCodex.add(old.id);
+      this.sending.add(old.id);
+      this.changingSettings.add(old.id);
+      try {
+        const source = await this.nativeImportSource('codex', id);
+        candidate = await this.createSession('codex', source.cwd, projectId, 'work', undefined, old.model || source.model, 'inherit', false, 'direct', true,
+          old.binding?.project.id === projectId ? old.personalGroupId : undefined, true);
+        const next = candidate;
+        Object.assign(next, { title: source.name, nativeId: source.nativeId, nativePath: source.nativePath, nativeLive: true, reasoningEffort: old.reasoningEffort, codexReboundFromId: old.id });
+        this.attachingCodex.add(next.id);
+        const prepared = await this.codexDesktop.prepare(next, privateHome, this.providerEnvironment('direct', next));
+        if (prepared.nativeId?.toLowerCase() !== id || !prepared.nativePath) throw new Error('未能确认原 Codex 会话，旧关联保持原状');
+        next.nativePath = prepared.nativePath;
+        assertCurrent();
+        // Resume by the existing native ID. Do not publish a second Workbench
+        // owner until the shared connection and its history are confirmed.
+        await (await this.runtime(next, true)).ensureStarted();
+        if (next.nativeId?.toLowerCase() !== id || next.desktopSyncState !== 'connected' || next.desktopSyncPending || active(next)) throw new Error('原 Codex 会话尚不可重新接入，请等回复结束或连接恢复后重试');
+        assertCurrent();
+        if (old.codexDesktop || old.nativeLive) snapshot = await snapshotDesktopRollout(old, privateHome, this.codexDesktop.sourceHome || codexHome());
+        assertCurrent();
+        if (next.desktopSyncState !== 'connected' || next.desktopSyncPending || active(next)) throw new Error('原 Codex 会话连接或运行状态已改变，请稍后重试');
+        detached = { ...old, codexReboundTo: { sessionId: next.id, nativeId: id } };
+        this.clearCodexDesktopLink(detached, snapshot);
+        // Even a previously independent failed association must fork its own
+        // private history before publishing again. The source ID now belongs to next.
+        detached.codexPrivateFork = true;
+        this.store.sessions = [next, ...this.store.sessions.map(session => session === old ? detached! : session)];
+        await this.store.save();
+        committed = true;
+        const runtime = this.runtimes.get(old.id);
+        if (runtime) { this.runtimes.delete(old.id); await runtime.close().catch(() => {}); }
+        this.ensureNativeTranscriptSync();
+        return next;
+      } catch (error) {
+        if (committed) throw error;
+        let rollbackFailed = !!detached && epoch !== this.accountRevision;
+        if (detached && candidate && !rollbackFailed) {
+          this.store.sessions = this.store.sessions.filter(session => session !== candidate).map(session => session === detached ? old : session);
+          // A failed full save may already have written the session index.
+          await this.store.save({ removedSessionIds: [candidate.id], source: 'codex-rebind:rollback' }).catch(() => { rollbackFailed = true; });
+        }
+        if (candidate) {
+          const runtime = this.runtimes.get(candidate.id);
+          if (runtime) { this.runtimes.delete(candidate.id); await runtime.close().catch(() => {}); }
+          if (!rollbackFailed && candidate.handoffPath) {
+            await fs.rm(candidate.handoffPath, { force: true }).catch(() => {});
+            await fs.rmdir(path.dirname(candidate.handoffPath)).catch(() => {});
+          }
+        }
+        if (rollbackFailed) throw new Error('无法确认重新同步的本地保存结果。请重新打开工作台核对关联后再试', { cause: error });
+        if (snapshot) await fs.rm(snapshot, { force: true }).catch(() => {});
+        throw error;
+      } finally {
+        if (candidate) this.attachingCodex.delete(candidate.id);
+        this.attachingCodex.delete(old.id);
+        this.sending.delete(old.id);
+        this.changingSettings.delete(old.id);
+        this.broadcast();
+      }
+    }, false);
+  }
   async syncCodexDesktop(id: string) {
+    return this.withCodexSyncIssue(this.session(id), () => this.syncCodexDesktopOnce(id));
+  }
+  private async withCodexSyncIssue<T>(session: AgentSession, work: () => Promise<T>, ownsAttachment = false): Promise<T> {
+    const revision = this.accountRevision;
+    const current = () => revision === this.accountRevision && this.store.sessions.includes(session) && session.provider === 'codex' && session.purpose === 'work' && !session.codexRemote;
+    try {
+      const result = await work();
+      if (current() && session.desktopSyncState === 'connected' && !session.desktopSyncPending && session.codexSyncIssue) {
+        delete session.codexSyncIssue; delete session.desktopSyncError; await this.store.save(); this.broadcast();
+      }
+      return result;
+    } catch (error) {
+      if (current() && (ownsAttachment || ![this.attachingCodex, this.sending, this.changingSettings, this.runtimeJobs].some(state => state.has(session.id)))) {
+        session.codexSyncIssue = codexSyncIssue(error);
+        session.desktopSyncError = error instanceof Error ? error.message : String(error);
+        await this.store.save(); this.broadcast();
+      }
+      throw error;
+    }
+  }
+  async createCodexSyncSession(id: string): Promise<AgentSession> {
+    const pending = this.codexSyncReplacements.get(id); if (pending) return pending;
+    const job = this.createCodexSyncSessionOnce(id); this.codexSyncReplacements.set(id, job);
+    try { return await job; } finally { if (this.codexSyncReplacements.get(id) === job) this.codexSyncReplacements.delete(id); }
+  }
+  async checkCodexSync(id: string) {
+    const session = this.session(id); this.assertCanWork(session.binding);
+    // Resuming a known shared thread never issues thread/start or a private fork.
+    if (session.provider !== 'codex' || session.codexRemote || !session.codexDesktop || !session.nativeId) throw new Error('当前还没有可核实的同步会话标识。请先查看日志核对本次结果，本次不会新建会话');
+    return this.reconnectCodexDesktop(id);
+  }
+  private async createCodexSyncSessionOnce(id: string): Promise<AgentSession> {
+    const source = this.session(id); this.assertCanWork(source.binding);
+    if (source.provider !== 'codex' || source.purpose !== 'work' || source.codexRemote || source.closedAt || source.networkRoute === 'management') throw new Error('请在打开的本机 Codex 工作会话中创建同步会话');
+    const issue = source.codexSyncIssue || (source.desktopSyncError ? codexSyncIssue(source.desktopSyncError) : undefined);
+    if (!canCreateCodexSyncSession(issue) || source.desktopSyncState === 'connected' && !source.desktopSyncPending && !source.desktopSyncError) throw new Error('请先尝试同步原会话；当前问题尚未确认为历史问题，请检查连接和登录后重试');
+    if (this.attachingCodex.has(id) || this.sending.has(id) || this.steering.has(id) || this.stoppingSessions.has(id) || this.changingSettings.has(id) || this.runtimeJobs.has(id) || ['starting', 'running', 'approval'].includes(source.status)) throw new Error('请等当前会话操作结束后再新建同步会话');
+    const revision = this.accountRevision;
+    const assertCurrent = () => { if (this.closing || revision !== this.accountRevision || !this.store.sessions.includes(source) || source.closedAt) throw new Error('会话或账号已改变，请重新选择会话'); this.assertCanWork(source.binding); };
+    this.attachingCodex.add(id);
+    try {
+      await this.requireAuth('codex', source.cwd, 'direct');
+      if (!await this.codexDesktop.readyToPrepare()) throw new CodexDesktopRestartRequired();
+      assertCurrent();
+      let replacement = source.codexSyncReplacementId && this.store.sessions.find(s => s.id === source.codexSyncReplacementId);
+      if (replacement && (replacement.closedAt || replacement.codexSyncSourceId !== id || replacement.provider !== 'codex' || !replacement.codexDesktop || replacement.networkRoute !== 'direct' || replacement.binding?.project.id !== source.binding?.project.id)) throw new Error('已创建的同步会话状态已改变，请先在会话列表核对，不要重复创建');
+      if (!replacement) {
+        replacement = await this.createSession('codex', source.cwd, source.binding?.project.id, 'work', undefined, source.model || source.resolvedModel, source.permissionMode || 'inherit', false, 'direct', true, source.personalGroupId, true);
+        assertCurrent();
+        replacement.reasoningEffort = source.reasoningEffort;
+        replacement.title = source.title.slice(0, 100) + ' · 新同步会话';
+        replacement.directoryMode = source.directoryMode;
+        replacement.codexSyncSourceId = id;
+        replacement.status = 'starting';
+        source.codexSyncReplacementId = replacement.id;
+        this.store.sessions.unshift(replacement);
+        await this.store.save(); this.broadcast();
+      }
+      const target = replacement;
+      if (target.desktopSyncState === 'connected' && !target.desktopSyncPending && target.nativeId) return target;
+      if (this.attachingCodex.has(target.id) || this.sending.has(target.id) || this.runtimeJobs.has(target.id) || ['running', 'approval'].includes(target.status)) throw new Error('已创建的同步会话正在处理操作，请稍后检查连接状态');
+      this.attachingCodex.add(target.id);
+      try {
+        // A previous disk failure can leave the reserved candidate only in
+        // memory. Persist its identity before allowing any native creation.
+        await this.store.save(); assertCurrent();
+        await this.withCodexSyncIssue(target, async () => {
+          const runtime = await this.runtime(target, true); await runtime.ensureStarted(); assertCurrent();
+          if (!target.nativeId || target.desktopSyncState !== 'connected' || target.desktopSyncPending) throw new Error('新的同步会话已保留，连接尚未确认完成；请先检查已有会话状态，不要重复创建');
+          await this.store.save(); this.ensureNativeTranscriptSync();
+        }, true);
+      } catch (error) {
+        if (revision === this.accountRevision && this.store.sessions.includes(target)) {
+          await this.runtimes.get(target.id)?.close().catch(() => {}); this.runtimes.delete(target.id);
+          target.status = 'error'; target.desktopSyncState = 'disconnected';
+          await this.store.save(); this.broadcast();
+        }
+        throw error;
+      } finally { this.attachingCodex.delete(target.id); }
+      return target;
+    } finally { this.attachingCodex.delete(id); }
+  }
+  private async syncCodexDesktopOnce(id: string) {
     const session = this.session(id); this.assertCanWork(session.binding);
     if (session.codexRemote) return this.restoreDesktopSync(id);
     if (session.provider !== 'codex' || session.purpose !== 'work') throw new Error('只有 Codex 工作会话可以与 Codex 桌面版同步');
@@ -3057,6 +3251,18 @@ export class Workbench {
       this.attachingCodex.delete(id); this.sending.delete(id); this.changingSettings.delete(id); this.broadcast();
     }
   }
+  private clearCodexDesktopLink(session: AgentSession, snapshot?: string) {
+    if (snapshot) {
+      session.nativeSourceId ||= session.nativeId;
+      session.nativePath = snapshot; session.codexPrivateFork = true;
+    }
+    session.nativeLive = false; session.codexStorage = 'workbench';
+    delete session.codexSyncIssue;
+    delete session.codexDesktop; delete session.codexSyncRequest;
+    if (snapshot || !session.nativeId) delete session.codexNeedsRegistration;
+    delete session.desktopSyncState; delete session.desktopSyncError; delete session.desktopSyncPending; delete session.desktopWaitingApproval;
+    session.status = 'idle'; session.error = undefined; session.approvals = [];
+  }
   async disableCodexDesktop(id: string) {
     const session = this.session(id); this.assertCanWork(session.binding);
     if (session.provider !== 'codex' || session.purpose !== 'work' || session.codexRemote) throw new Error('只有本机 Codex 工作会话可以关闭与 Codex 桌面版的同步');
@@ -3076,21 +3282,14 @@ export class Workbench {
       if (runtime) { this.runtimes.delete(id); released = true; await runtime.close(); }
       if (this.closing) throw new Error('工作台正在关闭，请重新打开后再修改同步设置');
       mutated = true;
-      if (snapshot) {
-        session.nativeSourceId ||= session.nativeId;
-        session.nativePath = snapshot; session.codexPrivateFork = true;
-      }
-      session.nativeLive = false; session.codexStorage = 'workbench';
-      delete session.codexDesktop; delete session.codexSyncRequest; delete session.codexNeedsRegistration;
-      delete session.desktopSyncState; delete session.desktopSyncError; delete session.desktopSyncPending; delete session.desktopWaitingApproval;
-      session.status = 'idle'; session.error = undefined; session.approvals = [];
+      this.clearCodexDesktopLink(session, snapshot);
       await this.store.save();
       this.ensureNativeTranscriptSync();
       return session;
     } catch (error) {
       // Restore only connection ownership; drafts, queue entries and user edits
       // can change while the file operation awaits and must not be rolled back.
-      if (released || mutated) for (const key of ['codexDesktop', 'codexSyncRequest', 'codexStorage', 'codexNeedsRegistration', 'codexPrivateFork', 'nativeSourceId', 'nativePath', 'nativeLive', 'desktopSyncState', 'desktopSyncError', 'desktopSyncPending', 'desktopWaitingApproval', 'status', 'error', 'approvals'] as const) {
+      if (released || mutated) for (const key of ['codexDesktop', 'codexSyncIssue', 'codexSyncRequest', 'codexStorage', 'codexNeedsRegistration', 'codexPrivateFork', 'nativeSourceId', 'nativePath', 'nativeLive', 'desktopSyncState', 'desktopSyncError', 'desktopSyncPending', 'desktopWaitingApproval', 'status', 'error', 'approvals'] as const) {
         if (key in previous) (session as any)[key] = previous[key]; else delete session[key];
       }
       if (released) session.desktopSyncState = 'disconnected';

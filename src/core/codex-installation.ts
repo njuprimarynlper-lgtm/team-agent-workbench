@@ -6,6 +6,16 @@ import { cliFile } from './cli-path';
 
 const exec = promisify(execFile);
 
+export function isVersionedDesktopCodexCli(configured: string, localAppData = process.env.LOCALAPPDATA || '', programFiles = process.env.ProgramFiles || '') {
+  const windows = path.win32;
+  const file = configured.trim().replace(/^"(.*)"$/, '$1');
+  if (!windows.isAbsolute(file)) return false;
+  const extracted = localAppData && windows.relative(windows.join(localAppData, 'OpenAI', 'Codex', 'bin'), file);
+  if (/^[a-z0-9][^\\]*\\codex\.exe$/i.test(extracted)) return true;
+  return !!programFiles && /^OpenAI\.Codex_\d+(?:\.\d+){3}_(?:x64|arm64|x86|neutral)_[^\\]*_2p2nqsd0c76g0\\app\\resources\\codex\.exe$/i
+    .test(windows.relative(windows.join(programFiles, 'WindowsApps'), file));
+}
+
 // The desktop app extracts its CLI into a versioned directory. Re-scan instead
 // of persisting that directory: an app update can replace it without updating PATH.
 export async function extractedCodexCli(localAppData = process.env.LOCALAPPDATA || '') {

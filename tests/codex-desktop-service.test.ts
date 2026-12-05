@@ -43,7 +43,7 @@ async function fixture() {
   });
   await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
   const endpoint='ws://127.0.0.1:'+(server.address() as any).port+route;
-  const options={sourceHome,parent,running:async()=>false,desktopConnected:async()=>undefined as boolean|undefined,discover:async()=>{discovered++;return{app:'fake-desktop.exe',executable:'fake-native.exe'};},privateDirectory:async(root:string)=>{await fs.mkdir(root,{recursive:true});return fs.mkdtemp(path.join(root,'run-'));},launchWorker:async(file:string,_env:NodeJS.ProcessEnv)=>{
+  const options={sourceHome,parent,running:async()=>false,desktopConnected:async()=>true as boolean|undefined,discover:async()=>{discovered++;return{app:'fake-desktop.exe',executable:'fake-native.exe'};},privateDirectory:async(root:string)=>{await fs.mkdir(root,{recursive:true});return fs.mkdtemp(path.join(root,'run-'));},launchWorker:async(file:string,_env:NodeJS.ProcessEnv)=>{
     starts++;inputText=await fs.readFile(file,'utf8');const input=JSON.parse(inputText);
     await new Promise(resolve=>setTimeout(resolve,30));
     await fs.writeFile(path.join(input.stateDirectory,'bridge.json'),JSON.stringify({version:1,endpoint,sourceHome,executable:'fake-native.exe',pid:process.pid,approvalRoutingVersion:1,expiresAt:new Date(Date.now()+60000).toISOString()}));
@@ -100,6 +100,19 @@ test('native open bypasses inherited proxies for the loopback bridge without cha
     await assert.rejects(service.storage({provider:'codex',purpose:'work',codexDesktop:true,networkRoute:'management'} as AgentSession,'ignored',{}),/本机网络/);assert.equal(f.counts().starts,1);
   }finally{await f.close();}
 });
+test('a desktop launch waits for an established connection when its first probe is inconclusive', async () => {
+  const f = await fixture();
+  let probes = 0;
+  const service = new CodexDesktopService({
+    ...f.options, desktopConnected: async () => ++probes === 1 ? undefined : true,
+    launchDesktop: async () => process.pid,
+  });
+  try {
+    await service.open({ provider: 'codex', codexDesktop: true, networkRoute: 'direct' } as AgentSession, '', {});
+    assert.equal(probes, 2);
+  } finally { await f.close(); }
+});
+
 test('a live desktop process without a bridge socket is detected and reopened once',async()=>{
   const f=await fixture();let running=false,connected=true;
   const service=new CodexDesktopService({...f.options,running:async()=>running,desktopConnected:async()=>connected,launchDesktop:async(target,args,env)=>{await f.options.launchDesktop(target,args,env);running=true;connected=true;return process.pid;}});

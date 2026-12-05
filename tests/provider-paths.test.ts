@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { cliFile, findWindowsCliOnPath } from '../src/core/cli-path';
 import { resolveProvider } from '../src/core/providers';
-import { extractedCodexCli, installedCodexCli } from '../src/core/codex-installation';
+import { extractedCodexCli, installedCodexCli, isVersionedDesktopCodexCli } from '../src/core/codex-installation';
 
 async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
   const parent = await fs.realpath(os.tmpdir());
@@ -80,6 +80,10 @@ test('provider resolution uses local Codex, migrates old bundled paths and retai
   await fs.rm(path.join(f.bin, 'codex.cmd'));
   const desktopBin = path.join(process.env.LOCALAPPDATA, 'OpenAI/Codex/bin/desktop-version');
   await fs.mkdir(desktopBin, { recursive: true }); const desktop = await f.put(desktopBin, 'codex.exe');
+  const staleDesktop = path.join(path.dirname(desktopBin), 'removed-desktop-version', 'codex.exe');
+  assert.equal(await resolveProvider('codex', staleDesktop), desktop, 'an update replaces an expired saved desktop path');
+  assert.equal(await resolveProvider('codex', '"' + desktop + '"'), desktop, 'an existing explicitly selected executable stays selected');
+  await assert.rejects(resolveProvider('cursor', staleDesktop), /CLI 路径无效/);
   assert.equal(await resolveProvider('codex'), desktop, 'stale node_modules binary is ignored');
   assert.equal(await resolveProvider('codex', fallback), desktop, 'old configured bundle is migrated');
   await fs.unlink(fallback);
@@ -88,10 +92,22 @@ test('provider resolution uses local Codex, migrates old bundled paths and retai
   const oldShim = await f.put(oldShimDir, 'codex.cmd');
   const terminal = await f.put(f.bin, 'codex.cmd'); process.env.Path = oldShimDir + ';' + f.bin;
   assert.equal(await resolveProvider('codex', oldShim), terminal, 'skip old shim without hiding a valid terminal CLI');
+  assert.equal(await resolveProvider('codex', staleDesktop), terminal, 'recovery follows normal automatic detection order');
   await fs.unlink(cursorAlias);
   const cursorBin = path.join(f.cwd, '.tools/cursor/dist-package'); await fs.mkdir(cursorBin, { recursive: true });
   const cursor = await f.put(cursorBin, 'cursor-agent.cmd');
   assert.equal(await resolveProvider('cursor'), cursor);
+});
+
+test('only Codex Desktop extraction and Store package paths qualify for update recovery', () => {
+  const local = 'C:/Users/会员/AppData/Local', programFiles = 'C:/Program Files';
+  const extracted = local + '/OpenAI/Codex/bin/9614f1d9b40d9c4f/codex.exe';
+  const installed = programFiles + '/WindowsApps/OpenAI.Codex_26.1123.13983.0_x64__2p2nqsd0c76g0/app/resources/codex.exe';
+  assert.equal(isVersionedDesktopCodexCli('"' + extracted + '"', local, programFiles), true);
+  assert.equal(isVersionedDesktopCodexCli(installed, local, programFiles), true);
+  assert.equal(isVersionedDesktopCodexCli(extracted.replace('/bin/', '/tools/'), local, programFiles), false);
+  assert.equal(isVersionedDesktopCodexCli(installed.replace('2p2nqsd0c76g0', 'example'), local, programFiles), false);
+  assert.equal(isVersionedDesktopCodexCli('D:/Tools/codex.exe', local, programFiles), false);
 });
 
 test('desktop discovery ignores helper directories and follows an updated extraction without caching a path', async t => {

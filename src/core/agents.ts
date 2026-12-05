@@ -530,7 +530,12 @@ export class AgentRuntime {
       }
       if (this.session.cursorNative || this.sharedCodex) {
         this.session.desktopSyncState = 'disconnected';
-        this.session.desktopSyncError = detail || '同步暂时不可用'; this.hooks.changed();
+        this.session.desktopSyncError = detail || '同步暂时不可用';
+        if (this.storage?.sharedEndpoint && !this.session.codexRemote && this.session.status === 'starting') {
+          this.session.status = 'error';
+          this.session.error = this.session.desktopSyncError;
+        }
+        this.hooks.changed();
       }
       this.connection.error(error, false);
       const issue = permissionIssue(error);

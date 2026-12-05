@@ -5,7 +5,7 @@ import { promisify } from 'node:util';
 import type { Provider, ProviderInfo } from '../shared/types';
 import { spawnCLI } from './rpc';
 import { cliFile, findWindowsCliOnPath } from './cli-path';
-import { installedCodexCli } from './codex-installation';
+import { installedCodexCli, isVersionedDesktopCodexCli } from './codex-installation';
 const exec = promisify(execFile);
 export async function resolveProvider(provider: Provider, configured = ''): Promise<string> {
   const base = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
@@ -15,12 +15,13 @@ export async function resolveProvider(provider: Provider, configured = ''): Prom
     ...(base ? [path.join(base, 'providers/codex/bin/codex.exe')] : []),
   ].map(file => path.resolve(file).toLowerCase());
   const isOldCodex = (file: string) => provider === 'codex' && oldCodexPaths.includes(path.resolve(file.trim().replace(/^"(.*)"$/, '$1')).toLowerCase());
-  // Existing settings may point to the removed Workbench runtime. Migrate only
-  // those known paths to automatic discovery; other explicit paths remain strict.
+  // A desktop update can remove its versioned executable. Recover only these
+  // managed paths and the old bundled runtime; custom paths remain strict.
   if (configured.trim() && !isOldCodex(configured)) {
     const file = await cliFile(configured);
-    if (!file) throw new Error('CLI 路径无效，请选择可运行的 CLI 文件（Windows 使用 .exe、.cmd 或 .ps1）。');
-    return file;
+    if (file) return file;
+    if (provider !== 'codex' || process.platform !== 'win32' || !isVersionedDesktopCodexCli(configured))
+      throw new Error('CLI 路径无效，请选择可运行的 CLI 文件（Windows 使用 .exe、.cmd 或 .ps1）。');
   }
   // Prefer the user's installation. Only Cursor retains a bundled fallback.
   const names = provider === 'codex' ? ['codex'] : provider === 'claude' ? ['claude'] : ['agent', 'cursor-agent'];

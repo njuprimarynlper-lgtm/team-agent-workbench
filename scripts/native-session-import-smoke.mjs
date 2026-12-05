@@ -19,14 +19,14 @@ const browser = await chromium.launch({ channel: 'msedge', headless: true });
 const page = await browser.newPage({ viewport: { width: 1100, height: 760 } }), errors = [];
 page.on('pageerror', error => errors.push(error.message));
 await page.addInitScript(() => {
-  window.calls = []; window.markLinked = false; window.failImport = false; window.remoteLinked = false;
+  window.calls = []; window.markLinked = false; window.failImport = false; window.remoteLinked = false; window.enableRebind = false; window.failRebind = true;
   window.workbench = { call: async (action, payload) => {
     window.calls.push({ action, payload });
     if (action === 'session.native.list') return { provider: payload.provider,
       groups: [{ id: 'p1', name: '算法优化项目', position: 0, kind: 'project' }, { id: 'p2', name: '软件开发项目', position: 1, kind: 'project' }, ...(payload.provider === 'codex' ? [{ id: 'remote', name: 'workspace-tw', position: 2, kind: 'project', hostId: 'ssh', hostName: 'seetacloud_09' }, { id: 'offline', name: '未连接的远程项目', position: 3, kind: 'project', hostId: 'offline', hostName: 'offline-host', error: '远程会话暂时读不了，请连接后刷新' }] : [])],
       sessions: [
         { nativeId: 'a', name: '量化误差分析', groupId: 'p1', cwd: 'D:/algorithm', updatedAt: 3, ...(window.markLinked ? { linkedSessionId: 'wb-a' } : {}) },
-        { nativeId: 'b', name: '已经加入工作台', groupId: 'p1', cwd: 'D:/algorithm', updatedAt: 2, linkedSessionId: 'wb-b' },
+        { nativeId: 'b', name: '已经加入工作台', groupId: 'p1', cwd: 'D:/algorithm', updatedAt: 2, linkedSessionId: 'wb-b', ...(window.enableRebind && payload.provider === 'codex' ? { rebind: { title: '之前的工作台会话', failed: true } } : {}) },
         { nativeId: 'c', name: '工作目录已删除', groupId: 'p1', cwd: '', updatedAt: 1, unavailable: '工作目录已经不在，无法在工作台继续' },
         { nativeId: 'd', name: '修复测试覆盖', groupId: 'p2', cwd: 'D:/software', updatedAt: 4 },
         { nativeId: 'e', name: '尚未归入项目', cwd: 'D:/other', updatedAt: 5 },
@@ -36,6 +36,10 @@ await page.addInitScript(() => {
       if (window.failImport) { window.markLinked = true; throw new Error('量化误差分析已在工作台，不能重复导入'); }
       if (payload.selections?.some(source => source.hostId)) window.remoteLinked = true;
       return (payload.nativeIds || payload.selections.map(source => source.nativeId)).map(id => ({ id, provider: payload.provider }));
+    }
+    if (action === 'session.native.rebindCodex') {
+      if (window.failRebind) throw new Error('连接暂时不可用，请稍后重试');
+      return { id: 'new-wb-b', nativeId: payload.nativeId, codexReboundFromId: payload.id };
     }
     throw new Error('Unexpected IPC: ' + action);
   } };
@@ -107,6 +111,30 @@ try {
   assert(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth + 1), 'small windows must not overflow horizontally');
   await dialog.getByRole('button', { name: '取消', exact: true }).click();
   await expect(dialog).toHaveCount(0);
+  await page.evaluate(() => { window.enableRebind = true; window.markLinked = false; });
+  await page.getByRole('button', { name: '打开 Codex 导入' }).click();
+  const previous = dialog.getByRole('checkbox', { name: /已经加入工作台/ });
+  await expect(previous).toContainText('上次同步失败');
+  await expect(previous).toBeEnabled();
+  await dialog.getByRole('button', { name: '全选当前列表', exact: true }).click();
+  await expect(previous).toHaveAttribute('aria-checked', 'false');
+  await previous.click();
+  await expect(dialog.getByText('已选 1 条')).toBeVisible();
+  await dialog.getByRole('button', { name: '重新同步', exact: true }).click();
+  await expect(dialog.getByText('新连接成功后，旧关联会自动断开')).toBeVisible();
+  await expect(dialog.getByText(/之前的工作台会话.*草稿会保留/)).toBeVisible();
+  await dialog.getByRole('button', { name: '返回选择' }).click();
+  await expect(previous).toHaveAttribute('aria-checked', 'true');
+  assert.equal(await page.evaluate(() => window.calls.filter(call => call.action === 'session.native.rebindCodex').length), 0);
+  await dialog.getByRole('button', { name: '重新同步', exact: true }).click();
+  await dialog.getByRole('button', { name: '确认重新同步' }).click();
+  await expect(dialog.getByRole('alert')).toBeVisible();
+  await expect(dialog.getByText(/旧关联保持原状/)).toBeVisible();
+  await page.evaluate(() => { window.failRebind = false; });
+  await dialog.getByRole('button', { name: '确认重新同步' }).click();
+  await expect(dialog).toHaveCount(0);
+  const rebind = await page.evaluate(() => window.calls.filter(call => call.action === 'session.native.rebindCodex'));
+  assert.deepEqual(rebind.map(call => call.payload), Array(2).fill({ id: 'wb-b', nativeId: 'b', projectId: 'target' }));
   assert.deepEqual(errors, []);
   console.log('Native import UI passed: desktop remote projects, host labels and connection errors, project navigation, cross-project selection, disabled linked/unavailable sessions, scoped select-all, refresh and stale-submit protection, Codex/Cursor separation, cancellation and small-window layout. Screenshot: ' + path.join(output, 'remote-projects.png'));
 } finally { await browser.close(); }

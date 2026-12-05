@@ -38,6 +38,17 @@ function setup() {
   original.removeAllListeners(); runtime.rpc = rpc;
   return { session, runtime, rpc, emit: (method: string, params: any, id?: string) => rpc.emit('message', { method, params, ...(id ? { id } : {}) }) };
 }
+test('failed desktop resume leaves a recoverable disconnected session instead of locking it in starting', async () => {
+  const f = setup();
+  f.rpc.onResume = () => { throw Error('原会话暂时不可连接'); };
+  try {
+    await assert.rejects(f.runtime.ensureStarted(), /原会话暂时不可连接/);
+    assert.equal(f.session.desktopSyncState, 'disconnected');
+    assert.equal(f.session.status, 'error');
+    assert.equal(f.session.nativeId, 'thread');
+    assert(!f.rpc.calls.some(item => item.method === 'thread/start' || item.method === 'turn/start'));
+  } finally { await f.runtime.close(); }
+});
 test('joining mid-turn hydrates a prefix, replays authoritative completion, and excludes other threads', async () => {
   const f = setup();
   f.rpc.onResume = () => f.emit('item/agentMessage/delta', { threadId: 'other', itemId: 'foreign', delta: 'must not appear' });

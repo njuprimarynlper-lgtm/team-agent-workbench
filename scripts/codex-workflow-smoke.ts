@@ -71,7 +71,7 @@ async function main(){
   await fs.writeFile(path.join(personal,'config.toml'),`model="beta-local"\nmodel_provider="beta_local"\napproval_policy="never"\nsandbox_mode="danger-full-access"\n[model_providers.beta_local]\nname="Local workflow fixture"\nbase_url="http://127.0.0.1:${(responses.address() as any).port}/v1"\nwire_api="responses"\nrequires_openai_auth=false\n`);
   process.env.CODEX_HOME=personal;delete process.env.WORKBENCH_CODEX_DESKTOP_BRIDGE;
   const executable=await installedCodexDesktopExecutable(await resolveProvider('codex'));
-  const serviceOptions={sourceHome:personal,running:async()=>desktopRunning,discover:async()=>({app:'NOT_OPENED.exe',executable}),launchWorker:async(file:string,env:NodeJS.ProcessEnv)=>{
+  const serviceOptions={sourceHome:personal,running:async()=>desktopRunning,desktopConnected:async()=>desktopRunning,discover:async()=>({app:'NOT_OPENED.exe',executable}),launchWorker:async(file:string,env:NodeJS.ProcessEnv)=>{
     starts++;
     const child=spawn(process.execPath,[path.resolve('dist/user/codex-desktop-worker.cjs'),file],{detached:true,windowsHide:true,stdio:'ignore',env:{...process.env,...env,CODEX_APP_SERVER_WS_URL:undefined,WORKBENCH_CODEX_DESKTOP_BRIDGE:undefined}});
     await new Promise<void>((resolve,reject)=>{child.once('spawn',resolve);child.once('error',reject);});child.unref();

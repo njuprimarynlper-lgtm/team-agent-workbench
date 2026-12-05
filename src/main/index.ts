@@ -346,6 +346,10 @@ async function dispatch(action: string, raw: unknown, owner: BrowserWindow, pref
     case 'session.native.link': { const p = z.object({ provider: z.enum(['codex', 'cursor']), nativeId: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i), projectId: z.string().min(1) }).parse(raw); return workbench.linkNativeSession(p.provider, p.nativeId, p.projectId); }
     case 'session.native.linkMany': { const nativeId = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i); const p = z.object({ provider: z.enum(['codex', 'cursor']), nativeIds: z.array(nativeId).min(1).max(50).optional(), selections: z.array(z.object({ nativeId, hostId: z.string().min(1).max(300).optional() })).min(1).max(50).optional(), projectId: z.string().min(1) }).refine(value => !!value.nativeIds !== !!value.selections, '请选择要导入的会话').parse(raw); return p.selections ? workbench.linkNativeSelections(p.provider, p.selections, p.projectId) : workbench.linkNativeSessions(p.provider, p.nativeIds!, p.projectId); }
     case 'session.native.refresh': return workbench.refreshNativeTranscript(sessionInput.parse(raw).id);
+    case 'session.native.rebindCodex': {
+      const p = z.object({ id: z.string().uuid(), nativeId: z.string().uuid(), projectId: z.string().min(1) }).parse(raw);
+      return workbench.rebindCodexNativeSession(p.nativeId, p.id, p.projectId);
+    }
     case 'session.codexDesktop.open': return workbench.openCodexDesktop(sessionInput.parse(raw).id);
     case 'session.codexDesktop.reconnect': return workbench.reconnectCodexDesktop(sessionInput.parse(raw).id);
     case 'session.desktopSync.restore': return workbench.restoreDesktopSync(sessionInput.parse(raw).id);
@@ -358,6 +362,8 @@ async function dispatch(action: string, raw: unknown, owner: BrowserWindow, pref
     }
     case 'session.cursorNative.queue': { const p=z.object({id,action:z.enum(['cancel','resume','reconcile','confirm','withdraw']),requestId:z.string().uuid().optional(),nativeMessageId:z.string().uuid().optional()}).parse(raw);return workbench.cursorQueueAction(p.id,p.action,p.requestId,p.nativeMessageId); }
     case 'session.codexDesktop.sync': return workbench.syncCodexDesktop(sessionInput.parse(raw).id);
+    case 'session.codexDesktop.createSync': return workbench.createCodexSyncSession(sessionInput.parse(raw).id);
+    case 'session.codexDesktop.check': return workbench.checkCodexSync(sessionInput.parse(raw).id);
     case 'session.codexDesktop.cancel': return workbench.cancelCodexSync(sessionInput.parse(raw).id);
     case 'session.codexDesktop.disable': return workbench.disableCodexDesktop(sessionInput.parse(raw).id);
     case 'sidechat.create': { const p = z.object({ parentId: id, selectedText: z.string().max(128 * 1024).default('') }).parse(raw); return workbench.createSideChat(p.parentId, p.selectedText); }

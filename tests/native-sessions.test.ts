@@ -10,6 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { AgentRuntime } from '../src/core/agents';
 import { Workbench } from '../src/core/workbench';
 import { prepareCodexStorage } from '../src/core/codex-storage';
+import { prepareDesktopRollout } from '../src/core/native-publish';
 import { listNativeSessions, nativeRecordAllowed } from '../src/core/native-sessions';
 import { applyNativeTranscript, nativeTranscriptChanged, readCodexTranscript, sameNativePath } from '../src/core/native-transcript';
 import { firstSelectableNativeSession, NativeSessionBrowser, NativeSessionPicker, nativeSessionsInGroup, nextNativeGroupSelection, nextNativeSelection } from '../src/renderer/native-sessions';
@@ -231,6 +232,148 @@ test('linking a Codex session keeps its project name and reads the original reco
   } finally {
     if (previous === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = previous;
     await wb.close();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('confirmed Codex rebind keeps the native identity and detaches only the previous successful owner', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'wb-codex-rebind-'));
+  const codex = path.join(root, 'codex'), workspace = path.join(root, 'workspace');
+  const previous = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = codex;
+  const service = {
+    sourceHome: codex, readyToPrepare: async () => true,
+    prepare: (session: AgentSession, privateHome: string) => prepareDesktopRollout(session, privateHome, codex),
+    storage: async () => { throw Error('mock runtime is required'); }, open: async () => { throw Error('must not open Codex'); },
+  };
+  const wb = new Workbench(path.join(root, 'data'), () => {}, () => {}, undefined, undefined, undefined, service);
+  try {
+    await fs.mkdir(path.join(codex, 'sessions'), { recursive: true });
+    await fs.mkdir(workspace);
+    const file = path.join(codex, 'sessions', 'rollout-2026-10-12T00-00-00-' + codexId + '.jsonl');
+    const content = [
+      { type: 'session_meta', payload: { id: codexId, cwd: workspace } },
+      { type: 'event_msg', payload: { type: 'item_completed', completed_at_ms: 1700000000000, item: { type: 'UserMessage', id: 'u1', content: [{ type: 'text', text: '保留原始对话' }] } } },
+    ].map(item => JSON.stringify(item)).join('\n') + '\n';
+    await fs.writeFile(file, content);
+    const db = new DatabaseSync(path.join(codex, 'state_5.sqlite'));
+    db.exec('CREATE TABLE thread_sections (id TEXT, name TEXT); CREATE TABLE threads (id TEXT, name TEXT, title TEXT, first_user_message TEXT, cwd TEXT, project_id TEXT, thread_section_id TEXT, archived INTEGER, recency_at_ms INTEGER, model TEXT);');
+    db.prepare('INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(codexId, '重新同步联调', '', '', workspace, null, null, 0, 10, null);
+    db.close();
+    await wb.store.init(); grantTestWorkspace(wb, workspace);
+    const old = await wb.linkNativeSession('codex', codexId, offlineProjectId);
+    const privateSessions = path.join(wb.store.root, 'codex-home', 'sessions');
+    const privateFile = path.join(privateSessions, path.basename(file));
+    const privateNote = { type: 'event_msg', payload: { type: 'item_completed', item: { type: 'UserMessage', id: 'private-note', content: [{ type: 'text', text: '只有旧工作台会话有这一段' }] } } };
+    const privateContent = content + JSON.stringify(privateNote) + '\n';
+    await fs.mkdir(privateSessions, { recursive: true });
+    await fs.writeFile(privateFile, privateContent);
+    old.nativePath = privateFile; old.nativeLive = false; old.codexStorage = 'workbench'; delete old.codexDesktop;
+    old.desktopSyncState = 'disconnected'; old.desktopSyncError = '连接失败';
+    const messages = structuredClone(old.messages);
+    wb.store.inputs[old.id] = { text: '旧输入草稿', sourceIds: [], answers: {} };
+    let failConnection = true, oldClosed = 0;
+    const internals = wb as any;
+    const forkId = randomUUID();
+    internals.requireAuth = async () => {};
+    internals.runtimes.set(old.id, { close: async () => { oldClosed++; } });
+    internals.createRuntime = async (session: AgentSession) => {
+      const runtime = {
+        session, close: async () => {},
+        ensureStarted: async () => {
+          if (!session.codexDesktop) {
+            assert.equal(session.codexPrivateFork, true);
+            const storage = await prepareCodexStorage(wb.store.root, session, codex);
+            assert.equal(await fs.readFile(storage.resumePath!, 'utf8'), privateContent);
+            const forked = path.join(privateSessions, 'rollout-2026-10-12T00-00-00-' + forkId + '.jsonl');
+            await fs.writeFile(forked, privateContent.replace(codexId, forkId));
+            session.nativeId = forkId; session.nativePath = forked; delete session.codexPrivateFork;
+            session.status = 'idle';
+            return;
+          }
+          if (session.codexReboundTo) {
+            assert.equal(session.nativeId, forkId, 'republishing the old workbench session uses its new Codex identity');
+            session.desktopSyncState = 'connected'; session.status = 'idle';
+            return;
+          }
+          assert.equal(session.nativeId, codexId, 'resume the source, not a new Codex thread');
+          assert.equal(wb.store.sessions.some(item => item.id === session.id), false, 'a provisional session is not published');
+          if (failConnection) throw Error('连接仍不可用');
+          session.desktopSyncState = 'connected';
+        },
+      };
+      internals.runtimes.set(session.id, runtime);
+      return runtime;
+    };
+    const failed = (await wb.listNativeSessions('codex')).sessions[0];
+    assert.equal(failed.linkedSessionId, old.id);
+    assert.deepEqual(failed.rebind, { title: old.title, failed: true });
+    await assert.rejects(wb.rebindCodexNativeSession(codexId, old.id, offlineProjectId), /连接仍不可用/);
+    assert.deepEqual(wb.store.sessions, [old]);
+    assert.equal(oldClosed, 0);
+    assert.equal(old.codexDesktop, undefined);
+    assert.equal(old.desktopSyncError, '连接失败');
+    assert.equal(internals.runtimes.size, 1);
+    failConnection = false;
+    const save = wb.store.save.bind(wb.store);
+    let failSave = true;
+    wb.store.save = async options => {
+      if (failSave && wb.store.sessions.length === 2) {
+        failSave = false;
+        await save(options);
+        throw Error('写入后断开');
+      }
+      await save(options);
+    };
+    await assert.rejects(wb.rebindCodexNativeSession(codexId, old.id, offlineProjectId), /写入后断开/);
+    assert.deepEqual(wb.store.sessions, [old]);
+    assert.equal(oldClosed, 0);
+    const index = path.join(wb.store.root, 'sessions.json');
+    assert.equal(JSON.parse(await fs.readFile(index, 'utf8')).length, 1, 'rollback also restores the stored index');
+    old.status = 'running';
+    await assert.rejects(wb.rebindCodexNativeSession(codexId, old.id, offlineProjectId), /当前操作结束/);
+    old.status = 'idle';
+
+    const next = await wb.rebindCodexNativeSession(codexId, old.id, offlineProjectId);
+    assert.equal(next.codexReboundFromId, old.id);
+    assert.notEqual(next.id, old.id);
+    assert.equal(next.nativeId, codexId);
+    assert.equal(next.desktopSyncState, 'connected');
+    assert.equal(oldClosed, 1);
+    const detached = wb.store.sessions.find(item => item.id === old.id)!;
+    assert.deepEqual(detached.codexReboundTo, { sessionId: next.id, nativeId: codexId });
+    assert.equal(detached.codexDesktop, undefined);
+    assert.equal(detached.nativeLive, false);
+    assert.equal(detached.nativePath, privateFile);
+    assert.equal(detached.codexPrivateFork, true);
+    assert.equal(await fs.readFile(detached.nativePath!, 'utf8'), privateContent);
+    assert.equal(await fs.readFile(file, 'utf8'), content);
+    assert.deepEqual(detached.messages, messages);
+    assert.equal(wb.store.inputs[old.id].text, '旧输入草稿');
+    assert.equal(wb.store.inputs[next.id], undefined);
+    await assert.rejects(wb.rebindCodexNativeSession(codexId, old.id, offlineProjectId), /关联已改变/);
+    await assert.rejects(wb.linkNativeSession('codex', codexId, offlineProjectId), /不能重复导入/);
+    assert.equal((await wb.listNativeSessions('codex')).sessions[0].linkedSessionId, next.id);
+    const again = await wb.rebindCodexNativeSession(codexId, next.id, offlineProjectId);
+    assert.equal(again.nativeId, codexId);
+    assert.equal(again.codexReboundFromId, next.id);
+    assert.equal(wb.store.sessions.filter(item => item.codexDesktop && item.nativeId === codexId).length, 1);
+    assert.equal((await wb.listNativeSessions('codex')).sessions[0].linkedSessionId, again.id);
+    const frozen = wb.store.sessions.find(item => item.id === next.id)!;
+    assert.equal(frozen.codexPrivateFork, true);
+    assert.equal(await fs.readFile(frozen.nativePath!, 'utf8'), content);
+    const republished = await wb.syncCodexDesktop(old.id);
+    assert.equal(republished.id, old.id, 'the old Workbench session stays the same session');
+    assert.equal(republished.nativeId, forkId);
+    assert.equal(republished.desktopSyncState, 'connected');
+    assert.equal(await fs.readFile(republished.nativePath!, 'utf8'), privateContent.replace(codexId, forkId));
+    assert.equal(wb.store.inputs[old.id].text, '旧输入草稿');
+    assert.equal(again.nativeId, codexId);
+    assert.equal(again.desktopSyncState, 'connected');
+    assert.equal(await fs.readFile(file, 'utf8'), content);
+  } finally {
+    await wb.close();
+    if (previous === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = previous;
     await fs.rm(root, { recursive: true, force: true });
   }
 });

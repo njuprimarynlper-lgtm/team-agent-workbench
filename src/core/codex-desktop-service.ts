@@ -70,10 +70,42 @@ async function nativeDesktopConnected(bridge: CodexDesktopBridge, pid: number): 
   if (process.platform !== 'win32') return undefined;
   const port = Number(new URL(bridge.endpoint).port);
   // /readyz proves that the shared backend is alive, but not that this desktop
-  // connected. Check which process owns the client side of its loopback socket.
-  const command = `try { $clients = @(Get-NetTCPConnection -State Established -ErrorAction Stop | Where-Object { $_.RemoteAddress -eq '127.0.0.1' -and $_.RemotePort -eq ${port} -and $_.OwningProcess -eq ${pid} }); if ($clients.Count -gt 0) { 'connected' } else { 'disconnected' } } catch { 'unknown' }`;
+  // connected. The app-server utility process can own the client socket.
+  // Only count the launched desktop and same-executable Electron descendants.
+  const command = String.raw`
+    $ErrorActionPreference = 'Stop'
+    try {
+      $endpoint = '^\s*TCP\s+127\.0\.0\.1:\d+\s+127\.0\.0\.1:${port}\s+'
+      $netstat = & (Join-Path $env:SystemRoot 'System32\netstat.exe') -ano -p TCP
+      if ($LASTEXITCODE -ne 0) { 'unknown'; return }
+      $loopback = @($netstat -match $endpoint)
+      $owners = @($loopback | ForEach-Object {
+        if ($_ -match ($endpoint + 'ESTABLISHED\s+(\d+)\s*$')) { [int]$Matches[1] }
+      })
+      if ($owners.Count -eq 0 -and $loopback.Count -gt 0) {
+        $owners = @(Get-NetTCPConnection -LocalAddress 127.0.0.1 -RemoteAddress 127.0.0.1 -RemotePort ${port} -State Established -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess)
+      }
+      if ($owners -contains ${pid}) { 'connected'; return }
+      if ($owners.Count -eq 0) { 'disconnected'; return }
+      $desktopProcesses = @(Get-CimInstance Win32_Process -Filter "Name='ChatGPT.exe'")
+      $parent = $desktopProcesses | Where-Object { $_.ProcessId -eq ${pid} } | Select-Object -First 1
+      if (-not $parent.ExecutablePath) { 'unknown'; return }
+      $family = [System.Collections.Generic.HashSet[int]]::new()
+      [void]$family.Add(${pid})
+      do {
+        $added = $false
+        foreach ($child in $desktopProcesses) {
+          if ($child.ExecutablePath -eq $parent.ExecutablePath -and $family.Contains($child.ParentProcessId) -and $family.Add($child.ProcessId)) {
+            $added = $true
+          }
+        }
+      } while ($added)
+      foreach ($owner in $owners) { if ($family.Contains($owner)) { 'connected'; return } }
+      'disconnected'
+    } catch { 'unknown' }
+  `;
   try {
-    const { stdout } = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], { windowsHide: true, timeout: 4000 });
+    const { stdout } = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], { windowsHide: true, timeout: 6000 });
     return stdout.trim() === 'connected' ? true : stdout.trim() === 'disconnected' ? false : undefined;
   } catch { return undefined; }
 }
@@ -109,14 +141,13 @@ export class CodexDesktopService implements CodexDesktopIntegration {
       if (processAlive(launchedPid) === true) {
         const connected = await this.desktopConnected(bridge, launchedPid);
         if (connected === true) return launchedPid;
-        if (connected === undefined) return undefined;
-        checked = true;
+        checked ||= connected === false;
       }
       // Electron may forward a deep link to an existing linked window and exit.
       if (attachedPid && processAlive(attachedPid) === true) {
         const priorConnection = await this.desktopConnected(bridge, attachedPid);
         if (priorConnection === true) return attachedPid;
-        if (priorConnection === undefined && processAlive(launchedPid) !== true) return undefined;
+        checked ||= priorConnection === false;
       }
       if (processAlive(launchedPid) !== true) break;
       await pause(250);
@@ -125,6 +156,7 @@ export class CodexDesktopService implements CodexDesktopIntegration {
       if (attachedPid) throw new Error('新的 Codex 桌面版窗口已退出，原窗口仍未连接本机共享后端。请退出 Codex 桌面版后重新点击“在 Codex 桌面版中打开”；共享会话已保留');
       throw new Error('Codex 桌面版启动后立即退出。共享会话已保留，请检查桌面版安装与启动日志后重试');
     }
+    if (!checked) throw new Error('未能核实 Codex 桌面版与本机共享后端的连接，请稍候再试；共享会话已保留');
     throw new Error('Codex 桌面版已启动，但未连接本机共享后端。请检查本机代理或网络软件对 127.0.0.1 的拦截，退出 Codex 桌面版后重新点击“在 Codex 桌面版中打开”；共享会话已保留');
   }
   private async active() {
@@ -168,7 +200,7 @@ export class CodexDesktopService implements CodexDesktopIntegration {
     const record = JSON.parse(await fs.readFile(path.join(this.parent, 'active.json'), 'utf8'));
     const attachment = await fs.readFile(path.join(path.dirname(record.file), 'desktop.json'), 'utf8').then(JSON.parse).catch(() => undefined);
     if (attachment?.endpointHash !== createHash('sha256').update(existing.endpoint).digest('hex') || processAlive(attachment.pid) !== true) return false;
-    return await this.desktopConnected(existing, attachment.pid) !== false;
+    return await this.desktopConnected(existing, attachment.pid) === true;
   }
   private async establish(env:NodeJS.ProcessEnv) {
     const existing=await this.active();if(existing)return existing;
@@ -266,7 +298,7 @@ export class CodexDesktopService implements CodexDesktopIntegration {
     if(record.managed&&running&&!attachedPid)throw new CodexDesktopRestartRequired();
     const attachedConnection=attachedPid ? await this.desktopConnected(bridge,attachedPid) : undefined;
     if(attachedPid&&attachedConnection===false&&attachment?.connectionFailureAt)throw new Error('Codex 桌面版仍在运行，但没有连上本机共享后端。请先退出 Codex 桌面版，再点击“在 Codex 桌面版中打开”；共享会话和输入已保留');
-    if(options.ifClosed&&attachedPid&&attachedConnection!==false)return;
+    if(options.ifClosed&&attachedPid&&attachedConnection===true)return;
     const target=await(this.options.discover||codexDesktopTarget)();
     if(target.archive&&!supportsCodexDesktopBridge(target.archive))throw new Error('当前 Codex 桌面版未检测到联动入口。请更新桌面版后重试；也可在输入框同步标签关闭“与 Codex 桌面版同步”，继续使用本机 Codex CLI');
     // The desktop connects to our loopback WebSocket. With NODE_USE_ENV_PROXY,
