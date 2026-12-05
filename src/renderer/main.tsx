@@ -3,6 +3,8 @@ import { contextualError } from './contextual-error';
 import { submissionMayHaveArrived } from './submission-failure';
 import './failure-bootstrap';
 import { ScheduledTasksPage } from './scheduled-tasks';
+import { Toolbox } from './toolbox';
+import { BriefcaseBusiness } from 'lucide-react';
 import { LogsPanel } from './logs-panel';
 import { installRendererErrorCapture } from './logging-errors';
 installRendererErrorCapture(window.workbench);
@@ -268,7 +270,8 @@ function AccountWorkspace({ state, refresh, inputDrafts }: { state: Snapshot; re
   const [interactionTab, setInteractionTab] = useState<InteractionTab | ''>('');
   const openInteraction = (tab: InteractionTab) => { setInteractionTab(tab); setPreview(undefined); };
   const [notice, setNotice] = useState('');
-  const [view, setView] = useState<'updates' | 'sessions' | 'drafts' | 'transfers' | 'results' | 'assignments' | 'directions' | 'scheduled'>('sessions'); const activeView = useRef(view); const [sessionId, setSessionId] = useState('');
+  const [view, setView] = useState<'updates' | 'sessions' | 'toolbox' | 'drafts' | 'transfers' | 'results' | 'assignments' | 'directions' | 'scheduled'>('sessions'); const activeView = useRef(view); const [sessionId, setSessionId] = useState('');
+  const [toolboxVisit, setToolboxVisit] = useState(0);
   const activityPanel = useRef<ActivityPanelHandle>(null); const selectedSession = useRef('');
   const [resultsScope, setResultsScope] = useState<ResultScope>('team');
   const [projectId, setProjectId] = useState(state.selectedProjectId || PERSONAL_PROJECT_ID); const [personalGroup, setPersonalGroup] = useState('');
@@ -674,6 +677,7 @@ function AccountWorkspace({ state, refresh, inputDrafts }: { state: Snapshot; re
       <button className={'rail-feature ' + (view === 'assignments' ? 'active' : '')} title={projectAdmin ? '项目任务' : '我的任务'} aria-label={projectAdmin ? '项目任务' : '我的任务'} disabled={personal || !project} onClick={() => { setView('assignments'); void refreshAssignments(); }}><ClipboardList size={22}/><span>任务</span>{myPendingTasks.length > 0 && <b>{Math.min(myPendingTasks.length, 99)}</b>}</button>
       <button className={'rail-feature ' + (view === 'updates' ? 'active' : '')} title="团队动态" data-tooltip="团队动态" aria-label="团队动态" onClick={() => setView('updates')}><BellRing size={22}/><span>动态</span>{unreadDynamics > 0 && <b aria-label={`${unreadDynamics} 条待处理团队动态`}>{Math.min(unreadDynamics, 99)}</b>}</button>
       <button className={'rail-feature ' + (view === 'sessions' ? 'active' : '')} title="工作会话" data-tooltip="工作会话" aria-label="工作会话" onClick={() => setView('sessions')}><MessageSquare size={22}/><span>工作会话</span></button>
+      <button type="button" className={'rail-feature ' + (view === 'toolbox' ? 'active' : '')} title="工具箱" data-tooltip="工具箱" aria-label="工具箱" aria-current={view === 'toolbox' ? 'page' : undefined} onClick={() => { setView('toolbox'); setToolboxVisit(visit => visit + 1); }}><BriefcaseBusiness size={22}/><span>工具箱</span></button>
       <button className={'rail-feature ' + (view === 'results' ? 'active' : '')} title="项目成果库" data-tooltip="项目成果库" aria-label="项目成果库" disabled={!project} onClick={() => openResults(resultsScope)}><FileText size={22}/><span>项目成果库</span></button>
       <button className={'rail-feature ' + (view === 'scheduled' ? 'active' : '')} title="定时任务" aria-label="定时任务" onClick={() => { setScheduledFocus(undefined); setView('scheduled'); }}><Clock3 size={22}/><span>定时任务</span></button>
       <div className="rail-more" ref={moreRoot}><button type="button" className={'rail-feature ' + (['drafts', 'transfers', 'directions'].includes(view) ? 'active' : '')} aria-label="更多功能" aria-expanded={moreOpen} aria-haspopup="menu" onClick={() => setMoreOpen(value => !value)}><Ellipsis size={23}/><span>更多</span>{(preparingCount > 0 || readyCount > 0) && <span className="preparation-nav-badge" aria-label="成果提醒">{preparingCount ? '整理中' : '待确认'}</span>}</button>{moreOpen && <div className="rail-more-menu" role="menu" onClick={event => { if ((event.target as HTMLElement).closest('button')) setMoreOpen(false); }}>
@@ -689,7 +693,7 @@ function AccountWorkspace({ state, refresh, inputDrafts }: { state: Snapshot; re
       <span className="avatar" title="当前账号" data-tooltip="当前账号">我</span>
     </nav>
     <div className="shell"><header className="topbar"><div><strong>团队工作台 <span className="version" aria-label="客户端版本">用户版 · v{clientVersion}</span></strong></div><div className="topbar-actions"><CentralNodeMenu connection={connection} busy={!!state.accountChanging} loginRequest={centralLoginRequest} renderLogin={({ fresh, close, setBusy }) => <ConnectModal inline nodeOnly fresh={fresh} settings={state.settings} connection={connection} connections={state.reusableConnections || []} close={close} run={run} onBusyChange={setBusy} onConnected={(_selected, message) => { close(); setGroupsError(''); setNotice(message || '中央节点连接已就绪，可在左侧查看项目'); void refresh(); }}/>} /><button className="beta-entry" aria-label="Beta 功能" onClick={() => setBetaOpen(true)}><Sparkles size={14}/>Beta 功能{(sessionHandoffBetaEnabled || cursorDesktopBetaEnabled) && <span className="beta-entry-dot" aria-label="有功能已开启"/>}</button><button className="primary compact" onClick={startProjectCreate}><Plus size={14}/>创建项目</button></div></header>
-    <div className="body"><aside className="sidebar sidebar-separated"><div className="sidebar-project-pane" id="sidebar-project-pane"><div className="sidebar-head"><h3>项目</h3><div className="row"><ProjectRefreshButton connected={!!connection?.connected} busy={groupsBusy || !!state.accountChanging} refresh={() => void loadGroups(true)}/></div></div>
+    <div className={'body' + (view === 'toolbox' ? ' toolbox-view' : '')}><aside className="sidebar sidebar-separated"><div className="sidebar-project-pane" id="sidebar-project-pane"><div className="sidebar-head"><h3>项目</h3><div className="row"><ProjectRefreshButton connected={!!connection?.connected} busy={groupsBusy || !!state.accountChanging} refresh={() => void loadGroups(true)}/></div></div>
       {groupsError && <CentralConnectionError message={groupsError} reconnect={() => setCentralLoginRequest(value => value + 1)}/>}
 
       <div className="workgroup-list" id="sidebar-workgroup-list" aria-label="项目列表" ref={workgroupList} style={{ height: sidebarPanes.workgroups }}><PersonalSection groups={personalGroups} sessions={personalSessions.filter(item => item.binding?.project.id === PERSONAL_PROJECT_ID)} active={projectId === PERSONAL_PROJECT_ID} selected={personalGroup} select={groupId => { setProjectId(PERSONAL_PROJECT_ID); setPersonalGroup(groupId); setView('sessions'); }} move={setMoving} call={api.call} changed={refresh}/>
@@ -703,7 +707,8 @@ function AccountWorkspace({ state, refresh, inputDrafts }: { state: Snapshot; re
       {projectSessionPanel}
     </aside>
     <main className="main-content">
-    {historyOnly && <LocalHistoryNotice/>}
+    {view === 'toolbox' && <Toolbox api={api} visit={toolboxVisit}/>}
+    {historyOnly && view !== 'toolbox' && <LocalHistoryNotice/>}
 
     {view === 'sessions' && project && myPendingTasks.length > 0 && <div className="callout assignment-welcome"><ClipboardList size={20}/><div><b>你有 {myPendingTasks.length} 项待办任务</b><small>{myPendingTasks[0].title} · 查看任务要求、工作进展与验收状态。</small></div><button className="primary compact" onClick={() => setView('assignments')}>查看我的任务</button></div>}
     {view === 'assignments' && !personal && project && <AssignmentsPanel key={project.id + ':' + snapshotAccountKey(state) + teamAccessScope} project={project} admin={projectAdmin} username={teamDirectoryProfile?.username || ''} items={assignments} loading={assignmentLoading} loadError={assignmentError} refresh={refreshAssignments} start={startAssignedTask} sessions={mergeSessions} aliases={state.settings.contentAliases || {}}/>}

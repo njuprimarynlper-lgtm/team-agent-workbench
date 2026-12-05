@@ -96,7 +96,8 @@ import { applyContentMerge } from './content-merge';
 import { canDeleteSharedContent, contentDeleteSelectionsSchema, contentAliasKey, contributionCategoryFields, contributionCategories, materialCategories, contributionCategoryInfo, contributionTitle, projectResultTitle, resultTitle, titleSubject, type ContentDeleteSelection, type ContentDeleteResult, type ContentEdit, type ContributionCategory, type SharedContent } from '../shared/content';
 import { rankConclusions } from './conclusion-matcher';
 import { ActivityAssistant, textHash } from './activity-assistant';
-import { backgroundTextTask } from './background-text';
+import { backgroundTextConversation, backgroundTextTask } from './background-text';
+import { TraceAnalysis } from './trace-analysis';
 import { writeHandoffAtomic } from './handoff-writer';
 import { CodexDesktopService, CodexDesktopRestartRequired, type CodexDesktopIntegration } from './codex-desktop-service';
 import { CursorDesktopService, type CursorDesktopIntegration } from './cursor-desktop-service';
@@ -118,6 +119,7 @@ export class Workbench {
   readonly resultApi: LocalResultApi;
   readonly resultReferences: SessionResults;
   readonly scheduled: ScheduledTasks;
+  readonly traceAnalysis: TraceAnalysis;
   readonly inputQueue: SessionInputQueue;
   private inputQueueTimer?: NodeJS.Timeout;
   private directoryTimer?: NodeJS.Timeout;
@@ -302,6 +304,16 @@ export class Workbench {
     logsFor(root).on('trace-incomplete', this.traceIncomplete);
     this.assignmentUploads = new AssignmentUploads(root);
     this.store = new Store(root); this.observeFullRecordSaves();
+    this.traceAnalysis = new TraceAnalysis(root, () => {
+      const parent: AgentSession = {
+        id: randomUUID(), provider: 'codex', purpose: 'background', title: '错误轨迹分析', cwd: root,
+        createdAt: new Date().toISOString(), status: 'idle', messages: [], approvals: [], sources: [],
+        autoUpload: false, networkRoute: 'direct', handoffPath: path.join(root, 'unused.md'),
+      };
+      return backgroundTextConversation(root, parent, () => this.store.settings.providerPaths.codex,
+        session => this.providerEnvironment('direct', session), () => this.store.settings.codexRequestGuard ?? true,
+        () => this.store.settings.codexCaCertificate || '');
+    });
     this.codexDesktop.configureRequestGuard?.(() => ({ enabled: this.store.settings.codexRequestGuard ?? true,
       certificateFile: this.store.settings.codexCaCertificate || undefined }));
     this.remote = new SharedFiles(() => this.broadcast()); this.remote.setProjectAccess(id => this.connectedProjects.has(id)); this.queue = new TransferQueue(this.store, this.remote, () => this.broadcast());
@@ -4548,7 +4560,11 @@ export class Workbench {
   saveDirections(directions: unknown) { return this.remote.memberDirections(directions); }
   close() {
     if (!this.closeTask) {
-      const task = this.closeOnce().then(() => { logsFor(this.store.root).off('pressure', this.logPressure); logsFor(this.store.root).off('trace-incomplete', this.traceIncomplete); });
+      const task = this.closeOnce().then(async () => {
+        await this.traceAnalysis.close();
+        logsFor(this.store.root).off('pressure', this.logPressure);
+        logsFor(this.store.root).off('trace-incomplete', this.traceIncomplete);
+      });
       this.closeTask = task;
       void task.catch(() => { if (this.closeTask === task) this.closeTask = undefined; });
     }

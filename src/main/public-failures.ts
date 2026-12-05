@@ -8,6 +8,9 @@ import { transferFailureMessage } from '../shared/transfer-failure';
 
 const operationNames: Record<string, string> = { remote: '连接中央节点', project: '处理项目设置', session: '处理会话', content: '读取或更新团队成果', conclusion: '处理个人成果', question: '处理求助', assignment: '处理项目任务', egress: '处理管理端出口', logs: '读取日志', rsi: '处理 AI 推荐', group: '管理项目', member: '管理成员', connect: '连接中央节点', operation: '执行服务器管理操作', settings: '保存设置', scheduledTask: '处理定时任务' };
 const exactOperationNames: Record<string, string> = {
+  'toolbox.trace.pick':'读取分析资料', 'toolbox.trace.list':'读取轨迹分析记录', 'toolbox.trace.get':'读取轨迹分析结果',
+  'toolbox.trace.start':'开始错误轨迹分析', 'toolbox.trace.retry':'重试轨迹分析', 'toolbox.trace.cancel':'取消轨迹分析',
+  'toolbox.trace.evidence':'查看分析证据', 'toolbox.trace.export':'导出轨迹分析报告',
   'provider.auth':'检测个人 AI 账号', 'provider.login':'登录个人 AI 账号', 'providers.detect':'检测本机 CLI', 'catalog':'读取模型与额度',
   'session.create':'创建会话', 'session.send':'发送消息', 'session.answer':'提交批准或回答', 'session.model':'切换会话模型', 'session.reasoningEffort':'设置思考强度',
   'session.permissions':'读取执行权限', 'session.permissionMode':'修改执行权限', 'session.capabilities':'读取会话工具', 'session.mcp':'读取 MCP 服务', 'session.rename':'保存会话名称', 'session.network':'保存会话连接方式',

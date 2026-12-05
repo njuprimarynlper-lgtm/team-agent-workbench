@@ -30,6 +30,7 @@ import { z } from 'zod';
 import { resultDirectoryCommandSchema, resultDirectoryMoveSchema, resultFolderIdSchema, resultFolderSelectionsSchema } from '../shared/result-directories';
 import { serverIdentityKey } from '../shared/server-identity';
 import { Workbench } from '../core/workbench';
+import { traceEvidenceSchema } from '../shared/trace-analysis';
 import { CodexDesktopService } from '../core/codex-desktop-service';
 import { mcpServerInputSchema } from '../core/codex-mcp';
 import { SharedFiles } from '../core/shared-files';
@@ -98,6 +99,7 @@ let personalContext: DataContext | undefined;
 let personalRelay: DataContext | undefined;
 function actionContext(action: string, raw: any, owner: BrowserWindow, preferPersonal = false): DataContext {
   const team = contexts.get(owner)!;
+  if (action.startsWith('toolbox.trace.')) return personalContext || team;
   if (personalContext && action.startsWith('scheduledTask.') && raw?.id && (personalContext.workbench.scheduled.ownsTask(raw.id) || personalContext.workbench.scheduled.ownsRun(raw.id))) return personalContext;
   if (personalContext && action === 'scheduledTask.deleteRuns' && Array.isArray(raw?.ids)) {
     const count = raw.ids.filter((id: string) => personalContext!.workbench.scheduled.ownsRun(id)).length;
@@ -121,6 +123,7 @@ function actionContext(action: string, raw: any, owner: BrowserWindow, preferPer
   return team;
 }
 async function alignPersonalRelay(team: DataContext, action: string, raw: any) {
+  if (action.startsWith('toolbox.trace.')) return;
   // Importing history must not inherit, validate, or switch the model's relay.
   if (!personalContext || action === 'settings.agent.save' || isNativeSessionRecordAction(action) || action === 'session.codexDesktop.disable' || action === 'session.codexDesktop.cancel') return;
   const local = personalContext.workbench;
@@ -154,8 +157,42 @@ async function dispatch(action: string, raw: unknown, owner: BrowserWindow, pref
   if (context === personalContext && active) await alignPersonalRelay(active, action, raw);
   if (!['snapshot', 'remote.connect', 'project.connection.open'].includes(action)) workbench.assertAccountReady();
   const setupActions = new Set(['project.create', 'project.connection.setup.dismiss', 'project.directory.prompt.dismiss', 'project.connection.disconnect', 'project.connection.retry', 'snapshot', 'workspace.select', 'local.move', 'project.creation.dismiss', 'group.control', 'team.cache.read', 'content.updates', 'content.updates.read', 'content.updates.clear', 'content.updates.dismiss', 'settings.save', 'settings.agent.save', 'layout.sidebar', 'providers.detect', 'provider.auth', 'provider.login.cancel', 'choose.directory', 'choose.executable', 'choose.certificate', 'guard.connection.test', 'server.identity.forget', 'remote.connect', 'project.connection.open', 'remote.disconnect', 'provider.login', 'open.data', 'open.link', 'copy', 'session.stop', 'session.completion.read', 'remote.manifest', 'session.history', 'handoff.read', 'egress.configure', 'egress.test']);
-  if (!setupActions.has(action)) workbench.assertWorkspace();
+  if (!setupActions.has(action) && !action.startsWith('toolbox.trace.')) workbench.assertWorkspace();
   switch (action) {
+    case 'toolbox.trace.pick': {
+      const { kind } = z.object({ kind: z.enum(['trajectory', 'gold']) }).parse(raw);
+      const trajectory = kind === 'trajectory';
+      const { filePaths } = await dialog.showOpenDialog(owner, {
+        title: trajectory ? '选择答题轨迹' : '选择金标工作簿',
+        properties: ['openFile'],
+        filters: trajectory ? [{ name: '答题轨迹', extensions: ['json'] }] : [{ name: '金标工作簿', extensions: ['xlsx'] }],
+      });
+      return filePaths[0] ? workbench.traceAnalysis.pick(kind, filePaths[0]) : null;
+    }
+    case 'toolbox.trace.list': return workbench.traceAnalysis.list();
+    case 'toolbox.trace.get': return workbench.traceAnalysis.get(z.object({ id: z.uuid() }).parse(raw).id);
+    case 'toolbox.trace.start': {
+      const p = z.object({ trajectoryId: z.uuid(), goldId: z.uuid(), rowId: z.string().regex(/^\d+:\d+$/) }).parse(raw);
+      return workbench.traceAnalysis.start(p.trajectoryId, p.goldId, p.rowId);
+    }
+    case 'toolbox.trace.retry': return workbench.traceAnalysis.retry(z.object({ id: z.uuid() }).parse(raw).id);
+    case 'toolbox.trace.cancel': workbench.traceAnalysis.cancel(z.object({ id: z.uuid() }).parse(raw).id); return true;
+    case 'toolbox.trace.evidence': {
+      const p = z.object({ id: z.uuid(), reference: traceEvidenceSchema }).parse(raw);
+      return workbench.traceAnalysis.evidence(p.id, p.reference);
+    }
+    case 'toolbox.trace.export': {
+      const p = z.object({ id: z.uuid(), format: z.enum(['md', 'json']) }).parse(raw);
+      const content = await workbench.traceAnalysis.report(p.id, p.format);
+      const report = await workbench.traceAnalysis.get(p.id);
+      const { canceled, filePath } = await dialog.showSaveDialog(owner, {
+        title: '导出错误轨迹分析报告', defaultPath: safeFilename(report.title + '-错误轨迹分析') + '.' + p.format,
+        filters: [{ name: p.format === 'md' ? 'Markdown' : 'JSON', extensions: [p.format] }],
+      });
+      if (canceled || !filePath) return false;
+      await fs.writeFile(filePath, content, 'utf8');
+      return true;
+    }
     case 'workspace.select': {
       const p = z.object({ personal: z.boolean(), projectId: z.string().optional() }).parse(raw);
       return routeAccount(async () => {
