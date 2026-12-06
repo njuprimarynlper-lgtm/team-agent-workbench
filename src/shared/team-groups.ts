@@ -22,6 +22,6 @@ export type GroupCommand = z.infer<typeof groupCommandSchema>;
 export interface GroupMember { username: string; name: string; enabled: boolean; role: GroupRole }
 export interface TeamGroup {
   id: string; label: string; revision: string; role?: GroupRole; creator?: string; createdBy?: string;
-  deletedAt?: string; deletedBy?: string; purgeStartedAt?: string; provisioning?: boolean; members: GroupMember[];
+  deletedAt?: string; deletedBy?: string; purgeAt?: string; purgeStartedAt?: string; provisioning?: boolean; members: GroupMember[];
   projects: { id: string; name: string }[]; bytes: number;
 }

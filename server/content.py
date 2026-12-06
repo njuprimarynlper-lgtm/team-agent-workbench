@@ -487,29 +487,234 @@ def assignment_release(root, task, tasks):
 
 
 
-def question_operation(root, state, username, request, project, group_name):
+def question_directory(root, project_id, question_id=None):
+    if not isinstance(project_id, str) or not re.fullmatch(r'project_[a-f0-9]{32}', project_id):
+        raise ValueError('项目身份无效')
+    directory = '.workbench/admin/questions/' + project_id
+    if question_id is not None:
+        if not isinstance(question_id, str) or not re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}', question_id):
+            raise ValueError('求助编号无效')
+        directory += '/' + question_id
+    return safe(root, directory)
+
+
+def question_records(root, project_id, migrate=True):
+    directory = question_directory(root, project_id)
+    legacy = safe(root, directory.relative_to(root).as_posix() + '.json')
+    old = read_json(legacy, [])
+    if migrate and legacy.is_file():
+        for question in old:
+            target = question_directory(root, project_id, question['id']) / 'record.json'
+            if not target.exists():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                os.chmod(target.parent, 0o700)
+                atom(target, question)
+        legacy.unlink()
+    if not directory.is_dir():
+        return old
+    expired = directory / 'expired'
+    markers = [read_json(item) for item in expired.glob('*.json') if item.is_file() and not item.is_symlink()]
+    removed = {entry['id'] for entry in markers}
+    current = {item.parent.name: read_json(item) for item in directory.glob('*/record.json')
+               if item.parent.name not in removed and not item.parent.is_symlink() and not item.is_symlink()}
+    return markers + list(current.values()) + [item for item in old if not migrate and item['id'] not in current and item['id'] not in removed]
+
+
+def save_question(root, question):
+    directory = question_directory(root, question['projectId'], question['id'])
+    directory.mkdir(parents=True, exist_ok=True)
+    os.chmod(directory, 0o700)
+    atom(directory / 'record.json', question)
+
+
+def question_view(question, username):
+    if question.get('expiredAt'):
+        if hashlib.sha256(username.encode()).hexdigest() not in question['audience']:
+            return None
+        expired = {key: question[key] for key in ('id', 'projectId', 'expiredAt', 'closedAt', 'revision')}
+        return dict(expired, title='求助已过期', body='', context='', author='', authorName='', sessionId='', recipients=[],
+                    recipientCount=0, createdAt=expired['closedAt'], updatedAt=expired['expiredAt'], activityRevision=expired['revision'])
+    result = json.loads(json.dumps(question))
+    if not question.get('closedAt'):
+        result['closeAt'] = retention_deadline(question_progress(question))
+    if question['author'] == username:
+        return result
+    recipients = [recipient for recipient in result['recipients'] if recipient['username'] == username]
+    if recipients:
+        result['recipients'], result['sessionId'] = recipients, ''
+        result['activityRevision'] = recipients[0]['activityRevision']
+        if result.get('followUps'):
+            result['followUps'] = [item for item in result['followUps'] if not item.get('target') or item['target'] == username]
+        return result
+
+
+def question_progress(question):
+    if question.get('lastProgressAt'):
+        return question['lastProgressAt']
+    times = [question['createdAt']]
+    times.extend(item['createdAt'] for item in question.get('followUps', []))
+    times.extend(answer['createdAt'] for recipient in question['recipients'] for answer in recipient['answers'])
+    return max((value for value in times if retention_time(value)), key=retention_time, default=None)
+
+
+def close_question(question, stamp, automatic=False):
+    question.update(closedAt=stamp, purgeAt=retention_deadline(stamp), closeReason='inactive' if automatic else 'manual')
+    if automatic:
+        question['revision'] += 1
+        question['activityRevision'] = question['revision']
+        question['updatedAt'] = stamp
+        for recipient in question['recipients']:
+            recipient['activityRevision'] = question['revision']
+
+
+def advance_question(root, question, stamp, started=None):
+    if question.get('expiredAt'):
+        return question
+    moment = retention_time(stamp)
+    if not question.get('closedAt'):
+        due = retention_deadline(question_progress(question))
+        if due and moment >= retention_time(due):
+            close_question(question, stamp, automatic=True)
+            save_question(root, question)
+        return question
+    closed = retention_time(question['closedAt'])
+    if not closed:
+        return question
+    purge_at = retention_time(question.get('purgeAt'))
+    start = retention_time(started)
+    if not purge_at and start:
+        purge_at = retention_time(retention_deadline(max(closed, start).isoformat()))
+        question['purgeAt'] = purge_at.isoformat()
+        question['revision'] += 1
+        save_question(root, question)
+    if not purge_at or moment < purge_at:
+        return question
+    directory = question_directory(root, question['projectId'], question['id'])
+    marker = dict(id=question['id'], projectId=question['projectId'], closedAt=question['closedAt'], expiredAt=stamp,
+                  revision=question['revision'] + 1,
+                  audience=[hashlib.sha256(username.encode()).hexdigest()
+                            for username in [question['author']] + [recipient['username'] for recipient in question['recipients']]])
+    destination = directory.parent / 'expired' / (question['id'] + '.json')
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    atom(destination, marker)
+    return marker
+
+
+def question_blob(root, project_id, question_id, username, sha):
+    if not re.fullmatch(r'[a-zA-Z0-9_.@-]{1,160}', username) or username in ('.', '..') or not re.fullmatch(r'[0-9a-f]{64}', sha):
+        raise ValueError('求助附件身份无效')
+    directory = question_directory(root, project_id, question_id)
+    return safe(root, directory.relative_to(root).as_posix() + '/files/' + username + '/' + sha)
+
+
+def question_attachment_copy(source, destination):
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    os.chmod(destination.parent, 0o700)
+    temporary = destination.parent / ('.' + uuid.uuid4().hex + '.tmp')
+    try:
+        shutil.copyfile(source, temporary)
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def question_command_files(root, directory, project_id, question_id, username, command):
+    files = command.get('files', [])
+    if not isinstance(files, list) or len(files) > 30:
+        raise ValueError('求助附件格式无效')
+    checked = {}
+    for file in files:
+        if not isinstance(file, dict) or file.get('owner') != username or type(file.get('size')) is not int or not 0 <= file['size'] <= MAX_FILE:
+            raise ValueError('求助附件身份无效')
+        name = file.get('name')
+        sha = file.get('sha256')
+        if not isinstance(name, str) or not 1 <= len(name) <= 240 or re.search(r'[/\\\x00-\x1f]', name) or not isinstance(sha, str):
+            raise ValueError('求助附件名称无效')
+        stored = question_blob(root, project_id, question_id, username, sha)
+        source = stored if file.get('storage') == 'question' else safe(directory, '.workbench-attachments/' + username + '/' + sha)
+        if not source.is_file() or source.stat().st_size != file['size'] or digest(source) != sha:
+            raise ValueError('求助附件未上传或校验失败')
+        if source != stored and not stored.exists():
+            question_attachment_copy(source, stored)
+        checked[(sha, name)] = dict(name=name, sha256=sha, size=file['size'], owner=username, storage='question')
+    if len(checked) != len(files):
+        raise ValueError('附件不能重复选择')
+    return list(checked.values())
+
+
+def question_attached_files(question):
+    return ((question.get('files') or []) +
+            [file for item in question.get('followUps', []) for file in item.get('files', [])] +
+            [file for recipient in question['recipients'] for answer in recipient['answers'] for file in answer.get('files', [])])
+
+
+def question_attachment_operation(root, user, username, request, project_id, incoming):
+    question_id = request.get('questionId')
+    if not isinstance(question_id, str):
+        raise ValueError('求助编号无效')
+    question_directory(root, project_id, question_id)
+    question = next((item for item in question_records(root, project_id) if item['id'] == question_id), None)
+    visible = question_view(question, username) if question else None
+    sha = request.get('sha256')
+    if not isinstance(sha, str):
+        raise ValueError('求助附件身份无效')
+    if question and not visible:
+        raise PermissionError('求助不存在或无权访问')
+    if question:
+        question = advance_question(root, question, now())
+        visible = question_view(question, username)
+        if question.get('expiredAt'):
+            raise ValueError('此求助已过期，记录和附件已清理')
+    if request['op'] == 'question_file_upload':
+        if question and question.get('closedAt'):
+            raise ValueError('求助已关闭')
+        stored = question_blob(root, project_id, question_id, username, sha)
+        if not incoming or not incoming.is_file() or incoming.stat().st_size > MAX_FILE or digest(incoming) != sha:
+            raise ValueError('求助附件校验失败')
+        if not stored.exists():
+            question_attachment_copy(incoming, stored)
+        elif digest(stored) != sha:
+            raise ValueError('求助附件存储校验失败')
+        os.utime(stored, None)
+        return dict(sha256=sha, size=stored.stat().st_size, storage='question')
+    file = next((item for item in question_attached_files(visible) if item['sha256'] == sha and item['name'] == request.get('name')), None) if visible else None
+    if not file:
+        raise PermissionError('附件不存在或无权访问')
+    source = question_blob(root, project_id, question_id, file['owner'], sha)
+    if not source.is_file():
+        raise ValueError('求助附件已过期或不存在')
+    download_id = uuid.uuid4().hex
+    login = user.get('systemUsername', username)
+    outgoing = safe(root, '.workbench/outbox/' + login + '/' + sha + '-' + download_id + '.file')
+    question_attachment_copy(source, outgoing)
+    acl_apply(['-m', 'u:' + str(user['uid']) + ':r--', str(outgoing)])
+    return dict(file, downloadId=download_id)
+
+
+def question_operation(root, state, username, request, directory, project, group_name):
     # The worker invokes this under the same process-wide flock as account changes.
     eligible = {name: user for name, user in state['users'].items() if user.get('enabled') and not user.get('missing') and not user.get('provisioning') and group_name in user.get('groups', [])}
     command = request.get('command')
     if command == 'members':
         return [dict(username=name, name=user.get('name') or name) for name, user in eligible.items() if name != username]
-    if not re.fullmatch(r'project_[a-f0-9]{32}', project['id']):
-        raise ValueError('项目身份无效')
-    file = safe(root, '.workbench/admin/questions/' + project['id'] + '.json')
-    items = read_json(file, [])
+    items = question_records(root, project['id'])
     def view(q):
-        result = json.loads(json.dumps(q))
-        if q['author'] == username:
-            return result
-        recipients = [r for r in result['recipients'] if r['username'] == username]
-        if recipients:
-            result['recipients'], result['sessionId'] = recipients, ''
-            result['activityRevision'] = recipients[0]['activityRevision']
-            if result.get('followUps'):
-                result['followUps'] = [item for item in result['followUps'] if not item.get('target') or item.get('target') == username]
-            return result
+        return question_view(q, username)
     if command is None:
-        return [v for q in items if (v := view(q)) is not None]
+        visible = [item for question in items if (item := view(question)) is not None]
+        if request.get('syncVersion') == 1:
+            revisions = sorted((item['id'], item['revision']) for item in visible)
+            cursor = hashlib.sha256(json.dumps(revisions).encode()).hexdigest()
+            if request.get('cursor') == cursor:
+                return {'cursor': cursor, 'unchanged': True}
+            known = request.get('known')
+            if isinstance(known, dict) and len(known) <= 10000 and all(isinstance(key, str) and type(version) is int for key, version in known.items()):
+                current = dict(revisions)
+                return {'cursor': cursor, 'delta': True, 'removedIds': [key for key in known if key not in current],
+                        'items': [item for item in visible if known.get(item['id']) != item['revision']]}
+            return {'cursor': cursor, 'items': visible}
+        return visible
     if not isinstance(command, dict):
         raise ValueError('求助操作格式无效')
     def identifier(key):
@@ -523,7 +728,14 @@ def question_operation(root, state, username, request, project, group_name):
             raise ValueError('求助内容为空或过长')
         return value.strip() if key != 'context' else value
     kind, qid, stamp = command.get('kind'), identifier('id'), now()
+    qid = qid.lower()
     q = next((q for q in items if q['id'] == qid), None)
+    if q:
+        if view(q) is None:
+            raise PermissionError('求助不存在或无权访问')
+        q = advance_question(root, q, stamp)
+        if q.get('expiredAt'):
+            raise ValueError('此求助已过期，记录和附件已清理')
     if kind == 'create':
         values = dict(title=field('title', 200), body=field('body', 12000, False), context=field('context', 24000, False), sessionId=identifier('sessionId'))
         names = command.get('recipients')
@@ -534,9 +746,11 @@ def question_operation(root, state, username, request, project, group_name):
                 raise ValueError('求助编号已使用')
             return view(q)
         q = dict(id=qid, projectId=project['id'], author=username, authorName=eligible[username].get('name') or username, **values,
-                 createdAt=stamp, updatedAt=stamp, revision=1, activityRevision=1, recipientCount=len(names),
+                 createdAt=stamp, updatedAt=stamp, lastProgressAt=stamp, revision=1, activityRevision=1, recipientCount=len(names),
                  recipients=[dict(username=name, name=eligible[name].get('name') or name, state='pending', activityRevision=1, answers=[]) for name in names])
-        items.append(q)
+        files = question_command_files(root, directory, project['id'], qid, username, command)
+        if files:
+            q['files'] = files
     else:
         if not q or view(q) is None:
             raise PermissionError('求助不存在或无权访问')
@@ -549,7 +763,7 @@ def question_operation(root, state, username, request, project, group_name):
                 raise PermissionError('只有求助人或已参与对话的回答者可以结束求助')
             if q.get('closedAt'):
                 return view(q)
-            q['closedAt'] = stamp
+            close_question(q, stamp)
         elif kind == 'follow':
             if q['author'] != username:
                 raise PermissionError('只有求助人可以继续同一求助')
@@ -569,6 +783,9 @@ def question_operation(root, state, username, request, project, group_name):
             if target:
                 item['target'] = target
                 named(target).pop('endSuggestedAt', None)
+            files = question_command_files(root, directory, project['id'], qid, username, command)
+            if files:
+                item['files'] = files
             follows.append(item)
         elif kind == 'suggest':
             if q.get('closedAt'):
@@ -609,7 +826,11 @@ def question_operation(root, state, username, request, project, group_name):
             if q.get('closedAt'):
                 raise ValueError('求助已关闭，答案保留在自己的 Session 中，不再回传')
             if kind == 'answer':
-                recipient['answers'].append(dict(id=run_id, body=body, createdAt=stamp))
+                answer = dict(id=run_id, body=body, createdAt=stamp)
+                files = question_command_files(root, directory, project['id'], qid, username, command)
+                if files:
+                    answer['files'] = files
+                recipient['answers'].append(answer)
                 recipient.pop('endSuggestedAt', None)
                 if recipient['state'] != 'running':
                     recipient['state'] = 'replied'
@@ -633,7 +854,11 @@ def question_operation(root, state, username, request, project, group_name):
                 if recipient.get('runId') != run_id:
                     raise ValueError('答复不属于当前回答轮次')
                 if kind == 'reply':
-                    recipient['answers'].append(dict(id=run_id, body=body, createdAt=stamp))
+                    answer = dict(id=run_id, body=body, createdAt=stamp)
+                    files = question_command_files(root, directory, project['id'], qid, username, command)
+                    if files:
+                        answer['files'] = files
+                    recipient['answers'].append(answer)
                     recipient['state'] = 'replied'
                 elif recipient['state'] == 'running':
                     recipient['state'] = 'linked'
@@ -650,9 +875,9 @@ def question_operation(root, state, username, request, project, group_name):
                 if ((kind == 'close' and dialogue) or (kind == 'follow' and (not command.get('target') or recipient['username'] == command.get('target'))) or (kind in ('reply', 'answer') and recipient['username'] == username) or (kind in ('suggest', 'resume') and recipient['username'] == target)):
                     recipient['activityRevision'] = q['revision']
         q['updatedAt'] = stamp
-    file.parent.mkdir(parents=True, exist_ok=True)
-    os.chmod(file.parent, 0o700)
-    atom(file, items)
+        if kind in ('follow', 'answer', 'reply'):
+            q['lastProgressAt'] = stamp
+    save_question(root, q)
     return view(q)
 
 def assignment_operation(root, state, username, request, directory, project, group_name, admin, incoming=None):
@@ -684,7 +909,7 @@ def assignment_operation(root, state, username, request, directory, project, gro
             shutil.copyfile(incoming, staged); os.chmod(staged, 0o600)
         if assignment_hashes(staged) != hashes:
             raise ValueError('附件编号已使用')
-        receipt = dict(id=data['id'], name=name, **hashes); atom(staged.with_name(staged.name + '.json'), receipt)
+        receipt = dict(id=data['id'], name=name, projectId=project['id'], **hashes); atom(staged.with_name(staged.name + '.json'), receipt)
         return receipt
     if op == 'assignment_file_download':
         task = next((item for item in tasks if item['id'] == request.get('taskId')), None)
@@ -1051,7 +1276,9 @@ def handle(root, state, username, request, incoming=None):
                 temp.unlink(missing_ok=True)
         return dict(path='/' + file.relative_to(root).as_posix(), sha256=sha, size=file.stat().st_size)
     if op == 'question':
-        return question_operation(root, state, username, request, project, group_name)
+        return question_operation(root, state, username, request, directory, project, group_name)
+    if op in ('question_file_upload', 'question_file_download'):
+        return question_attachment_operation(root, user, username, request, project['id'], incoming)
     if isinstance(op, str) and op.startswith('assignment_'):
         return assignment_operation(root, state, username, request, directory, project, group_name, admin, incoming)
     if op == 'save_brief':
@@ -1338,6 +1565,8 @@ def handle(root, state, username, request, incoming=None):
         finally:
             temp.unlink(missing_ok=True)
         item = {'submission': submission, 'id': str(uuid.uuid4()), 'title': text(meta.get('title') or file.name, 200), 'description': text(meta.get('description', '')), 'kind': meta.get('kind', 'file'), 'category': category, 'fields': meta.get('fields'), 'repoUrl': text(meta.get('repoUrl', ''), 2048), 'git': meta.get('git'), 'sourceSessionId': meta.get('sourceSessionId'), 'sourceSessionTitle': text(meta.get('sourceSessionTitle'), 120) if meta.get('sourceSessionTitle') else None, 'snapshotHash': meta.get('snapshotHash'), 'path': target, 'author': username, 'revision': 1, 'state': 'submitted', 'createdAt': now(), 'updatedAt': now(), 'updatedBy': username, 'sha256': request['sha256'], 'size': file.stat().st_size}
+        if meta.get('automaticSnapshot') is True and item['kind'] in ('file', 'trajectory') and item['sourceSessionId'] and relative.startswith('trajectories/' + username + '/'):
+            item['automaticSnapshot'] = True
         if attachments:
             item['attachments'] = [{k: a[k] for k in ('name', 'path', 'sha256', 'size')} for a in attachments]
         if meta.get('sourceDetails'):
@@ -1577,9 +1806,346 @@ def owned_read(file, uid, maximum):
             raise ValueError('请求过大')
         return data
 
+@contextlib.contextmanager
+def storage_lock(root):
+    import fcntl
+    lockdir = pathlib.Path('/run/team-agent-admin')
+    lockdir.mkdir(mode=0o700, exist_ok=True)
+    info = lockdir.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
+        raise PermissionError('文件操作锁目录必须由 root 独占')
+    with (lockdir / hashlib.sha256(str(root).encode()).hexdigest()).open('a') as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        yield
+
+
+def receipt_scope(request, value):
+    op = request.get('op')
+    command = request.get('command')
+    read = op in ('content_capabilities', 'content_history', 'content_task_links', 'account_read',
+                  'assignment_list', 'assignment_members', 'directions_list', 'password_status',
+                  'account_file_download', 'assignment_file_download', 'question_file_download')
+    read = read or op == 'question' and (command is None or command == 'members')
+    read = read or op == 'team_group' and isinstance(command, dict) and command.get('action') in ('list', 'details', 'directory')
+    read = read or op == 'result_directories' and (command is None or isinstance(command, dict) and command.get('action') == 'list')
+    project_id = request.get('projectId')
+    scope = dict(kind='read' if read else 'write', op=op if isinstance(op, str) else None,
+                 projectId=project_id if isinstance(project_id, str) else None)
+    if op in ('question', 'question_file_upload', 'question_file_download'):
+        question_id = request.get('questionId') or (command.get('id') if isinstance(command, dict) else None)
+        if isinstance(question_id, str):
+            scope['questionId'] = question_id
+        if isinstance(value, dict) and isinstance(value.get('items'), list):
+            scope['questionIds'] = [item['id'] for item in value['items'] if not item.get('expiredAt')]
+        if isinstance(value, list) and value and all(isinstance(item, dict) and 'activityRevision' in item for item in value):
+            scope['questionIds'] = [item['id'] for item in value if not item.get('expiredAt')]
+    return scope
+
+
+def cleanup_transfers(root, state, moment, expired, purged_projects):
+    seconds = moment.timestamp()
+    uids = {user.get('systemUsername', name): user.get('uid') for name, user in state['users'].items()}
+    for kind in ('inbox', 'outbox'):
+        base = safe(root, '.workbench/' + kind)
+        if not base.is_dir():
+            continue
+        for account in base.iterdir():
+            if account.is_symlink() or not account.is_dir():
+                continue
+            for file in account.iterdir():
+                if file.is_symlink() or not file.is_file():
+                    continue
+                age = seconds - file.stat().st_mtime
+                if kind == 'inbox':
+                    match = re.fullmatch(r'([a-f0-9-]{36})\.(upload|partial)', file.name)
+                    if match and age >= 7 * 86400 and not (account / (match[1] + '.request.json')).exists():
+                        file.unlink(missing_ok=True)
+                elif re.fullmatch(r'[a-f0-9]{64}-[a-f0-9]{32}\.file', file.name):
+                    if age >= 86400:
+                        file.unlink(missing_ok=True)
+                elif re.fullmatch(r'[a-f0-9-]{36}\.json', file.name):
+                    try:
+                        receipt = read_json(file)
+                        if not isinstance(receipt, dict):
+                            continue
+                    except (FileNotFoundError, json.JSONDecodeError):
+                        continue
+                    scope = receipt.get('scope') or {}
+                    project = scope.get('projectId')
+                    ids = scope.get('questionIds') or ([scope['questionId']] if scope.get('questionId') else [])
+                    result = receipt.get('value')
+                    legacy = [result] if isinstance(result, dict) else result if isinstance(result, list) else []
+                    legacy_questions = [item for item in legacy if isinstance(item, dict) and 'activityRevision' in item and 'projectId' in item and not item.get('expiredAt')]
+                    legacy_read = isinstance(result, list) and bool(legacy_questions) and len(legacy_questions) == len(result)
+                    obsolete = project in purged_projects or any((project, qid) in expired for qid in ids) or any(
+                        (item['projectId'], item.get('id')) in expired or item['projectId'] in purged_projects for item in legacy_questions
+                    )
+                    if (scope.get('kind') == 'read' or legacy_read) and (obsolete or age >= 3600):
+                        if isinstance(result, dict):
+                            download = result.get('downloadId')
+                            sha = result.get('sha256')
+                            if isinstance(download, str) and isinstance(sha, str) and re.fullmatch(r'[a-f0-9]{32}', download) and re.fullmatch(r'[a-f0-9]{64}', sha):
+                                (account / (sha + '-' + download + '.file')).unlink(missing_ok=True)
+                        file.unlink(missing_ok=True)
+                    elif obsolete or scope.get('kind') == 'write' and age >= 7 * 86400:
+                        # A compact receipt prevents a late replay from creating another record.
+                        if 'value' in receipt:
+                            atom(file, {'ok': False, 'error': '原操作回执已过期，请刷新核对最新状态', 'requestHash': receipt.get('requestHash')})
+                            uid = uids.get(account.name)
+                            if type(uid) is int:
+                                acl_apply(['-m', 'u:' + str(uid) + ':r--', str(file)])
+
+
+def referenced_ids(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, list):
+        for item in value:
+            yield from referenced_ids(item)
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from referenced_ids(item)
+
+
+def cleanup_project_copies(root, state, moment, policy):
+    account_files = safe(root, '.workbench/admin/accounts')
+    accounts = {file.stem: read_json(file) for file in account_files.glob('*.json') if file.is_file() and not file.is_symlink()}
+    account_refs = {item for account in accounts.values() for item in referenced_ids(account.get('records', {}))
+                    if re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}', item)}
+    orphan_file = safe(root, '.workbench/admin/retention-orphans.json')
+    previous = read_json(orphan_file, {})
+    unreferenced = {}
+
+    def remove_orphan(file):
+        key = file.relative_to(root).as_posix()
+        modified = file.stat().st_mtime_ns
+        observed = previous.get(key, {})
+        first = retention_time(observed.get('at')) if observed.get('modified') == modified else None
+        if first and moment >= first + datetime.timedelta(days=7):
+            file.unlink(missing_ok=True)
+        else:
+            unreferenced[key] = {'at': first.isoformat() if first else moment.isoformat(), 'modified': modified}
+
+    next_days = policy.get('automaticSnapshotDays', 30)
+    keep_count = policy.get('automaticSnapshotVersions', 3)
+    history_days = policy.get('historyDays')
+    uploads_file = safe(root, '.workbench/admin/uploads.json')
+    removed_ids = set()
+    for group in state['groups'].values():
+        if not group.get('workspace') or group.get('deletedAt') or group.get('provisioning'):
+            continue
+        workspace = safe(root, group['workspace'])
+        if not workspace.is_dir():
+            continue
+        for project in workspace.iterdir():
+            if project.is_symlink() or not project.is_dir():
+                continue
+            descriptor = project / '.workbench-project.json'
+            if not descriptor.is_file() or descriptor.is_symlink():
+                continue
+            project_id = read_json(descriptor).get('id')
+            if not isinstance(project_id, str) or not re.fullmatch(r'project_[a-f0-9]{32}', project_id):
+                continue
+            index = safe(project, '.workbench-content.json')
+            history_index = safe(project, '.workbench-content-history.json')
+            current, history = read_json(index, []), read_json(history_index, [])
+            tasks = read_json(safe(root, '.workbench/admin/assignments/' + project_id + '.json'), [])
+            protected = account_refs | set(referenced_ids(tasks))
+            for entry in current + history:
+                # IDs referring to other records protect evidence and derived sources.
+                protected.update(referenced_ids({key: entry[key] for key in ('derivedFrom', 'replaces', 'sources', 'provenance', 'submission') if key in entry}))
+            snapshots = {}
+            prefix = '/' + project.relative_to(root).as_posix() + '/trajectories/'
+            for entry in current:
+                if entry.get('automaticSnapshot') is not True or entry.get('state') != 'submitted' or not entry.get('path', '').startswith(prefix):
+                    continue
+                key = (entry.get('author'), entry.get('sourceSessionId'), entry.get('kind'), entry.get('title') if entry.get('kind') == 'file' else None)
+                snapshots.setdefault(key, []).append(entry)
+            retiring = []
+            if type(next_days) is int and next_days > 0 and type(keep_count) is int and keep_count > 0:
+                for versions in snapshots.values():
+                    versions.sort(key=lambda entry: retention_time(entry.get('createdAt')) or moment, reverse=True)
+                    for offset, entry in enumerate(versions):
+                        created = retention_time(entry.get('createdAt'))
+                        if entry.get('id') not in protected and created and (offset >= keep_count or moment >= created + datetime.timedelta(days=next_days)):
+                            retiring.append(entry)
+            older = []
+            if type(history_days) is int and history_days > 0:
+                for entry in history:
+                    superseded = retention_time(entry.get('supersededAt') or entry.get('deletedAt'))
+                    if entry.get('id') not in protected and superseded and moment >= superseded + datetime.timedelta(days=history_days):
+                        older.append(entry)
+            if retiring or older:
+                current = [entry for entry in current if entry not in retiring]
+                history = [entry for entry in history if entry not in older]
+                temporary_index = safe(project, '.workbench-snapshot-retirement.json')
+                pending = read_json(temporary_index, [])
+                pending += [entry['path'] for entry in retiring + older if isinstance(entry.get('path'), str)]
+                atom(temporary_index, list(dict.fromkeys(pending)))
+                if retiring:
+                    removed_ids.update(entry['id'] for entry in retiring)
+                    atom(index, current, group['gid'])
+                if older:
+                    atom(history_index, history, group['gid'])
+            retained = retained_paths(current, history)
+            temporary_index = safe(project, '.workbench-snapshot-retirement.json')
+            for target in read_json(temporary_index, []):
+                if target not in retained and target.startswith('/' + project.relative_to(root).as_posix() + '/'):
+                    safe(root, target).unlink(missing_ok=True)
+            temporary_index.unlink(missing_ok=True)
+            for record in question_records(root, project_id):
+                if not record.get('expiredAt'):
+                    for file in question_attached_files(record):
+                        if file.get('storage') != 'question':
+                            retained.add('/' + project.relative_to(root).as_posix() + '/.workbench-attachments/' + file['owner'] + '/' + file['sha256'])
+            attachments = safe(project, '.workbench-attachments')
+            for owner in attachments.iterdir() if attachments.is_dir() else []:
+                if owner.is_symlink() or not owner.is_dir():
+                    continue
+                for file in owner.iterdir():
+                    if file.is_file() and not file.is_symlink() and re.fullmatch(r'[a-f0-9]{64}', file.name) and '/' + file.relative_to(root).as_posix() not in retained:
+                        remove_orphan(file)
+
+    if removed_ids:
+        uploads = read_json(uploads_file, {})
+        remaining = {key: value for key, value in uploads.items() if value.get('id') not in removed_ids}
+        if uploads != remaining:
+            atom(uploads_file, remaining)
+    blobs = safe(root, '.workbench/admin/account-files')
+    for owner in blobs.iterdir() if blobs.is_dir() else []:
+        if owner.is_symlink() or not owner.is_dir() or not re.fullmatch(r'[a-f0-9]{64}', owner.name):
+            continue
+        referenced = set(referenced_ids(accounts.get(owner.name, {}).get('records', {})))
+        for file in owner.iterdir():
+            if file.is_file() and not file.is_symlink() and re.fullmatch(r'[a-f0-9]{64}', file.name) and file.name not in referenced:
+                remove_orphan(file)
+    if unreferenced != previous:
+        atom(orphan_file, unreferenced)
+
+
+def run_retention(root, state, stamp, defer_files=False):
+    moment = retention_time(stamp)
+    if not moment:
+        raise ValueError('清理时间无效')
+    start_file = safe(root, '.workbench/admin/retention-start.json')
+    if not start_file.exists():
+        atom(start_file, {'startedAt': stamp})
+    started = read_json(start_file)['startedAt']
+    purged_projects = set()
+    failures = []
+    for group in state['groups'].values():
+        if not group.get('deletedAt'):
+            continue
+        if not group.get('purgedAt'):
+            due = retention_time(tg_recycle_deadline(root, group))
+            if group.get('purgeStartedAt') or due and moment >= due:
+                try:
+                    revision = tg_describe(root, state, group)['revision']
+                    tg_handle(root, state, None, {'action': 'purge', 'group': group['name'], 'revision': revision}, system=True, defer_files=defer_files)
+                except (OSError, ValueError) as error:
+                    failures.append(error)
+        if group.get('purgedAt'):
+            purged_projects.update(group.get('purgeProjects', []))
+
+    expired = set()
+    base = safe(root, '.workbench/admin/questions')
+    if base.is_dir():
+        project_ids = {item.stem if item.suffix == '.json' else item.name for item in base.iterdir()
+                       if not item.is_symlink() and (item.is_dir() or item.is_file() and item.suffix == '.json')}
+        for project_id in sorted(project_ids):
+            if not re.fullmatch(r'project_[a-f0-9]{32}', project_id):
+                continue
+            question_root = question_directory(root, project_id)
+            for record in question_records(root, project_id):
+                current = advance_question(root, record, stamp, started)
+                if current.get('expiredAt'):
+                    expired.add((project_id, current['id']))
+                    directory = question_directory(root, project_id, current['id'])
+                    tg_remove_tree(root, directory, defer_files)
+            for folder in question_root.iterdir() if question_root.is_dir() else []:
+                if folder.is_symlink() or not folder.is_dir() or not re.fullmatch(r'[a-f0-9-]{36}', folder.name):
+                    continue
+                record = read_json(folder / 'record.json', {})
+                used = {(file['owner'], file['sha256']) for file in question_attached_files(record)} if record else set()
+                files = folder / 'files'
+                for owner in files.iterdir() if files.is_dir() and not files.is_symlink() else []:
+                    if owner.is_symlink() or not owner.is_dir():
+                        continue
+                    for item in owner.iterdir():
+                        if (owner.name, item.name) not in used and item.is_file() and not item.is_symlink() and moment.timestamp() - item.stat().st_mtime >= 7 * 86400:
+                            item.unlink(missing_ok=True)
+                    if not any(owner.iterdir()):
+                        owner.rmdir()
+                if files.is_dir() and not files.is_symlink() and not any(files.iterdir()):
+                    files.rmdir()
+                if not any(folder.iterdir()):
+                    folder.rmdir()
+
+    stages = safe(root, '.workbench/admin/assignment-stage')
+    if stages.is_dir():
+        for base_dir, _, filenames in os.walk(stages, followlinks=False):
+            for name in filenames:
+                file = pathlib.Path(base_dir) / name
+                if file.is_symlink() or not file.is_file() or not re.fullmatch(r'(?:[a-f0-9-]{36}|[a-f0-9]{64})(?:\.json)?', name):
+                    continue
+                if moment.timestamp() - file.stat().st_mtime >= 7 * 86400:
+                    file.unlink(missing_ok=True)
+    cleanup_transfers(root, state, moment, expired, purged_projects)
+    policy = read_json(safe(root, '.workbench/admin/retention-policy.json'), {})
+    cleanup_project_copies(root, state, moment, policy)
+    if failures:
+        raise failures[0]
+
+
+def drain_retention_trash(root, limit=16):
+    pending = safe(root, '.workbench/admin/retention-trash')
+    if not pending.is_dir():
+        return
+    errors = []
+    for item in list(pending.iterdir())[:limit]:
+        if item.is_dir() and not item.is_symlink() and re.fullmatch(r'[a-f0-9]{32}', item.name):
+            try:
+                shutil.rmtree(item)
+            except OSError as error:
+                errors.append(str(error))
+    if errors:
+        raise OSError('; '.join(errors))
+
+
+def retention_preview(root, state, stamp):
+    start = read_json(safe(root, '.workbench/admin/retention-start.json'), {'startedAt': stamp})['startedAt']
+    now_time, start_time = retention_time(stamp), retention_time(start)
+    if not now_time or not start_time:
+        raise ValueError('清理时间无效')
+    recycled = []
+    for group in state['groups'].values():
+        if group.get('deletedAt') and not group.get('purgedAt'):
+            entry = tg_describe(root, state, group)
+            deadline = entry['purgeAt'] or retention_deadline(max(retention_time(group['deletedAt']), start_time).isoformat())
+            recycled.append(dict(id=entry['id'], label=entry['label'], path=group['recyclePath'], bytes=entry['bytes'], purgeAt=deadline))
+    questions = []
+    base = safe(root, '.workbench/admin/questions')
+    projects = {item.stem if item.suffix == '.json' else item.name for item in base.iterdir()
+                if not item.is_symlink()} if base.is_dir() else set()
+    for project in sorted(projects):
+        if not re.fullmatch(r'project_[a-f0-9]{32}', project):
+            continue
+        for record in question_records(root, project, migrate=False):
+            if record.get('expiredAt'):
+                continue
+            folder = question_directory(root, project, record['id'])
+            size = sum(item.stat().st_size for item in folder.rglob('*') if item.is_file() and not item.is_symlink()) if folder.exists() else len(json.dumps(record, ensure_ascii=False).encode())
+            close_at = record.get('closedAt') or retention_deadline(question_progress(record))
+            if not close_at:
+                continue
+            grace = max(retention_time(close_at), start_time if record.get('closedAt') else now_time)
+            questions.append(dict(id=record['id'], projectId=project, path=folder.relative_to(root).as_posix(),
+                                  bytes=size, closeAt=close_at, purgeAt=record.get('purgeAt') or retention_deadline(grace.isoformat())))
+    return dict(checkedAt=stamp, recycledProjects=recycled, questions=questions)
+
+
 def tick(root):
     import pwd
-    import fcntl
     state_file = safe(root, '.workbench/admin/state.json')
     state = read_json(state_file)
     for username, user in state['users'].items():
@@ -1593,15 +2159,10 @@ def tick(root):
             if not re.fullmatch(r'[a-f0-9-]{36}', identifier):
                 continue
             # Serialize with administrator changes; permissions are read again under the lock.
-            lockdir = pathlib.Path('/run/team-agent-admin')
-            lockdir.mkdir(mode=0o700, exist_ok=True)
-            info = lockdir.lstat()
-            if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
-                raise PermissionError('文件操作锁目录必须由 root 独占')
-            with (lockdir / hashlib.sha256(str(root).encode()).hexdigest()).open('a') as lock:
-                fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            with storage_lock(root):
                 receipt = outbox / (identifier + '.json')
                 staging = None
+                request = None
                 try:
                     state = read_json(state_file)
                     user = member(state, username)
@@ -1619,7 +2180,7 @@ def tick(root):
                             raise ValueError('请求 ID 已使用，不允许更换请求内容')
                         continue
                     request = json.loads(raw)
-                    if request.get('op') in ('publish', 'publish_attachment', 'account_file_upload', 'assignment_file_upload') or request.get('replacement'):
+                    if request.get('op') in ('publish', 'publish_attachment', 'account_file_upload', 'assignment_file_upload', 'question_file_upload') or request.get('replacement'):
                         filename = request.get('staging')
                         if not isinstance(filename, str) or not re.fullmatch(r'[a-f0-9-]{36}\.upload', filename):
                             raise ValueError('上传暂存路径无效')
@@ -1637,10 +2198,10 @@ def tick(root):
                                     raise ValueError('上传过大')
                                 output.write(chunk)
                     value = handle(root, state, username, request, staging)
-                    atom(receipt, {'ok': True, 'value': value, 'requestHash': request_hash})
+                    atom(receipt, {'ok': True, 'value': value, 'requestHash': request_hash, 'scope': receipt_scope(request, value)})
                 except Exception as error:
                     if not receipt.exists():
-                        atom(receipt, {'ok': False, 'error': str(error)})
+                        atom(receipt, {'ok': False, 'error': str(error), **({'scope': receipt_scope(request, None)} if isinstance(request, dict) else {})})
                 finally:
                     if receipt.exists():
                         os.chown(receipt, 0, 0)
@@ -1651,12 +2212,33 @@ def tick(root):
                         staging.unlink(missing_ok=True)
 
 if __name__ == '__main__':
+    from concurrent.futures import ThreadPoolExecutor
+
     if sys.platform != 'linux' or os.geteuid() != 0:
         raise PermissionError('文件操作器必须由 Linux root 运行')
     root = pathlib.Path(sys.argv[1]).resolve(strict=True)
+    if sys.argv[2:] == ['--retention-preview']:
+        print(json.dumps(retention_preview(root, read_json(safe(root, '.workbench/admin/state.json')), now()), ensure_ascii=False))
+        sys.exit(0)
+    if sys.argv[2:]:
+        raise ValueError('不支持的文件操作器启动参数')
+    next_retention = 0.0
+    deletion = ThreadPoolExecutor(max_workers=1)
+    deletions = None
     while True:
         try:
             tick(root)
+            if time.monotonic() >= next_retention:
+                next_retention = time.monotonic() + 300
+                try:
+                    with storage_lock(root):
+                        run_retention(root, read_json(safe(root, '.workbench/admin/state.json')), now(), defer_files=True)
+                finally:
+                    if deletions and deletions.done():
+                        finished_deletions, deletions = deletions, None
+                        finished_deletions.result()
+                    if deletions is None:
+                        deletions = deletion.submit(drain_retention_trash, root)
         except Exception as error:
             print(str(error), file=sys.stderr, flush=True)
         time.sleep(0.5)

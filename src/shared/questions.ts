@@ -8,6 +8,7 @@ export const questionFileSchema = z.object({
   sha256: z.string().regex(/^[a-f0-9]{64}$/),
   size: z.number().int().min(0).max(2 * 1024 ** 3),
   owner: accountNameSchema,
+  storage: z.literal('question').optional(),
 });
 export type QuestionFile = z.infer<typeof questionFileSchema>;
 const questionFilesSchema = z.array(questionFileSchema).max(30).refine(files => new Set(files.map(file => `${file.sha256}\0${file.name}`)).size === files.length, '附件不能重复');
@@ -26,8 +27,10 @@ export interface QuestionRecipient extends QuestionMember {
 export interface TeamQuestion {
   id: string; projectId: string; author: string; authorName: string; sessionId: string;
   title: string; body: string; context: string; files?: QuestionFile[]; createdAt: string; updatedAt: string; revision: number; activityRevision: number;
-  closedAt?: string; followUps?: QuestionFollowUp[]; recipients: QuestionRecipient[]; recipientCount: number;
+  closeAt?: string; closedAt?: string; closeReason?: 'inactive' | 'manual'; purgeAt?: string; expiredAt?: string;
+  followUps?: QuestionFollowUp[]; recipients: QuestionRecipient[]; recipientCount: number;
 }
+export type QuestionList = { cursor: string; unchanged: true } | { cursor: string; items: TeamQuestion[]; delta?: true; removedIds?: string[] };
 const uuid = z.string().uuid();
 export const questionCommandSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('create'), id: uuid, sessionId: uuid, title: z.string().trim().min(1).max(200), body: z.string().trim().max(12000).default(''), context: z.string().max(24000).default(''), files: questionFilesSchema.optional(), recipients: z.array(z.string().min(1).max(160)).min(1).max(50).refine(a => new Set(a).size === a.length) }),

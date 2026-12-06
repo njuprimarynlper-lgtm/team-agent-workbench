@@ -3,6 +3,7 @@
 Windows mocks ownership/chmod only. It is not a substitute for the Linux case.
 """
 import copy
+import datetime
 import importlib.util
 import json
 import os
@@ -137,6 +138,145 @@ class ContentRules(unittest.TestCase):
 
     def publish(self, actor='bob', name='result.zip', kind='contribution'):
         return self.call(actor, op='publish', target='/projects/relation/实体抽取/submissions/' + actor + '/' + name, sha256=content.digest(self.incoming), metadata={'title': '方案结论', 'description': '已验证内容', 'kind': kind})
+
+    def test_question_attachment_lifecycle_with_incremental_sync_and_real_deletion(self):
+        created = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
+        def at(day):
+            return (created + datetime.timedelta(days=day)).isoformat()
+        question_id, answer_id = str(uuid.uuid4()), str(uuid.uuid4())
+        sha = content.digest(self.incoming)
+        self.state['users']['bob']['uid'] = 1201
+        command = dict(kind='create', id=question_id, sessionId=str(uuid.uuid4()), title='temporary question',
+                       body='sensitive question text', recipients=['bob'])
+        with patch.object(content, 'now', return_value=at(0)):
+            uploaded = self.call('alice', op='question_file_upload', questionId=question_id, sha256=sha)
+            file = dict(uploaded, name='evidence.bin', owner='alice')
+            question = self.call('alice', op='question', command=dict(command, files=[file]))
+        self.assertEqual(question['files'], [file])
+        with patch.object(content, 'now', return_value=at(0)):
+            with self.assertRaises(PermissionError):
+                self.call('carol', op='question_file_download', questionId=question_id, sha256=sha, name='evidence.bin')
+            out = self.call('bob', op='question_file_download', questionId=question_id, sha256=sha, name='evidence.bin')
+        outbox = self.root / '.workbench/outbox/bob'
+        download = outbox / (sha + '-' + out['downloadId'] + '.file')
+        self.assertEqual(download.read_bytes(), self.incoming.read_bytes())
+        first = self.call('bob', op='question', syncVersion=1)
+        self.assertTrue(self.call('bob', op='question', syncVersion=1, cursor=first['cursor'])['unchanged'])
+        with patch.object(content, 'now', return_value=at(9)):
+            uploaded_reply = self.call('bob', op='question_file_upload', questionId=question_id, sha256=sha)
+            answer = self.call('bob', op='question', command=dict(kind='answer', id=question_id, answerId=answer_id, body='progress', files=[dict(uploaded_reply, name='answer.bin', owner='bob')]))
+        delta = self.call('bob', op='question', syncVersion=1, cursor=first['cursor'], known={question_id: question['revision']})
+        self.assertTrue(delta['delta'])
+        self.assertEqual(delta['items'][0]['recipients'][0]['answers'][0]['files'][0]['name'], 'answer.bin')
+        folder = content.question_directory(self.root, self.project, question_id)
+        sentinel = self.root / 'protected.txt'
+        sentinel.write_text('keep')
+        content.run_retention(self.root, self.state, at(18.999))
+        self.assertNotIn('closedAt', self.call('alice', op='question')[0])
+        content.run_retention(self.root, self.state, at(19))
+        closed = self.call('alice', op='question')[0]
+        self.assertEqual(closed['closedAt'], at(19))
+        self.assertEqual(closed['purgeAt'], at(29))
+        content.run_retention(self.root, self.state, at(28.999))
+        self.assertTrue(folder.is_dir())
+        late_receipt = outbox / (str(uuid.uuid4()) + '.json')
+        content.atom(late_receipt, dict(value=answer, requestHash='old write'))
+        download_receipt = outbox / (str(uuid.uuid4()) + '.json')
+        content.atom(download_receipt, dict(value=out, scope=dict(kind='read', projectId=self.project, questionId=question_id)))
+        content.run_retention(self.root, self.state, at(29), defer_files=True)
+        self.assertFalse(folder.exists())
+        self.assertFalse(download.exists())
+        self.assertFalse(download_receipt.exists())
+        self.assertEqual(sentinel.read_text(), 'keep')
+        self.assertNotIn('value', content.read_json(late_receipt))
+        marker = self.call('bob', op='question')[0]
+        self.assertEqual(marker['expiredAt'], at(29))
+        self.assertEqual((marker['body'], marker['recipients']), ('', []))
+        with self.assertRaisesRegex(ValueError, '过期'):
+            self.call('alice', op='question', command=command)
+        queue = self.root / '.workbench/admin/retention-trash'
+        self.assertEqual(len(list(queue.iterdir())), 1)
+        content.drain_retention_trash(self.root)
+        self.assertEqual(list(queue.iterdir()), [])
+        content.run_retention(self.root, self.state, at(30))
+        self.assertFalse(folder.exists())
+
+    def test_legacy_closed_question_receives_full_rollout_grace(self):
+        stamp = '2026-02-01T12:00:00+00:00'
+        old = '2026-01-01T12:00:00+00:00'
+        question_id = str(uuid.uuid4())
+        legacy = content.question_directory(self.root, self.project).with_suffix('.json')
+        command = dict(kind='create', id=question_id, sessionId=str(uuid.uuid4()), title='legacy', recipients=['bob'])
+        with patch.object(content, 'now', return_value=old):
+            self.call('alice', op='question', command=command)
+            record = self.call('alice', op='question', command=dict(kind='close', id=question_id))
+        record.pop('purgeAt')
+        folder = content.question_directory(self.root, self.project, question_id)
+        (folder / 'record.json').unlink()
+        folder.rmdir()
+        content.atom(legacy, [record])
+        preview = content.retention_preview(self.root, self.state, stamp)
+        self.assertEqual(preview['questions'][0]['purgeAt'], '2026-02-11T12:00:00+00:00')
+        self.assertTrue(legacy.is_file())
+        self.assertFalse(folder.exists())
+        self.assertFalse((self.root / '.workbench/admin/retention-start.json').exists())
+        content.run_retention(self.root, self.state, stamp)
+        self.assertFalse(legacy.exists())
+        self.assertEqual(self.call('alice', op='question')[0]['purgeAt'], '2026-02-11T12:00:00+00:00')
+        self.assertTrue(folder.exists())
+
+    def test_automatic_snapshot_cleanup_preserves_task_references_manual_files_and_other_projects(self):
+        prefix = '/projects/relation/实体抽取/trajectories/bob/'
+        stamp = '2026-01-01T12:00:00+00:00'
+        def publish(name, automatic):
+            with patch.object(content, 'now', return_value=stamp):
+                return self.call('bob', op='publish', target=prefix + name, sha256=content.digest(self.incoming),
+                                 metadata=dict(title=name, kind='trajectory', sourceSessionId='session', automaticSnapshot=automatic))
+        disposable = publish('disposable.zip', True)
+        evidence = publish('evidence.zip', True)
+        manual = publish('manual.zip', False)
+        task_file = self.root / '.workbench/admin/assignments' / (self.project + '.json')
+        content.atom(task_file, [{'references': [{'id': evidence['id']}]}])
+        other = self.root / 'other.zip'
+        other.write_bytes(b'foreign')
+        content.run_retention(self.root, self.state, '2026-02-01T12:00:00+00:00')
+        self.assertFalse((self.root / disposable['path'].lstrip('/')).exists())
+        for entry in (evidence, manual):
+            self.assertTrue((self.root / entry['path'].lstrip('/')).is_file())
+        self.assertTrue(other.is_file())
+
+    def test_recycle_deadline_preserves_other_project_and_retries_partial_deletion(self):
+        start, deadline = '2026-01-01T12:00:00+00:00', '2026-01-11T12:00:00+00:00'
+        before = '2026-01-11T11:59:59+00:00'
+        group = self.state['groups']['relation']
+        group.update(name='relation', label='Relation', adminGroup='relation_admin', adminGid=101,
+                     deletedAt=start, purgeAt=deadline, recyclePath='/.workbench/admin/group-trash/relation')
+        destination = self.root / group['recyclePath'].lstrip('/')
+        destination.parent.mkdir()
+        (self.root / 'projects/relation').rename(destination)
+        assignments = self.root / '.workbench/admin/assignments' / (self.project + '.json')
+        content.atom(assignments, [{'assignee': 'bob'}])
+        other_project = self.root / 'projects/ocr/sentinel.txt'
+        other_project.write_text('keep', encoding='utf-8')
+        mock_grp = Mock()
+        mock_grp.getgrnam.side_effect = KeyError('offline fixture')
+        content.run_retention(self.root, self.state, before)
+        self.assertTrue(destination.exists())
+        self.assertTrue(assignments.exists())
+        original_cleanup = content.tg_purge_records
+        with patch.object(content, 'tg_save'), patch.object(content, 'tg_set_member'), patch.dict(sys.modules, {'grp': mock_grp}), patch.object(content, 'tg_now', return_value=deadline):
+            with patch.object(content, 'tg_purge_records', side_effect=OSError('injected interruption')):
+                with self.assertRaisesRegex(OSError, 'interruption'):
+                    content.run_retention(self.root, self.state, deadline)
+            self.assertEqual(group['purgeStartedAt'], deadline)
+            self.assertEqual(group['purgeProjects'], [self.project])
+            self.assertTrue(destination.exists())
+            with patch.object(content, 'tg_purge_records', wraps=original_cleanup):
+                content.run_retention(self.root, self.state, deadline)
+        self.assertFalse(destination.exists())
+        self.assertFalse(assignments.exists())
+        self.assertTrue(other_project.exists())
+        self.assertEqual(group['purgedAt'], deadline)
 
     def test_title_only_help_requests_keep_title_required_and_content_optional(self):
         for body in (None, '', ' \n '):

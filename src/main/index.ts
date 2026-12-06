@@ -484,10 +484,10 @@ async function dispatch(action: string, raw: unknown, owner: BrowserWindow, pref
     case 'question.file.download': {
       const p = z.object({ projectId: z.string(), id, sha256: z.string().regex(/^[a-f0-9]{64}$/), name: z.string().min(1).max(240) }).parse(raw);
       const located = workbench.questions.locateFile(p.projectId, p.id, p.sha256, p.name);
-      if (action === 'question.file.preview') return workbench.remote.preview(located.binding, located.path, located.file.name);
+      if (action === 'question.file.preview') return workbench.remote.questionPreview(located.binding, p.id, located.file);
       const selected = await dialog.showSaveDialog(owner, { defaultPath: safeFilename(located.file.name) }); if (!selected.filePath) return false;
       const temporary = path.join(workbench.store.root, 'downloads', randomUUID(), safeFilename(located.file.name));
-      try { await workbench.remote.download(located.binding, located.path, temporary, () => {}, { sha256: located.file.sha256, size: located.file.size }); await fs.copyFile(temporary, selected.filePath); }
+      try { await workbench.remote.questionDownload(located.binding, p.id, located.file, temporary); await fs.copyFile(temporary, selected.filePath); }
       finally { await fs.unlink(temporary).catch(() => {}); }
       notice('附件已下载'); return true;
     }

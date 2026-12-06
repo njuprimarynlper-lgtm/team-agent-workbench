@@ -4042,8 +4042,8 @@ export class Workbench {
     await this.eventWrites.get(id);
     const traceSnapshot = await logsFor(this.store.root).traceSnapshot(this.store.sessionDir(id));
     const trajectoryHash = await traceHistoryDigest(frozen, this.store.sessionDir(id), traceSnapshot);
-    const prior = this.store.transfers.find(t => t.sessionId === id && t.kind === 'history' && t.trajectoryHash === trajectoryHash);
-    if (prior) { if (prior.status === 'error' && !automatic) await this.queue.retry(prior.id); await this.uploadSessionFiles(s); return prior; }
+    const prior = this.store.transfers.find(t => t.sessionId === id && t.kind === 'history' && t.trajectoryHash === trajectoryHash && (automatic || !t.metadata?.automaticSnapshot));
+    if (prior) { if (prior.status === 'error' && !automatic) await this.queue.retry(prior.id); await this.uploadSessionFiles(s, automatic); return prior; }
     const remaining = (this.store.settings.autoUploadMinutes || 15) * 60000 - (Date.now() - Date.parse(s.lastTrajectoryQueuedAt || ''));
     if (automatic && remaining > 0) {
       if (!this.trajectoryTimers.has(id)) this.trajectoryTimers.set(id, setTimeout(() => {
@@ -4054,21 +4054,21 @@ export class Workbench {
     }
     clearTimeout(this.trajectoryTimers.get(id)); this.trajectoryTimers.delete(id);
     const zip = await packageHistory(frozen, this.store.sessionDir(id), this.store.root, undefined, traceSnapshot);
-    const transfer = await this.queue.enqueue(zip, s.binding, s.binding.project.historyPath, 'history', id, { kind: 'trajectory', title: s.title + ' · 轨迹', description: '对话与工具事件快照；不包含厂商隐藏推理。', sourceSessionId: id, sourceSessionTitle: s.title }, trajectoryHash);
+    const transfer = await this.queue.enqueue(zip, s.binding, s.binding.project.historyPath, 'history', id, { kind: 'trajectory', ...(automatic ? { automaticSnapshot: true } : {}), title: s.title + ' · 轨迹', description: '对话与工具事件快照；不包含厂商隐藏推理。', sourceSessionId: id, sourceSessionTitle: s.title }, trajectoryHash);
     s.lastTrajectoryQueuedAt = transfer.createdAt; await this.store.save(); this.broadcast();
-    await this.uploadSessionFiles(s);
+    await this.uploadSessionFiles(s, automatic);
     return transfer;
   }
-  private async uploadSessionFiles(session: AgentSession) {
+  private async uploadSessionFiles(session: AgentSession, automatic: boolean) {
     if (!session.binding) return;
-    const known = new Set(this.store.transfers.filter(item => item.sessionId === session.id && item.kind === 'upload' && item.sha256 && item.status !== 'error').map(item => item.sha256));
+    const known = new Set(this.store.transfers.filter(item => item.sessionId === session.id && item.kind === 'upload' && item.sha256 && item.status !== 'error' && (automatic || !item.metadata?.automaticSnapshot)).map(item => item.sha256));
     for (const file of await listSessionFiles(session)) {
       try {
         const sha = await hashFile(file.path);
         if (known.has(sha)) continue;
         known.add(sha);
         const frozen = await freezeFile(file.path, path.join(this.store.root, 'uploads', randomUUID()));
-        await this.queue.enqueue(frozen.localPath, session.binding, session.binding.project.historyPath, 'upload', session.id, { kind: 'file', title: frozen.name.slice(0, 200), description: `会话文件 · ${session.title}`.slice(0, 2000), sourceSessionId: session.id, sourceSessionTitle: session.title, submission: submissionRecord(session.binding, [{ kind: 'session', id: session.id, title: session.title }]) });
+        await this.queue.enqueue(frozen.localPath, session.binding, session.binding.project.historyPath, 'upload', session.id, { kind: 'file', ...(automatic ? { automaticSnapshot: true } : {}), title: frozen.name.slice(0, 200), description: `会话文件 · ${session.title}`.slice(0, 2000), sourceSessionId: session.id, sourceSessionTitle: session.title, submission: submissionRecord(session.binding, [{ kind: 'session', id: session.id, title: session.title }]) });
       } catch (error: any) { this.notice(`会话文件未上传：${file.name}，${error.message}`); }
     }
   }

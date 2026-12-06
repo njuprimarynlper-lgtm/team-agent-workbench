@@ -33,12 +33,12 @@ function QuestionFileList({ projectId, questionId, files }: { projectId: string;
 }
 
 const empty: QuestionInbox = { items: [], jobs: [], read: {} };
-export const questionUnread = (q: TeamQuestion, inbox: QuestionInbox) => (inbox.read[q.id] || 0) < q.activityRevision;
+export const questionUnread = (q: TeamQuestion, inbox: QuestionInbox) => !q.expiredAt && (inbox.read[q.id] || 0) < q.activityRevision;
 const time = (value: string) => new Date(value).toLocaleString('zh-CN');
 export function QuestionCard({ question: q, unread, open }: { question: TeamQuestion; unread: boolean; open: () => void }) {
   return <button className={'team-question-card' + (unread ? ' unread' : '')} onClick={open}>
-    <span className="row"><b>{q.title}</b><span className="spacer"/><span className={'badge' + (q.closedAt ? ' muted' : '')}>{q.closedAt ? '已关闭' : '开放'}</span></span>
-    <small>{q.authorName} 求助 · {q.recipients.filter(r => r.answers.length).length}/{q.recipients.length === q.recipientCount ? q.recipientCount : 1} 人已回复{unread ? ' · 有新动态' : ''}</small>
+    <span className="row"><b>{q.title}</b><span className="spacer"/><span className={'badge' + (q.closedAt ? ' muted' : '')}>{q.expiredAt ? '已过期' : q.closedAt ? '已关闭' : '开放'}</span></span>
+    {q.expiredAt ? <small>记录和附件已清理</small> : <small>{q.authorName} 求助 · {q.recipients.filter(r => r.answers.length).length}/{q.recipients.length === q.recipientCount ? q.recipientCount : 1} 人已回复{unread ? ' · 有新动态' : ''}</small>}
   </button>;
 }
 export function QuestionFeed({ inbox = empty, projects, open }: { inbox?: QuestionInbox; projects: Project[]; open: (id: string) => void }) {
@@ -238,11 +238,15 @@ export function QuestionDetail({ question: q, inbox, username, sessions, session
       return { username: r.username, peerName, thread, composer };
     });
   const docked = lanes.some(lane => lane.composer);
+  if (q.expiredAt) return <section className="team-question-detail">
+    {onBack && <button type="button" className="text-button" onClick={onBack}>返回</button>}
+    <p className="callout">此求助已过期，记录和附件已清理。</p>
+  </section>;
   return <section className="team-question-detail">
     <div className="team-question-detail-scroll">
       {onBack && <button className="text-button" onClick={onBack}>返回求助列表</button>}
       <div className="row"><h3>{q.title}</h3><span className="spacer"/><span className="badge">{q.closedAt ? '已关闭' : '开放'}</span></div><p className="muted small">{q.authorName} · {time(q.createdAt)}</p><QuestionBody text={q.body}/><QuestionFileList projectId={q.projectId} questionId={q.id} files={q.files}/>{q.context && <details><summary>补充资料</summary><QuestionBody text={q.context}/></details>}
-      {q.closedAt && <p className="callout">求助已于 {time(q.closedAt)} 结束，不再接收答复。已关联的 Session 保留，需要结束时请在 Session 中手动关闭。</p>}
+      {q.closedAt ? <p className="callout">{q.closeReason === 'inactive' ? '连续 10 天无进展，求助已自动关闭。' : '求助已关闭。'}{q.purgeAt ? `记录和附件将于 ${time(q.purgeAt)} 清理，请及时保存。` : `关闭时间 ${time(q.closedAt)}。`}关联的工作会话可继续使用，需要结束时请在会话中手动关闭。</p> : q.closeAt && <p className="muted small">若没有新进展，将于 {time(q.closeAt)} 自动关闭。</p>}
       {author && <p className="muted small">{q.recipients.filter(r => r.answers.length).length}/{q.recipientCount} 人已回复 · 每人一条对话</p>}
       {lanes.map(lane => lane.thread)}
     </div>

@@ -29,7 +29,7 @@ export class Questions {
   private autoRunning = false;
   private stopped = false;
   private syncFailures = new Map<string, Map<string, UserFailure>>();
-  private syncedProjects = new Map<string, { profile: ConnectionProfile; projects: Map<string, string> }>();
+  private syncedProjects = new Map<string, { profile: ConnectionProfile; projects: Map<string, string>; cursors: Map<string, string> }>();
   projectSyncedAt(projectId: string) { const owner = this.owner(), state = owner && this.syncedProjects.get(owner); return state && state.profile === this.remote.profile ? state.projects.get(projectId) : undefined; }
   projectSyncFailure(projectId: string) { const owner = this.owner(); return owner && this.syncedProjects.get(owner)?.profile === this.remote.profile ? this.syncFailures.get(owner)?.get(projectId) : undefined; }
   constructor(private store: Store, private remote: SharedFiles, private hooks: {
@@ -124,7 +124,7 @@ export class Questions {
     if (file) await fs.rm(file.localPath, { force: true });
     return true;
   }
-  private async published(projectId: string, fileIds: string[]) {
+  private async published(projectId: string, questionId: string, fileIds: string[]) {
     const ids = z.array(z.string().uuid()).max(30).parse(fileIds);
     if (new Set(ids).size !== ids.length) throw new Error('附件不能重复选择');
     if (!ids.length) return [] as QuestionFile[];
@@ -132,9 +132,9 @@ export class Questions {
     for (const id of ids) {
       const staged = this.staged.get(id);
       if (!staged) throw new Error('附件已不存在，请重新选择');
-      const stored = await this.remote.uploadAttachment(binding, staged.localPath, staged.sha256, () => {});
+      const stored = await this.remote.questionUpload(binding, questionId, staged.sha256, staged.localPath);
       if (stored.sha256 !== staged.sha256 || stored.size !== staged.size) throw new Error('附件上传回执与本地快照不一致');
-      files.push({ name: staged.name, sha256: staged.sha256, size: staged.size, owner: binding.username });
+      files.push({ name: staged.name, sha256: staged.sha256, size: staged.size, owner: binding.username, ...(stored.storage ? { storage: stored.storage } : {}) });
     }
     return files;
   }
@@ -163,11 +163,12 @@ export class Questions {
   }
   private async captureTurnFiles(session: AgentSession, job: QuestionJob) {
     const ids = await this.stageTurnFiles(session, job.outputSnapshot);
-    try { return await this.published(job.projectId, ids); }
+    try { return await this.published(job.projectId, job.questionId, ids); }
     finally { for (const id of ids) await this.unstage(id); }
   }
   locateFile(projectId: string, id: string, sha256: string, name: string) {
     const question = this.inbox()?.items.find(item => item.id === id && item.projectId === projectId);
+    if (question?.expiredAt) throw new Error('此求助已过期，记录和附件已清理');
     const file = [...(question?.files || []), ...(question?.followUps || []).flatMap(item => item.files || []), ...(question?.recipients || []).flatMap(recipient => recipient.answers.flatMap(answer => answer.files || []))].find(item => item.sha256 === sha256 && item.name === name);
     if (!question || !file) throw new Error('附件不存在或无权访问');
     const binding = this.remote.binding(projectId);
@@ -193,9 +194,9 @@ export class Questions {
     if (!session.binding || session.closedAt || session.purpose !== 'work') throw new Error('请选择当前项目中打开的工作 Session');
     const source = { ...(raw as object) } as Record<string, unknown>;
     delete source.files; delete source.fileIds; delete source.kind;
-    questionCommandSchema.parse({ ...source, kind: 'create', sessionId });
+    const command = questionCommandSchema.parse({ ...source, kind: 'create', sessionId });
     const fileIds = z.array(z.string().uuid()).max(30).parse((raw as { fileIds?: string[] } | null)?.fileIds || []);
-    const files = await this.published(session.binding.project.id, fileIds);
+    const files = await this.published(session.binding.project.id, command.id, fileIds);
     const question = await this.request(session.binding.project.id, questionCommandSchema.parse({ ...source, kind: 'create', sessionId, ...(files.length ? { files } : {}) }));
     for (const id of fileIds) await this.unstage(id);
     return question;
@@ -203,7 +204,7 @@ export class Questions {
   async closeQuestion(projectId: string, id: string) { return this.request(projectId, { kind: 'close', id }); }
   async follow(projectId: string, id: string, followId: string, body: string, target?: string, fileIds: string[] = []) {
     questionCommandSchema.parse({ kind: 'follow', id, followId, body, ...(target ? { target } : {}) });
-    const files = await this.published(projectId, fileIds);
+    const files = await this.published(projectId, id, fileIds);
     const question = await this.request(projectId, { kind: 'follow', id, followId, body, ...(target ? { target } : {}), ...(files.length ? { files } : {}) });
     for (const fileId of fileIds) await this.unstage(fileId);
     return question;
@@ -325,7 +326,7 @@ export class Questions {
       const target = path.join(this.store.sessionDir(session.id), 'question-files', file.sha256, safeFilename(file.name));
       let ready = false;
       try { ready = await hashFile(target) === file.sha256; } catch { ready = false; }
-      if (!ready) await this.remote.download(binding, attachmentPath({ ...binding, username: file.owner }, file.sha256), target, () => {}, { sha256: file.sha256, size: file.size });
+      if (!ready) await this.remote.questionDownload(binding, q.id, file, target);
       if (!valid()) return added;
       session.sources.push({ id: randomUUID(), name: file.name, localPath: target, sourcePath, sha256: file.sha256, size: file.size, fetchedAt: new Date().toISOString() });
       added = true;
@@ -362,13 +363,15 @@ export class Questions {
       const failures = this.syncFailures.get(owner) || new Map<string, UserFailure>();
       this.syncFailures.set(owner, failures);
       let synced = this.syncedProjects.get(owner);
-      if (synced?.profile !== profile) { synced = { profile, projects: new Map() }; this.syncedProjects.set(owner, synced); failures.clear(); }
+      if (synced?.profile !== profile) { synced = { profile, projects: new Map(), cursors: new Map() }; this.syncedProjects.set(owner, synced); failures.clear(); }
       const failedProjects = new Set<string>();
       for (const project of profile.projects) {
         if (!this.remote.projectConnected(project.id)) continue;
         const before = new Map(inbox.items.filter(q => q.projectId === project.id).map(q => [q.id, q]));
-        let questions: TeamQuestion[];
-        try { questions = await this.remote.questionRequest(this.remote.binding(project.id)) as TeamQuestion[]; }
+        let result: Awaited<ReturnType<SharedFiles['questionList']>>;
+        const cursor = synced.cursors.get(project.id);
+        try { result = await this.remote.questionList(this.remote.binding(project.id), cursor,
+          cursor && before.size <= 10000 ? Object.fromEntries([...before].map(([id, question]) => [id, question.revision])) : undefined); }
         catch (error) {
           if (owner !== this.owner() || this.stopped || this.remote.profile !== profile) return;
           if (!this.remote.projectConnected(project.id)) continue;
@@ -380,16 +383,23 @@ export class Questions {
         if (!this.remote.projectConnected(project.id)) continue;
         failures.delete(project.id);
         synced.projects.set(project.id, new Date().toISOString());
+        if (Array.isArray(result)) synced.cursors.delete(project.id);
+        else synced.cursors.set(project.id, result.cursor);
+        if (!Array.isArray(result) && 'unchanged' in result) continue;
+        const questions = Array.isArray(result) ? result : result.items;
         // Remove records the server no longer permits this account to read.
-        inbox.items = inbox.items.filter(q => q.projectId !== project.id || before.get(q.id) !== q || questions.some(n => n.id === q.id));
+        const removed = !Array.isArray(result) && result.delta ? new Set(result.removedIds) : new Set([...before.keys()].filter(id => !questions.some(q => q.id === id)));
+        inbox.items = inbox.items.filter(q => q.projectId !== project.id || before.get(q.id) !== q || !removed.has(q.id));
         for (const q of questions) this.merge(inbox, q);
       }
       inbox.items = inbox.items.filter(q => profile.projects.some(p => p.id === q.projectId));
+      for (const id of synced.cursors.keys()) if (!profile.projects.some(project => project.id === id)) synced.cursors.delete(id);
       inbox.error = [...failedProjects].map(id => failures.get(id)!.message).join('；') || undefined;
       for (const q of inbox.items) {
         if (!this.remote.projectConnected(q.projectId) || failedProjects.has(q.projectId)) continue;
         if (owner !== this.owner() || this.stopped) return;
         if (q.closedAt) inbox.dialogues = inbox.dialogues?.filter(item => item.questionId !== q.id);
+        if (q.expiredAt) continue;
         const self = q.recipients.find(recipient => recipient.username === profile.username);
         const inDialogue = q.author === profile.username || !!self && (!!self.sessionId || self.answers.length > 0 || self.state !== 'pending');
         let suggested = false;
