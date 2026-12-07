@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { gzipSync, zstdCompressSync, zstdDecompressSync } from 'node:zlib';
-import { CodexRequestGuard, codexCompactionThreshold, codexGuardCompactionRequired, codexRequestBudget, createCodexRequestGuard, encodeGuardBody } from '../src/core/codex-request-guard';
+import { zstdCompressSync, zstdDecompressSync } from 'node:zlib';
+import { CodexRequestGuard, codexRequestBudget, createCodexRequestGuard, encodeGuardBody } from '../src/core/codex-request-guard';
+import { guardHistory, replaceGuardHistory, summaryRequest } from '../src/core/codex-guard-history';
 import { guardProxy, guardWindowsProxy } from '../src/core/codex-guard-transport';
-import type { GuardOptions } from '../src/core/codex-request-guard';
 import { settingsSchema } from '../src/core/config';
 import type { AgentRpc } from '../src/core/rpc';
 
@@ -13,7 +16,17 @@ const direct = { HTTP_PROXY: '', HTTPS_PROXY: '', ALL_PROXY: '', http_proxy: '',
 const json = (value: unknown) => Buffer.from(JSON.stringify(value));
 const msg = (role: string, content: any) => ({ type: 'message', role, content });
 const text = (value: string) => [{ type: 'input_text', text: value }];
+const history = () => ({ model: 'test', stream: true, store: false, instructions: 'KEEP_SYSTEM', tools: [{ type: 'function', name: 'inspect', parameters: {} }],
+  input: [msg('developer', text('KEEP_DEVELOPER')), msg('user', text('old question ' + 'a'.repeat(900))), msg('assistant', [{ type: 'output_text', text: 'old answer ' + 'b'.repeat(900) }]), msg('user', text('second question ' + 'c'.repeat(900))), msg('assistant', [{ type: 'output_text', text: 'second answer ' + 'd'.repeat(900) }]), msg('user', text('LATEST_KEEP'))] });
 
+test('summary request disables parallel calls and lowers its own reasoning effort without changing the original turn', () => {
+  const original = { model: 'test', reasoning: { effort: 'high', context: 'all_turns' }, parallel_tool_calls: true };
+  const summary = summaryRequest(original, [msg('user', text('finished'))], 'prior');
+  assert.equal(summary.parallel_tool_calls, false);
+  assert.deepEqual(summary.reasoning, { effort: 'low', context: 'all_turns' });
+  assert.deepEqual(original.reasoning, { effort: 'high', context: 'all_turns' });
+  assert.equal(original.parallel_tool_calls, true);
+});
 async function request(url: string, body: Buffer, headers: http.OutgoingHttpHeaders = {}) {
   return new Promise<{ status: number; body: Buffer; headers: http.IncomingHttpHeaders }>((resolve, reject) => {
     const req = http.request(url, { method: 'POST', headers: { 'content-type': 'application/json', session_id: 'thread-A', authorization: 'Bearer test-A', ...headers } }, res => {
@@ -21,39 +34,36 @@ async function request(url: string, body: Buffer, headers: http.OutgoingHttpHead
     }); req.on('error', reject); req.end(body);
   });
 }
-
-type Received = { bytes: Buffer; headers: http.IncomingHttpHeaders; value: any; url?: string };
-async function fixture(
-  run: (v: { url: string; guard: CodexRequestGuard; received: Received[] }) => Promise<void>,
-  options: Partial<Pick<GuardOptions, 'budget' | 'compression' | 'requireCompactionAtThreshold'>> & { allowOversizedUpstream?: boolean } = {},
-) {
-  const { allowOversizedUpstream, ...guardOptions } = options;
-  const received: Received[] = [];
+async function fixture(run: (v: { url: string; guard: CodexRequestGuard; received: { bytes: Buffer; headers: http.IncomingHttpHeaders; value: any }[]; response: { mode: string; delay: number; overloadRemaining: number }; upstream: string }) => Promise<void>, options: { budget?: number; compression?: boolean } = {}) {
+  const received: { bytes: Buffer; headers: http.IncomingHttpHeaders; value: any }[] = [], response = { mode: 'ok', delay: 0, overloadRemaining: 0 };
   const upstreamServer = http.createServer(async (req, res) => {
-    const chunks: Buffer[] = [];
-    for await (const chunk of req) chunks.push(Buffer.from(chunk));
-    const bytes = Buffer.concat(chunks);
-    const raw = req.headers['content-encoding'] === 'zstd' ? zstdDecompressSync(bytes) : bytes;
-    let value: any;
-    try { value = JSON.parse(raw.toString()); } catch { /* The guard accepts opaque HTTP bodies. */ }
-    received.push({ bytes, headers: req.headers, value, url: req.url });
-    if (!allowOversizedUpstream && bytes.length >= (guardOptions.budget ?? codexRequestBudget)) {
-      res.writeHead(413).end('Strict upload limit');
-      return;
-    }
-    res.writeHead(200, { 'content-type': 'text/event-stream', 'x-test-stream': 'preserved' });
-    res.write('data: ' + JSON.stringify({ type: 'response.completed', response: { usage: { input_tokens: 123 } } }) + '\n\n');
-    res.end('data: [DONE]\n\n');
+    const chunks: Buffer[] = []; for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const bytes = Buffer.concat(chunks), raw = req.headers['content-encoding'] === 'zstd' ? zstdDecompressSync(bytes) : bytes;
+    let value: any; try { value = JSON.parse(raw.toString()); } catch {}
+    received.push({ bytes, headers: req.headers, value });
+    if (bytes.length >= (options.budget ?? codexRequestBudget)) { res.writeHead(413).end('Strict upload limit'); return; }
+    const summary = value?.tools?.length === 0 && value?.tool_choice === 'none';
+    if (summary && response.delay) await new Promise(resolve => setTimeout(resolve, response.delay));
+    if (summary && value.parallel_tool_calls !== false) { res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { type: 'invalid_request_error', code: 'unsupported_value', param: 'parallel_tool_calls' } })); return; }
+    if (summary && response.mode === 'fail') { res.writeHead(500).end('PRIVATE_UPSTREAM_ERROR'); return; }
+    if (summary && response.mode === 'fail-json') { res.writeHead(429, { 'content-type': 'application/json', 'x-request-id': 'req-summary-42' }).end(JSON.stringify({ error: { type: 'rate_limit_error', code: 'rate_limit_exceeded', param: 'input', message: 'PRIVATE_HISTORY_AND_TOKEN' } })); return; }
+    if (summary && response.mode === 'fail-html') { res.writeHead(403, { 'content-type': 'text/html' }).end('<html>PRIVATE_PROXY_PAGE</html>'); return; }
+    if (summary && response.overloadRemaining > 0) { response.overloadRemaining--; res.writeHead(200, { 'content-type': 'text/event-stream' }).end('data: ' + JSON.stringify({ type: 'error', error: { code: 'server_is_overloaded', message: 'PRIVATE_UPSTREAM_DETAILS' } }) + '\n\n'); return; }
+    res.writeHead(200, { ...(response.mode === 'missing-type' ? {} : { 'content-type': 'text/event-stream' }), 'x-test-stream': 'preserved' });
+    const output = summary && response.mode === 'tool' ? [{ type: 'function_call', name: 'bad' }] : [{ type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: summary ? 'History: diagnosed the old attempt; keep constraints and unresolved work.' : 'FINAL' }] }];
+    const terminalFailure = summary && ['incomplete', 'failed-event'].includes(response.mode);
+    const event = { type: terminalFailure ? `response.${response.mode === 'incomplete' ? 'incomplete' : 'failed'}` : 'response.completed', response: {
+      status: terminalFailure ? response.mode === 'incomplete' ? 'incomplete' : 'failed' : 'completed', output,
+      ...(response.mode === 'incomplete' ? { incomplete_details: { reason: 'max_output_tokens' } } : {}),
+      ...(response.mode === 'failed-event' ? { error: { code: 'server_error', message: 'PRIVATE_UPSTREAM_DETAILS' } } : {}),
+      usage: { input_tokens: 123, output_tokens: 9 } } };
+    res.write('data: ' + JSON.stringify(event) + '\n\n'); res.end('data: [DONE]\n\n');
   });
   await new Promise<void>(resolve => upstreamServer.listen(0, '127.0.0.1', resolve));
-  const address = upstreamServer.address() as import('node:net').AddressInfo;
-  const guard = new CodexRequestGuard({ upstream: 'http://127.0.0.1:' + address.port + '/v1', compression: false, env: direct, ...guardOptions });
-  try { await run({ url: (await guard.start()) + '/responses', guard, received }); }
-  finally {
-    await guard.close();
-    upstreamServer.closeAllConnections();
-    await new Promise<void>(resolve => upstreamServer.close(() => resolve()));
-  }
+  const upstream = `http://127.0.0.1:${(upstreamServer.address() as any).port}/v1`;
+  const guard = new CodexRequestGuard({ upstream, compression: options.compression ?? false, budget: options.budget, env: direct });
+  try { const url = await guard.start(); await run({ url: url + '/responses', guard, received, response, upstream }); }
+  finally { await guard.close(); upstreamServer.closeAllConnections(); await new Promise<void>(resolve => upstreamServer.close(() => resolve())); }
 }
 
 test('999,999 bytes pass unchanged; 1,000,000 and 1,000,001 bytes require repair; UTF-8 bytes decide the limit', async () => {
@@ -78,6 +88,54 @@ test('compressed size at the exclusive limit is also rejected', async () => {
   assert.equal((await encodeGuardBody(compressed, 'zstd', true, compressed.length + 1))!.bytes, compressed);
 });
 
+test('only an oversized native compact may replace finished tool results with verified session files', () => fixture(async ({ url, guard, received }) => {
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-receipts-'));
+  const directory = path.join(cwd, '.workbench', 'sessions', 'child', 'tool-results');
+  const detach = guard.registerWorkspace(thread => thread === 'thread-A' ? { id: 'child', cwd } : undefined);
+  const output = 'Process exited with code 7\n' + randomBytes(36_000).toString('base64') + '\nLAST_ERROR';
+  const call = { type: 'function_call', call_id: 'build', name: 'exec_command', arguments: '{"cmd":"build"}' };
+  const result = { type: 'function_call_output', call_id: 'build', output };
+  const body = { model: 'm', input: [msg('user', text('KEEP_CURRENT_TASK')), call, result] };
+  try {
+    const small = { ...body, input: [...body.input.slice(0, 2), { ...result, output: 'Z'.repeat(35000) }] };
+    assert.equal((await request(url + '/compact', json(small))).status, 200);
+    assert.deepEqual(received.at(-1)!.value, small);
+    assert.equal((await request(url, json(body))).status, 400);
+    assert.equal((await request(url + '/compact', json(body), { session_id: 'parent' })).status, 400);
+    const running = { ...body, input: [...body.input.slice(0, 2), { ...result, output: 'Process running with session ID 421\n' + output }] };
+    assert.equal((await request(url + '/compact', json(running))).status, 400);
+    await assert.rejects(fs.access(directory), { code: 'ENOENT' });
+
+    assert.equal((await request(url + '/compact', json(body))).status, 200);
+    const saved = received.at(-1)!;
+    assert(saved.bytes.length < 12000); assert.deepEqual(saved.value.input.slice(0, 2), body.input.slice(0, 2));
+    const ref = saved.value.input[2];
+    assert.equal(ref.call_id, 'build'); assert.match(ref.output, /退出码 7/); assert.match(ref.output, /LAST_ERROR/);
+    const [file] = await fs.readdir(directory);
+    assert(ref.output.includes(path.join(directory, file))); assert.equal(await fs.readFile(path.join(directory, file), 'utf8'), output);
+    const headers = { 'x-codex-turn-metadata': '{"request_kind":"compaction"}' };
+    assert.equal((await request(url, json(body), headers)).status, 200);
+    assert.deepEqual(await fs.readdir(directory), [file]);
+    const parts = [{ type: 'input_text', text: output }];
+    const structured = { ...body, input: [...body.input.slice(0, 2), { ...result, output: parts }] };
+    assert.equal((await request(url, json(structured), headers)).status, 200);
+    const jsonFile = (await fs.readdir(directory)).find(name => name.endsWith('.json'))!;
+    assert(received.at(-1)!.value.input[2].output[0].text.includes(jsonFile));
+    assert.deepEqual(JSON.parse(await fs.readFile(path.join(directory, jsonFile), 'utf8')), parts);
+    // Neither summarizing the old turns alone nor storing the tool output
+    // alone fits. Combining them must retain the call and its readable receipt.
+    const oldTurns = Array.from({ length: 30 }, (_, i) => [msg('user', text('old-' + i)), msg('assistant', text(randomBytes(900).toString('base64')))]).flat();
+    const combined = { ...body, input: [...oldTurns, ...body.input] };
+    assert.equal((await request(url + '/compact', json(combined))).status, 200);
+    const repaired = received.at(-1)!.value.input;
+    assert(JSON.stringify(repaired).includes('工作台历史交接摘要'));
+    assert.deepEqual(repaired.slice(-2), [call, ref]);
+    const before = received.length;
+    await fs.writeFile(path.join(directory, file), 'changed');
+    assert.equal((await request(url, json(body), headers)).status, 400); assert.equal(received.length, before);
+  } finally { detach(); await fs.rm(cwd, { recursive: true, force: true }); }
+}, { compression: true, budget: 12000 }));
+
 test('strict gateway receives 999,999 unchanged and automatically repaired boundary requests', () => fixture(async ({ url, received, guard }) => {
   const body = json({ model: 'test', input: 'Reply OK' });
   for (const size of [999999, 1000000, 1000001]) {
@@ -88,25 +146,22 @@ test('strict gateway receives 999,999 unchanged and automatically repaired bound
     if (size < codexRequestBudget) { assert.deepEqual(last.bytes, raw); assert.equal(last.headers['content-encoding'], undefined); }
     else { assert.equal(last.headers['content-encoding'], 'zstd'); assert.deepEqual(zstdDecompressSync(last.bytes), raw); }
   }
-  assert.equal(guard.stats.forwarded, 3);
+  assert.equal(guard.stats.forwarded, 3); assert.equal(guard.stats.summaries, 0);
   assert.equal(guard.stats.maxUploadBytes, 999999);
 }, { compression: true }));
 
-test('pre-upload pause uses actual wire bytes at 80 percent, not decoded zstd bytes', () => fixture(async ({ url, received, guard }) => {
-  const decodedLengths: number[] = [];
-  const detach = guard.beforeUpload((_threadId, body) => { decodedLengths.push(body?.length ?? 0); return Promise.resolve(); });
+test('near-limit and already-compressed inference is sent immediately and reports actual upload bytes', () => fixture(async ({ url, received, guard }) => {
+  const checks: { inputBytes: number; uploadBytes?: number }[] = [];
+  const detach = guard.observeRequests(request => checks.push(request));
   const base = { model: 'test', instructions: '', input: [msg('user', text('KEEP'))] };
   const sized = (bytes: number) => json({ ...base, instructions: 'x'.repeat(bytes - json(base).length) });
   try {
-    assert.equal((await request(url, sized(799_999))).status, 200);
-    assert.equal(decodedLengths.length, 0);
-    assert.equal((await request(url, sized(800_000))).status, 400);
-    assert.deepEqual(decodedLengths, [800_000]);
-    assert.equal(received.length, 1);
+    assert.equal((await request(url, sized(800_000))).status, 200);
+    assert.deepEqual(received[0].bytes, sized(800_000));
     const compressed = zstdCompressSync(sized(900_000));
     assert(compressed.length < 800_000);
     assert.equal((await request(url, compressed, { 'content-encoding': 'zstd' })).status, 200);
-    assert.equal(decodedLengths.length, 1);
+    assert.deepEqual(checks.map(check => [check.inputBytes, check.uploadBytes]), [[800_000, 800_000], [900_000, compressed.length]]);
     assert.equal(received.length, 2);
   } finally { detach(); }
 }, { compression: true }));
@@ -121,52 +176,76 @@ test('unrepairable exact-limit and over-limit latest inputs never reach the upst
   assert.equal(received.length, 0); assert.equal(guard.stats.rejected, 2);
 }));
 
-test('ordinary refusals are local and native compact forwards the upstream size rejection', () => fixture(async ({ url, received }) => {
-  const body = json({ input: [msg('user', text('PRIVATE_LATEST_' + 'x'.repeat(codexRequestBudget)))] });
-  const refusal = await request(url, body);
-  assert.equal(refusal.status, 400);
-  assert.equal(JSON.parse(refusal.body.toString()).error.code, codexGuardCompactionRequired);
-  assert.doesNotMatch(refusal.body.toString(), /PRIVATE_LATEST/);
-  for (const [target, headers] of [
-    [url + '/compact', {}],
-    [url, { 'x-codex-turn-metadata': '{"request_kind":"compaction"}' }],
-  ] as const) {
-    const compact = await request(target, body, headers);
-    assert.equal(compact.status, 413);
-    assert.equal(compact.body.toString(), 'Strict upload limit');
-  }
-  assert.equal(received.length, 2);
-  assert(received.every(item => item.bytes.equals(body) && item.headers['content-encoding'] === undefined));
+test('a verified local size refusal notifies the matching thread; compact refuses without scheduling recursion', () => fixture(async ({ url, received, guard }) => {
+  const observed: any[] = []; const detach = guard.observeRequests(value => observed.push(value));
+  try {
+    const body = json({ model: 'test', instructions: 'KEEP_INSTRUCTIONS', input: [msg('user', text('old')), msg('assistant', text('done')), msg('user', text('PRIVATE_LATEST_' + 'x'.repeat(1_000_000)))] });
+    const refusal = await request(url, body);
+    assert.equal(refusal.status, 400); assert.equal(observed.length, 1);
+    assert.equal(observed[0].threadId, 'thread-A'); assert.equal(observed[0].inputBytes, body.length);
+    assert.match(observed[0].rejected, /分层历史处理.*原生 compact 尚未执行/);
+    assert.doesNotMatch(observed[0].rejected, /PRIVATE_LATEST/);
+    const compact = await request(url + '/compact', body);
+    assert.equal(compact.status, 400); assert.match(compact.body.toString(), /原生 compact 请求.*未上传/);
+    assert.doesNotMatch(compact.body.toString(), /尚未执行/);
+    const streamedCompact = await request(url, body, { 'thread-id': 'thread-A', 'x-codex-turn-metadata': '{"request_kind":"compaction"}' });
+    assert.equal(streamedCompact.status, 400); assert.match(streamedCompact.body.toString(), /原生 compact 请求.*未上传/);
+    assert.doesNotMatch(streamedCompact.body.toString(), /尚未执行/);
+    assert.equal(observed.length, 1); assert.equal(received.length, 0);
+  } finally { detach(); }
 }));
 
-test('native thread header spellings select the right upload check', () => fixture(async ({ url, received, guard }) => {
-  const threads: string[] = [];
-  const body = Buffer.alloc(2400);
-  const detach = guard.beforeUpload(threadId => { threads.push(threadId); return undefined; });
+test('native thread header spellings select the right observer and isolate summary caches', () => fixture(async ({ url, received, guard }) => {
+  const observed: any[] = []; const detach = guard.observeRequests(value => observed.push(value));
   try {
     for (const header of ['thread-id', 'session-id', 'x-codex-session-id', 'x-session-id']) {
-      const result = await request(url, body, { session_id: '', [header]: header + '-native' });
-      assert.equal(result.status, 200);
-      assert.equal(threads.at(-1), header + '-native');
+      const result = await request(url, json(history()), { session_id: '', [header]: header + '-native' });
+      assert.equal(result.status, 200); assert.equal(observed.at(-1).threadId, header + '-native');
     }
-    assert.equal((await request(url, body, { 'thread-id': 'child', 'session-id': 'parent' })).status, 200);
-    assert.equal(threads.at(-1), 'child', 'thread identity takes precedence over a broader session');
-    assert.equal((await request(url, body, { 'x-codex-turn-metadata': '{"request_kind":"compaction"}' })).status, 200);
-    assert.equal(threads.length, 5, 'streamed compact bypasses the ordinary check');
+    assert.equal(guard.stats.cacheHits, 0);
+    assert.equal((await request(url, json({ input: [] }), { 'thread-id': 'child', 'session-id': 'parent' })).status, 200);
+    assert.equal(observed.at(-1).threadId, 'child', 'thread identity takes precedence over a broader session');
+    const count = observed.length;
+    assert.equal((await request(url, json({ input: [] }), { 'x-codex-turn-metadata': '{"request_kind":"compaction"}' })).status, 200);
+    assert.equal(observed.length, count, 'successful streamed compact cannot trigger another compact');
     assert(received.every(item => item.bytes.length < 3000));
   } finally { detach(); }
 }, { budget: 3000 }));
 
-test('compact keeps a small request byte-identical', () => fixture(async ({ url, received, guard }) => {
-  const compact = url + '/compact';
-  const detach = guard.beforeUpload(() => assert.fail('compact must never schedule itself recursively'));
+test('compact keeps a small request byte-identical and never uploads an oversized protected latest turn', () => fixture(async ({ url, received, guard }) => {
+  const compact = url + '/compact', observed: string[] = [];
+  const detach = guard.observeRequests(request => observed.push(request.threadId));
   try {
     const raw = json({ model: 'test', instructions: 'COMPACT_INSTRUCTIONS', input: [msg('user', text('latest'))] });
     assert.equal((await request(compact, raw)).status, 200);
     assert.deepEqual(received[0].bytes, raw);
-    assert.equal(received.length, 1);
+    const invalid = { model: 'test', input: [msg('user', text('old')), msg('assistant', text('done')), msg('user', text('x'.repeat(1_000_000)))] };
+    assert.equal((await request(compact, json(invalid))).status, 400);
+    assert.equal(received.length, 1); assert.equal(guard.stats.summaries, 0);
+    assert.deepEqual(observed, [], 'compact must never schedule itself recursively');
   } finally { detach(); }
 }));
+
+for (const compression of [false, true]) test(`existing history above 1 MB is trimmed by complete turns before inference (compression=${compression})`, () => fixture(async ({ url, received, guard, response }) => {
+  const original = history();
+  original.input = [original.input[0], ...Array.from({ length: 8 }, (_, i) => msg(i % 2 ? 'assistant' : 'user', [{ type: i % 2 ? 'output_text' : 'input_text', text: randomBytes(150000).toString('base64') }])), original.input.at(-1)!];
+  const raw = json(original);
+  assert(raw.length > codexRequestBudget);
+  assert(zstdCompressSync(raw).length > codexRequestBudget, 'lossless compression alone must not solve this fixture');
+  response.mode = 'fail';
+  assert.equal((await request(url, raw)).status, 200);
+  assert.equal(received.length, 1);
+  assert(received[0].bytes.length < codexRequestBudget);
+  assert(guard.stats.maxUploadBytes < codexRequestBudget);
+  const final = received.at(-1)!.value;
+  assert.equal(final.instructions, original.instructions); assert.deepEqual(final.tools, original.tools);
+  assert.deepEqual(final.input[0], original.input[0]); assert.deepEqual(final.input.at(-1), original.input.at(-1));
+  assert.deepEqual(final.input.slice(2), original.input.slice(-5));
+  assert.equal((await request(url, raw)).status, 200, 'the next request can trim the same native history');
+  assert.deepEqual(received[1].value, final);
+  assert.equal(guard.stats.summaries, 0);
+  assert.deepEqual(json(original), raw, 'saved original history is never rewritten');
+}, { compression }));
 
 test('zstd is lossless and already-small compressed bytes remain untouched', async () => {
   const raw = json({ text: '内容'.repeat(220000) });
@@ -176,108 +255,184 @@ test('zstd is lossless and already-small compressed bytes remain untouched', asy
   assert.equal(await encodeGuardBody(raw, undefined, false), undefined);
 });
 
-test('a workbench-owned shared turn pauses at 800,000 bytes and native compact never recurses', () => fixture(async ({ url, received }) => {
-  const under = Buffer.alloc(codexCompactionThreshold - 1, 32);
-  const at = Buffer.alloc(codexCompactionThreshold, 32);
-  assert.equal((await request(url, under)).status, 200);
-  const refusal = await request(url, at);
-  assert.equal(refusal.status, 400);
-  const error = JSON.parse(refusal.body.toString()).error;
-  assert.equal(error.code, codexGuardCompactionRequired);
-  assert(error.message.includes(codexGuardCompactionRequired));
-  assert(error.message.includes('800000'));
+test('closed tool boundaries include late results, preserve media and internal notices, and reject continuation references', () => {
+  const body = { input: [msg('user', text('old')), { type: 'function_call', call_id: 'x', name: 'read', arguments: '{}' },
+    { type: 'function_call_output', call_id: 'x', output: 'first' }, msg('assistant', text('still waiting')), { type: 'function_call_output', call_id: 'x', output: 'late' },
+    msg('user', text('<subagent_notification>KEEP</subagent_notification>')), msg('user', [{ type: 'input_image', image_url: 'KEEP_MEDIA' }]), msg('user', text('latest'))] };
+  const result = guardHistory(body); assert(!result.cuts.includes(3)); assert(!result.cuts.includes(4)); assert(result.cuts.includes(5));
+  assert(result.protectedIndices.has(5)); assert(result.protectedIndices.has(6));
+  assert.throws(() => guardHistory({ ...body, previous_response_id: 'old' }), /续接/);
+  assert.throws(() => guardHistory({ input: [{ type: 'function_call_output', call_id: 'missing', output: 'bad' }, msg('user', text('latest'))] }), /缺少/);
+});
+
+test('second-level native compact repair drops only completed opaque reasoning after the conservative pass cannot fit', () => fixture(async ({ url, received, guard }) => {
+  const oldCipher = randomBytes(12000).toString('base64'), oldTextResult = randomBytes(1500).toString('base64');
+  const active = [msg('user', text('请继续')), { type: 'reasoning', id: 'active', summary: [], encrypted_content: 'ACTIVE_CIPHER', internal_chat_message_metadata_passthrough: { turn_id: 'active-turn' } },
+    { type: 'function_call', call_id: 'latest', name: 'read', arguments: '{}' },
+    { type: 'function_call_output', call_id: 'latest', output: [{ type: 'input_text', text: 'ACTIVE_RESULT' }] }];
+  const body = { model: 'test', instructions: 'KEEP_SYSTEM', tools: [{ type: 'function', name: 'read', parameters: {} }], input: [
+    msg('developer', text('KEEP_DEVELOPER')), msg('user', text('old task ' + 'x'.repeat(1000))),
+    { type: 'reasoning', id: 'old', summary: [], encrypted_content: oldCipher, internal_chat_message_metadata_passthrough: { turn_id: 'completed-turn' } },
+    { type: 'function_call', call_id: 'old-text', name: 'read', arguments: '{}' },
+    { type: 'function_call_output', call_id: 'old-text', output: [{ type: 'input_text', text: oldTextResult }] },
+    msg('assistant', text('old answer')),
+    { type: 'function_call', call_id: 'media', name: 'read', arguments: '{}' },
+    { type: 'function_call_output', call_id: 'media', output: [{ type: 'input_image', image_url: 'MEDIA_KEEP' }] },
+    msg('assistant', text('media handled')), { type: 'native_notice', value: 'INTERNAL_KEEP' }, ...active] };
+  const conservative = guardHistory(body), completed = guardHistory(body, 'completed');
+  assert(conservative.protectedIndices.has(2)); assert(conservative.protectedIndices.has(4));
+  assert(completed.omittedIndices.has(2)); assert(!completed.protectedIndices.has(4));
+  assert(completed.protectedIndices.has(body.input.length - 3), 'active reasoning remains unchanged');
+  assert(completed.protectedIndices.has(7)); assert(completed.protectedIndices.has(9));
+  assert(completed.cuts.every(cut => cut <= completed.activeStart));
+  const richer = guardHistory({ input: [msg('user', text('old')), { type: 'reasoning', summary: [{ type: 'summary_text', text: 'readable' }], encrypted_content: 'KEEP' },
+    msg('assistant', text('done')), msg('user', text('active')), msg('user', text('<subagent_notification>KEEP</subagent_notification>'))] }, 'completed');
+  assert(richer.protectedIndices.has(1), 'reasoning with readable summary remains protected');
+  assert.equal(richer.activeStart, 3, 'an internal notice must not move the active-turn boundary');
+  const emptySummary = guardHistory({ input: [msg('user', text('old')), { type: 'reasoning', summary: [{ type: 'summary_text', text: ' ' }], encrypted_content: 'OPAQUE' },
+    msg('assistant', text('done')), msg('user', text('active'))] }, 'completed');
+  assert(emptySummary.omittedIndices.has(1));
+  const unknownMetadata = guardHistory({ input: [msg('user', text('old')), { type: 'reasoning', summary: [], encrypted_content: 'OPAQUE', internal_chat_message_metadata_passthrough: { turn_id: 'old', safety_flag: true } },
+    msg('assistant', text('done')), msg('user', text('active'))] }, 'completed');
+  assert(unknownMetadata.protectedIndices.has(1), 'unknown reasoning metadata remains protected');
+  const result = await request(url + '/compact', json(body)); assert.equal(result.status, 200, result.body.toString());
+  assert(guard.stats.summaries > 0 && guard.stats.summaries <= 8);
+  assert(received.every(item => item.bytes.length < 7000));
+  assert(received.slice(0, -1).every(item => item.value.tool_choice === 'none' && !JSON.stringify(item.value).includes(oldCipher) && !JSON.stringify(item.value).includes('MEDIA_KEEP')));
+  assert(received.slice(0, -1).some(item => JSON.stringify(item.value).includes(oldTextResult)));
+  const final = received.at(-1)!.value;
+  assert.deepEqual(final.input.slice(-active.length), active);
+  assert(JSON.stringify(final).includes('MEDIA_KEEP'));
+  assert(JSON.stringify(final).includes('INTERNAL_KEEP'));
+  assert(!JSON.stringify(final).includes(oldCipher));
+}, { budget: 7000 }));
+
+test('ordinary inference forwards a long native history with content:null without calling a summary or compact', () => fixture(async ({ url, received, guard, response }) => {
+  const old: any[] = [];
+  for (let index = 0; index < 129; index++) old.push(msg('user', text(`old-${index} ` + randomBytes(400).toString('base64'))),
+    { type: 'reasoning', id: `rs-${index}`, summary: index === 0 ? [{ type: 'summary_text', text: 'KEEP_OLD_FINDING' }] : [],
+      content: null, encrypted_content: randomBytes(5300).toString('base64'), internal_chat_message_metadata_passthrough: { turn_id: `completed-${index}` } },
+    msg('assistant', text(`completed-${index}`)));
+  const media = randomBytes(320000).toString('base64');
+  const input = [msg('developer', text('KEEP_DEVELOPER')), ...old,
+    { type: 'function_call', call_id: 'media-old', name: 'inspect', arguments: '{}' },
+    { type: 'function_call_output', call_id: 'media-old', output: [{ type: 'input_image', image_url: media }] },
+    msg('assistant', text('media inspected')), msg('user', text('继续'))];
+  const body = { model: 'test', instructions: 'KEEP_SYSTEM', input };
+  const strict = guardHistory(body), lastCut = strict.cuts.at(-1)!;
+  const strictProbe = json(replaceGuardHistory(body, strict, lastCut, '历史摘要', false));
+  assert.equal(await encodeGuardBody(strictProbe, undefined, true), undefined, 'first-level fixed content must still exceed 1 MB');
+  response.mode = 'fail';
+  const result = await request(url, json(body)); assert.equal(result.status, 200, result.body.toString());
+  assert.equal(guard.stats.summaries, 0);
   assert.equal(received.length, 1);
+  assert(received[0].bytes.length < codexRequestBudget);
+  assert.equal(received[0].headers.session_id, 'thread-A');
+  const final = received.at(-1)!.value;
+  assert.deepEqual(final.input.at(-1), input.at(-1));
+  assert(JSON.stringify(final).includes(media));
+  assert(JSON.stringify(final).includes('KEEP_OLD_FINDING'));
+  assert(!final.input.some((item: any) => item.id === 'rs-0'));
+  assert.deepEqual(final.input.find((item: any) => item.id === 'rs-128'), old.at(-2));
+}, { compression: true }));
 
-  assert.equal((await request(url, at, { session_id: 'desktop-only' })).status, 200);
-  assert.equal((await request(url + '/compact', at)).status, 200);
-  assert.equal((await request(url, at, { 'x-codex-turn-metadata': '{"request_kind":"compaction"}' })).status, 200);
-  assert.deepEqual(received.map(item => item.url), ['/v1/responses', '/v1/responses', '/v1/responses/compact', '/v1/responses']);
-  assert(received.slice(1).every(item => item.bytes.equals(at) && item.headers['content-encoding'] === undefined));
-}, { compression: true, requireCompactionAtThreshold: threadId => threadId === 'thread-A' }));
-
-test('dedicated callbacks can request native compaction before a turn ID is known', () => fixture(async ({ url, guard, received }) => {
-  const detach = guard.beforeUpload((threadId, body) => {
-    assert.equal(threadId, 'thread-A');
-    assert.equal(body?.length, codexCompactionThreshold);
-    return 'compaction-required';
-  });
-  try {
-    const result = await request(url, Buffer.alloc(codexCompactionThreshold));
-    assert.equal(result.status, 400);
-    const error = JSON.parse(result.body.toString()).error;
-    assert.equal(error.code, codexGuardCompactionRequired);
-    assert.match(error.message, /需先执行原生 compact/);
-    assert.equal(received.length, 0);
-  } finally { detach(); }
-}));
-
-test('a workbench callback can pause a threshold-sized body that cannot be decoded', () => fixture(async ({ url, guard, received }) => {
-  const detach = guard.beforeUpload((_, decodedBody) => {
-    assert.equal(decodedBody, undefined);
-    return 'compaction-required';
-  });
-  try {
-    const body = Buffer.alloc(codexCompactionThreshold);
-    const response = await request(url, body, { 'content-encoding': 'unknown' });
-    assert.equal(response.status, 400);
-    assert.equal(JSON.parse(response.body.toString()).error.code, codexGuardCompactionRequired);
-    assert.equal(received.length, 0);
-  } finally { detach(); }
-}));
-
-test('native compact may forward smaller zstd still over the ordinary cap without rewriting history', () => fixture(async ({ url, received }) => {
-  const body = json({
-    input: [
-      { type: 'reasoning', encrypted_content: randomBytes(520_000).toString('base64'), summary: [] },
-      { type: 'function_call_output', call_id: 'tool-A', output: randomBytes(520_000).toString('base64') },
-    ],
-  });
-  assert(zstdCompressSync(body).length >= codexRequestBudget);
-  const ordinary = await request(url, body);
-  assert.equal(ordinary.status, 400);
-  assert.equal(JSON.parse(ordinary.body.toString()).error.code, codexGuardCompactionRequired);
-  assert.equal(received.length, 0);
-  const compact = await request(url + '/compact', body);
-  assert.equal(compact.status, 200);
+test('oversized old tool media is discarded with its call for inference and summarized for native compact', () => fixture(async ({ url, received, guard }) => {
+  const image = randomBytes(1_050_000).toString('base64');
+  const oldResult = { type: 'custom_tool_call_output', call_id: 'old-image', output: [
+    { type: 'input_text', text: 'The old screenshot was from a completed inspection.' },
+    { type: 'input_image', image_url: image, detail: 'auto' }],
+    internal_chat_message_metadata_passthrough: { turn_id: 'old-turn', create_time: 123 } };
+  const input = [msg('developer', text('KEEP_DEVELOPER')), msg('user', text('old task')),
+    { type: 'custom_tool_call', call_id: 'old-image', name: 'inspect', input: '{}' }, oldResult,
+    msg('assistant', text('Old inspection completed.')), msg('user', text('LATEST_KEEP'))];
+  const body = { model: 'test', instructions: 'KEEP_SYSTEM', input };
+  const conservative = guardHistory(body), completed = guardHistory(body, 'completed'), media = guardHistory(body, 'completed_media');
+  assert(conservative.protectedIndices.has(3)); assert(completed.protectedIndices.has(3));
+  assert(media.omittedIndices.has(3)); assert(!media.protectedIndices.has(3));
+  const result = await request(url, json(body)); assert.equal(result.status, 200, result.body.toString());
   assert.equal(received.length, 1);
-  const sent = received[0];
-  assert.equal(sent.headers['content-encoding'], 'zstd');
-  assert(sent.bytes.length >= codexRequestBudget && sent.bytes.length < body.length);
-  assert.deepEqual(zstdDecompressSync(sent.bytes), body);
-}, { compression: true, allowOversizedUpstream: true }));
+  assert.equal(guard.stats.summaries, 0);
+  assert(received[0].bytes.length < codexRequestBudget);
+  assert(!received[0].value.input.some((item: any) => item.call_id === 'old-image'));
+  assert.deepEqual(received[0].value.input.at(-1), input.at(-1));
 
-test('a native compact at the transport cap is zstd encoded without changing any content', () => fixture(async ({ url, received }) => {
-  const body = json({ input: [{ type: 'function_call_output', call_id: 'build', output: 'complete'.repeat(130_000) }] });
-  assert(body.length >= codexRequestBudget);
-  assert.equal((await request(url + '/compact', body)).status, 200);
+  const compact = await request(url + '/compact', json(body)); assert.equal(compact.status, 200, compact.body.toString());
+  const summaries = received.slice(1, -1).map(item => JSON.stringify(item.value));
+  assert(summaries.some(value => value.includes('omitted_images') && value.includes('The old screenshot was from a completed inspection.')));
+  assert(summaries.every(value => !value.includes(image)));
+  const final = received.at(-1)!.value;
+  assert.deepEqual(final.input[0], input[0]); assert.deepEqual(final.input.at(-1), input.at(-1));
+  assert(!JSON.stringify(final).includes(image));
+  assert.deepEqual(body.input, input, 'saved native history is unchanged');
+}, { compression: true }));
+
+test('ordinary inference keeps an old user image that native compact can replace with a summary', () => fixture(async ({ url, received, guard }) => {
+  const image = randomBytes(580_000).toString('base64');
+  const ciphers = Array.from({ length: 90 }, () => randomBytes(7_000).toString('base64'));
+  const old = ciphers.flatMap((cipher, index) => [msg('user', text(`old task ${index}`)),
+    { type: 'reasoning', id: `reasoning-${index}`, summary: [{ type: 'summary_text', text: `old finding ${index}` }], encrypted_content: cipher,
+      internal_chat_message_metadata_passthrough: { turn_id: `old-${index}` } }, msg('assistant', text(`old answer ${index}`))]);
+  const media = { type: 'message', id: 'old-user-image', role: 'user', content: [{ type: 'input_text', text: 'Inspect this old image.' },
+    { type: 'input_image', image_url: image }, { type: 'input_text', text: 'The inspection is complete.' }],
+    internal_chat_message_metadata_passthrough: { turn_id: 'old-image', create_time: 123, content_item_kinds: [], content_item_metadata: [] } };
+  const latest = msg('user', text('LATEST_KEEP'));
+  const body = { model: 'test', instructions: 'KEEP_SYSTEM', input: [msg('developer', text('KEEP_DEVELOPER')), media,
+    msg('assistant', text('Image inspected.')), ...old, latest] };
+  const previous = guardHistory(body, 'completed_media');
+  const pruned = guardHistory(body, 'compact_pruned');
+  assert(previous.protectedIndices.has(1));
+  assert(pruned.omittedIndices.has(1));
+  assert(pruned.omittedIndices.has(4));
+  assert(pruned.protectedIndices.has(0));
+  assert.equal(await encodeGuardBody(json(replaceGuardHistory(body, previous, previous.cuts.at(-1)!, 'old summary', false)), undefined, true), undefined);
+  assert.equal((await request(url, json(body))).status, 200);
   assert.equal(received.length, 1);
-  assert.equal(received[0].headers['content-encoding'], 'zstd');
-  assert.deepEqual(zstdDecompressSync(received[0].bytes), body);
-}, { compression: true, requireCompactionAtThreshold: () => true }));
+  assert.deepEqual(received[0].value.input[1], media);
+  assert.equal(guard.stats.summaries, 0);
+  const result = await request(url + '/compact', json(body));
+  assert.equal(result.status, 200, result.body.toString());
+  assert(guard.stats.summaries > 0);
+  assert(received.every(item => item.bytes.length < codexRequestBudget));
+  const helpers = received.slice(1, -1).map(item => JSON.stringify(item.value));
+  assert(helpers.some(value => value.includes('Inspect this old image.') && value.includes('historical image(s) omitted')));
+  assert(helpers.some(value => value.includes('old finding 0')));
+  assert(helpers.every(value => !value.includes(image) && !value.includes(ciphers[0]) && !value.includes('encrypted_content')));
+  const final = received.at(-1)!.value;
+  assert.deepEqual(final.input[0], body.input[0]);
+  assert.deepEqual(final.input.at(-1), latest);
+  assert(!JSON.stringify(final).includes(image));
+  assert(!JSON.stringify(final).includes(ciphers[0]));
+  assert.deepEqual(body.input[1], media, 'the original native history remains untouched');
+}, { compression: true }));
 
-test('native compact falls back to original bytes when zstd cannot make them smaller', () => fixture(async ({ url, received }) => {
-  const body = randomBytes(codexRequestBudget);
-  assert(zstdCompressSync(body).length >= body.length);
-  assert.equal((await request(url + '/compact', body)).status, 200);
-  assert.deepEqual(received[0].bytes, body);
-  assert.equal(received[0].headers['content-encoding'], undefined);
-}, { compression: true, allowOversizedUpstream: true }));
+test('compact pruning retains unknown metadata and active media or reasoning', () => {
+  const unknownImage = { type: 'message', role: 'user', content: [{ type: 'input_image', image_url: 'OLD' }],
+    internal_chat_message_metadata_passthrough: { safety_flag: true } };
+  const unknownReasoning = { type: 'reasoning', encrypted_content: 'OLD', summary: [],
+    internal_chat_message_metadata_passthrough: { turn_id: 'old', safety_flag: true } };
+  const active = msg('user', [{ type: 'input_image', image_url: 'ACTIVE' }]);
+  const body = { input: [unknownImage, unknownReasoning, msg('assistant', text('done')), active,
+    { type: 'reasoning', encrypted_content: 'ACTIVE', summary: [], internal_chat_message_metadata_passthrough: { turn_id: 'active' } }] };
+  const parsed = guardHistory(body, 'compact_pruned');
+  assert(parsed.protectedIndices.has(0));
+  assert(parsed.protectedIndices.has(1));
+  assert(parsed.protectedIndices.has(3));
+  assert(parsed.protectedIndices.has(4));
+});
 
-test('native compact preserves original bytes and encoding when zstd preparation fails', () => fixture(async ({ url, received }) => {
-  const body = Buffer.alloc(codexRequestBudget);
-  const headers = { 'content-encoding': 'unknown', 'x-codex-turn-metadata': '{"request_kind":"compaction"}' };
-  assert.equal((await request(url, body, headers)).status, 200);
-  assert.deepEqual(received[0].bytes, body);
-  assert.equal(received[0].headers['content-encoding'], headers['content-encoding']);
-  assert.equal(received[0].headers['x-codex-turn-metadata'], headers['x-codex-turn-metadata']);
-}, { compression: true, allowOversizedUpstream: true }));
-
-test('an already encoded body under the limit retains its bytes and encoding', () => fixture(async ({ url, received }) => {
-  const encoded = gzipSync(Buffer.alloc(1_200_000, 32));
-  assert.equal((await request(url, encoded, { 'content-encoding': 'gzip' })).status, 200);
-  assert.deepEqual(received[0].bytes, encoded);
-  assert.equal(received[0].headers['content-encoding'], 'gzip');
-}, { compression: true, requireCompactionAtThreshold: () => true }));
+test('native compact repair keeps completed reasoning when it can fit; oversized active turn reports counts and never uploads', () => fixture(async ({ url, received, guard }) => {
+  const oldCipher = randomBytes(300).toString('base64');
+  const body = { model: 'test', input: [msg('user', text('old task ' + randomBytes(3500).toString('base64'))), msg('assistant', text('first result')),
+    msg('user', text('old follow-up ' + randomBytes(3500).toString('base64'))),
+    { type: 'reasoning', id: 'old', summary: [], encrypted_content: oldCipher }, msg('assistant', text('done')), msg('user', text('继续'))] };
+  assert.equal((await request(url + '/compact', json(body))).status, 200);
+  assert(JSON.stringify(received.at(-1)!.value).includes(oldCipher), 'the conservative first level must win when it succeeds');
+  const prior = received.length, oversized = { ...body, input: [...body.input.slice(0, -1), msg('user', text(randomBytes(8000).toString('base64')))] };
+  const failed = await request(url, json(oversized)); assert.equal(failed.status, 400);
+  assert.match(failed.body.toString(), /固定内容约 \d+ 字节、最新轮次约 \d+ 字节、基础字段约 \d+ 字节、保留旧媒体约 \d+ 字节、保留旧推理约 \d+ 字节、其他旧项约 \d+ 字节、占位预检编码后 \d+ 字节/);
+  assert.equal(received.length, prior, 'neither a summary nor the original inference may upload when the active turn is too large');
+  assert.equal(guard.stats.forwarded, 1);
+}, { budget: 7000 }));
 
 test('budget-fitting final body retains bytes, authentication, headers, streamed response and true usage', () => fixture(async ({ url, received, guard }) => {
   const raw = Buffer.from('{ "model": "test", "input": "ok" }');
@@ -285,13 +440,105 @@ test('budget-fitting final body retains bytes, authentication, headers, streamed
   assert.equal(result.status, 200); assert.equal(received.length, 1); assert.deepEqual(received[0].bytes, raw);
   assert.equal(received[0].headers.authorization, 'Bearer test-A'); assert.equal(received[0].headers['x-custom'], 'original-header');
   assert.equal(received[0].headers['chatgpt-account-id'], 'account-A'); assert.equal(result.headers['x-test-stream'], 'preserved');
-  assert(result.body.includes('"input_tokens":123')); assert.equal(guard.stats.forwarded, 1);
+  assert(result.body.includes('"input_tokens":123')); assert.equal(guard.stats.summaries, 0);
 }));
 
 test('oversized requests are compressed only for an opted-in upstream', () => fixture(async ({ url, received }) => {
   const raw = json({ model: 'test', input: 'z'.repeat(1100000) }); assert.equal((await request(url, raw)).status, 200);
   assert.equal(received[0].headers['content-encoding'], 'zstd'); assert(received[0].bytes.length < codexRequestBudget);
 }, { compression: true }));
+
+test('summary and inference obey the same wire budget, preserving instructions, tools and newest content', () => fixture(async ({ url, received, guard }) => {
+  const original = history(); const result = await request(url + '/compact', json(original));
+  assert.equal(result.status, 200); assert(guard.stats.summaries > 0);
+  assert(received.every(item => item.bytes.length < 3000));
+  const final = received.at(-1)!.value; assert.equal(final.instructions, original.instructions); assert.deepEqual(final.tools, original.tools);
+  assert.deepEqual(final.input[0], original.input[0]); assert.deepEqual(final.input.at(-1), original.input.at(-1));
+  for (const item of received.slice(0, -1)) { assert.deepEqual(item.value.tools, []); assert.equal(item.value.tool_choice, 'none'); }
+  assert.equal(guard.stats.summaryInputTokens, 123 * guard.stats.summaries);
+}, { budget: 3000 }));
+
+for (const mode of ['fail', 'tool', 'incomplete', 'failed-event']) test(`summary ${mode} fails locally without uploading the inference`, () => fixture(async ({ url, received, response }) => {
+  response.mode = mode;
+  const result = await request(url + '/compact', json(history())); assert.equal(result.status, 400); assert(!result.body.includes('PRIVATE_UPSTREAM_ERROR'));
+  const message = JSON.parse(result.body.toString()).error.message;
+  if (mode === 'tool') assert.match(message, /输出类型 function_call/);
+  if (mode === 'incomplete') assert.match(message, /事件 response\.incomplete、原因 max_output_tokens/);
+  if (mode === 'failed-event') { assert.match(message, /事件 response\.failed、代码 server_error/); assert.doesNotMatch(message, /PRIVATE_UPSTREAM_DETAILS/); }
+  assert(received.length > 0); assert(received.every(item => item.value.tool_choice === 'none'));
+}, { budget: 3000 }));
+
+test('upstream overload retries the summary with a new identity, then forwards the original turn', () => fixture(async ({ url, received, response, guard }) => {
+  response.overloadRemaining = 1;
+  assert.equal((await request(url + '/compact', json(history()))).status, 200);
+  const summaries = received.filter(item => item.value?.tool_choice === 'none');
+  assert(summaries.length >= 2);
+  assert.notEqual(summaries[0].headers['x-client-request-id'], summaries[1].headers['x-client-request-id']);
+  assert.equal(guard.stats.summaries, summaries.length);
+  assert.equal(received.at(-1)?.value?.instructions, 'KEEP_SYSTEM');
+}, { budget: 3000 }));
+
+test('persistent upstream overload stops after three summary attempts without forwarding the original turn', () => fixture(async ({ url, received, response, guard }) => {
+  response.overloadRemaining = 3;
+  const result = await request(url + '/compact', json(history()));
+  assert.equal(result.status, 400);
+  assert.match(JSON.parse(result.body.toString()).error.message, /server_is_overloaded/);
+  assert.match(JSON.parse(result.body.toString()).error.message, /已尝试 3 次/);
+  assert.doesNotMatch(result.body.toString(), /PRIVATE_UPSTREAM_DETAILS/);
+  assert.equal(guard.stats.summaries, 3);
+  assert.equal(received.length, 3);
+  assert(received.every(item => item.value?.tool_choice === 'none'));
+}, { budget: 3000 }));
+
+test('summary uses independent request identity while the original compact keeps its native headers', () => fixture(async ({ url, received }) => {
+  const original = { 'thread-id': 'thread-A', 'session-id': 'session-A', 'x-codex-turn-metadata': '{"turn_id":"native-turn"}', 'x-codex-turn-state': 'native-state',
+    'x-codex-window-id': 'native-window', 'x-codex-routing-hint': 'native-route', 'x-client-request-id': 'native-request',
+    'x-openai-subagent': 'native-agent', 'x-custom-auth': 'custom-secret', 'chatgpt-account-id': 'account-A' };
+  assert.equal((await request(url + '/compact', json(history()), original)).status, 200);
+  assert(received.length > 1);
+  for (const item of received.slice(0, -1)) {
+    for (const name of ['thread-id', 'session-id', 'session_id', 'x-codex-turn-metadata', 'x-codex-turn-state', 'x-codex-window-id', 'x-codex-routing-hint', 'x-openai-subagent']) assert.equal(item.headers[name], undefined, name);
+    assert.match(String(item.headers['x-client-request-id']), /^[0-9a-f-]{36}$/);
+    assert.notEqual(item.headers['x-client-request-id'], original['x-client-request-id']);
+    assert.equal(item.headers['x-custom-auth'], original['x-custom-auth']);
+    assert.equal(item.headers['chatgpt-account-id'], original['chatgpt-account-id']);
+  }
+  const final = received.at(-1)!.headers;
+  for (const [name, value] of Object.entries(original)) assert.equal(final[name], value, name);
+  assert.equal(final.session_id, 'thread-A');
+}, { budget: 3000 }));
+
+for (const mode of ['fail-json', 'fail-html']) test(`summary ${mode} reports safe upstream diagnostics without leaking its body`, () => fixture(async ({ url, received, response }) => {
+  response.mode = mode;
+  const result = await request(url + '/compact', json(history()));
+  assert.equal(result.status, 400);
+  const message = JSON.parse(result.body.toString()).error.message;
+  assert.match(message, mode === 'fail-json' ? /HTTP 429；类型 rate_limit_error；代码 rate_limit_exceeded；参数 input；响应 application\/json；上游请求 req-summary-42；上传 \d+ 字节/ : /HTTP 403；响应 text\/html；上传 \d+ 字节/);
+  assert.doesNotMatch(message, /PRIVATE_|Bearer|custom-secret/);
+  assert(received.every(item => item.value.tool_choice === 'none'), 'the original inference must not upload');
+}, { budget: 3000 }));
+
+test('mandatory latest content or no safe cut causes no upload', () => fixture(async ({ url, received }) => {
+  for (const input of [[msg('user', text('a'.repeat(5000)))], [msg('developer', text('d'.repeat(5000))), msg('user', text('latest'))]]) {
+    assert.equal((await request(url, json({ model: 'test', input }))).status, 400);
+  }
+  assert.equal(received.length, 0);
+}, { budget: 3000 }));
+
+test('parallel same-session preparations reuse summaries; native compaction clears the mapping; scope and prefix changes invalidate', () => fixture(async ({ url, guard, response }) => {
+  response.delay = 30;
+  const original = history();
+  const compact = url + '/compact';
+  const results = await Promise.all([request(compact, json(original)), request(compact, json(original))]);
+  assert(results.every(result => result.status === 200)); assert.equal(guard.stats.cacheHits, 1);
+  const calls = guard.stats.summaries;
+  await request(url, json({ ...original, input: [msg('user', text('native compacted'))] }));
+  await request(compact, json(original)); assert(guard.stats.summaries > calls);
+  for (const mutation of [() => { original.model = 'changed'; }, () => { original.input[1] = msg('user', text('c'.repeat(900))); }]) {
+    const previous = guard.stats.summaries; mutation(); await request(compact, json(original)); assert(guard.stats.summaries > previous);
+  }
+  const previous = guard.stats.summaries; await request(compact, json(original), { authorization: 'Bearer other-account' }); assert(guard.stats.summaries > previous);
+}, { budget: 3000 }));
 
 test('unsupported compression and cross-origin local calls fail without forwarding', () => fixture(async ({ url, received }) => {
   assert.equal((await request(url, Buffer.alloc(3001), { 'content-encoding': 'unknown' })).status, 400);
@@ -338,6 +585,54 @@ test('provider override preserves custom identity and routes builtin OpenAI thro
   assert.equal(settingsSchema.parse({ ...base, codexRequestGuard: true }).codexRequestGuard, true);
   assert.equal(settingsSchema.parse({ ...base, codexRequestGuard: false }).codexRequestGuard, false);
 });
+
+test('gateway SSE without Content-Type is accepted only after a completed text response', () => fixture(async ({ url, response, guard }) => {
+  response.mode = 'missing-type';
+  assert.equal((await request(url + '/compact', json(history()))).status, 200);
+  assert(guard.stats.summaries > 0);
+}, { budget: 3000 }));
+
+test('summary ceiling rejects without ever forwarding the oversized original', () => fixture(async ({ url, received, guard }) => {
+  const body = history();
+  body.input = Array.from({ length: 40 }, (_, i) => msg(i % 2 ? 'assistant' : 'user', text('round-' + i + 'x'.repeat(800))));
+  body.input.push(msg('user', text('LATEST')));
+  assert.equal((await request(url + '/compact', json(body))).status, 400);
+  assert.equal(guard.stats.summaries, 16);
+  assert.equal(received.length, 16); assert(received.every(item => item.bytes.length < 3000 && item.value.tool_choice === 'none'));
+}, { budget: 3000 }));
+
+test('latest closed tool group, media and internal annotations stay whole', () => fixture(async ({ url, received }) => {
+  const body = history();
+  const group = [{ type: 'function_call', call_id: 'latest', name: 'read', arguments: '{}' }, { type: 'function_call_output', call_id: 'latest', output: 'LATEST_RESULT' }];
+  body.input.push(...group as any);
+  assert.equal((await request(url, json(body))).status, 200);
+  assert.deepEqual(received.at(-1)!.value.input.slice(-2), group);
+  const pinned = { type: 'function_call_output', call_id: 'media', output: [{ type: 'input_image', image_url: 'protected' }] };
+  const parsed = guardHistory({ input: [msg('user', text('old')), { type: 'function_call', call_id: 'media' }, pinned, msg('assistant', text('done')), msg('user', text('new'))] });
+  assert(parsed.protectedIndices.has(1)); assert(parsed.protectedIndices.has(2));
+}, { budget: 3000 }));
+
+test('cache does not cross sessions, expire entries or retain data after close', () => fixture(async ({ url, guard }) => {
+  const compact = url + '/compact';
+  await request(compact, json(history()));
+  const count = guard.stats.summaries;
+  await request(compact, json(history()), { session_id: 'different' }); assert(guard.stats.summaries > count);
+  const now = guard.stats.summaries;
+  for (const entry of (guard as any).cache) entry.used = Date.now() - 3600001;
+  await request(compact, json(history())); assert(guard.stats.summaries > now);
+  assert((guard as any).cache.length > 0);
+  await guard.close(); assert.equal((guard as any).cache.length, 0);
+  await assert.rejects(request(url, json(history())));
+}, { budget: 3000 }));
+
+test('closing an instance aborts a pending summary and releases queued callers', () => fixture(async ({ url, guard, response, received }) => {
+  response.delay = 300;
+  const compact = url + '/compact';
+  const first = request(compact, json(history())).catch(() => undefined), second = request(compact, json(history())).catch(() => undefined);
+  while (!received.length) await new Promise(resolve => setTimeout(resolve, 5));
+  await guard.close(); await Promise.all([first, second]);
+  assert.equal(guard.stats.forwarded, 0); assert.equal(received.length, 1);
+}, { budget: 3000 }));
 
 test('Windows proxy remains the upstream route and private/loopback exclusions remain local', () => {
   const before = { ...direct };

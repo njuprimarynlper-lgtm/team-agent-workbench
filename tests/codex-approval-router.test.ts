@@ -90,31 +90,6 @@ test('a request arriving while its owner is disconnected is delivered after that
   assert.equal(next.received.filter(message => message.id !== undefined).length, 1);
 });
 
-test('workbench request compaction is scoped to a connected workbench turn owner', () => {
-  const f = fixture();
-  f.add('work', 'team_agent_workbench_session');
-  f.add('desktop');
-  assert.equal(f.router.ownsWorkbenchTurn('thread'), false);
-
-  f.start('desktop');
-  assert.equal(f.router.ownsWorkbenchTurn('thread'), false);
-  f.router.server('desktop', { method: 'turn/completed', params: { threadId: 'thread', turn: { id: 'turn' } } });
-
-  assert.equal(f.router.client('work', { id: 2, method: 'turn/start', params: { threadId: 'thread' } }), false);
-  assert.equal(f.router.ownsWorkbenchTurn('thread'), true);
-  assert.equal(f.router.ownsWorkbenchTurn('other-thread'), false);
-  f.router.server('work', { id: 2, result: { turn: { id: 'work-turn' } } });
-  f.router.server('desktop', { method: 'turn/completed', params: { threadId: 'thread', turn: { id: 'different-turn' } } });
-  assert.equal(f.router.ownsWorkbenchTurn('thread'), true);
-  f.router.server('desktop', { method: 'turn/completed', params: { threadId: 'thread', turn: { id: 'work-turn' } } });
-  assert.equal(f.router.ownsWorkbenchTurn('thread'), false);
-
-  f.start('work');
-  f.router.remove('work');
-  f.add('reconnected', 'team_agent_workbench_session');
-  assert.equal(f.router.ownsWorkbenchTurn('thread'), false);
-});
-
 test('workbench compact and a desktop turn cannot supersede one another in the shared backend', () => {
   const f = fixture();
   f.add('work', 'team_agent_workbench_session'); f.add('desktop');
@@ -127,7 +102,6 @@ test('workbench compact and a desktop turn cannot supersede one another in the s
   assert.equal(f.router.client('work', compact), false);
   f.router.server('work', { id: 2, result: {} });
   f.router.server('work', priorEnd);
-  assert.equal(f.router.ownsWorkbenchTurn('thread'), false);
   assert.equal(f.router.client('desktop', desktopTurn), true);
   f.router.server('desktop', { method: 'turn/started', params: { threadId: 'thread', turn: { id: 'compact' } } });
   f.router.server('desktop', { method: 'turn/completed', params: { threadId: 'thread', turn: { id: 'compact' } } });

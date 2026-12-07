@@ -61,7 +61,7 @@ test('a native child resumes and sends through the fork writer, without starting
   let guardClosed = false;
   let authClosed = false, refreshes = 0;
   (parentRuntime as any).guardConfig = { model_provider: 'guard-fixture' };
-  (parentRuntime as any).requestGuard = { beforeUpload: () => () => {}, observeRequests: () => () => {}, observeNetworkRetries: () => () => {}, close: async () => { guardClosed = true; } };
+  (parentRuntime as any).requestGuard = { registerWorkspace: () => () => {}, observeRequests: () => () => {}, observeNetworkRetries: () => () => {}, close: async () => { guardClosed = true; } };
   (parentRuntime as any).authBridge = { close: async () => { authClosed = true; }, refresh: async () => { refreshes++; } };
   let childRuntime: AgentRuntime | undefined;
   let grandchildRuntime: AgentRuntime | undefined;
@@ -206,7 +206,7 @@ for (const closeFirst of ['root', 'child'] as const) test(`stopped root resumes 
 test('repeated root stops reuse one writer and keep guard/auth alive until the last lease closes', () => retainedWriter(async ({ wb, parent, child, owner, rpc }) => {
   let guardCloses = 0, authCloses = 0, refreshes = 0;
   (owner as any).guardConfig = { model_provider: 'guard-fixture' };
-  (owner as any).requestGuard = { beforeUpload: () => () => {}, observeRequests: () => () => {}, observeNetworkRetries: () => () => {}, close: async () => { guardCloses++; } };
+  (owner as any).requestGuard = { registerWorkspace: () => () => {}, observeRequests: () => () => {}, observeNetworkRetries: () => () => {}, close: async () => { guardCloses++; } };
   (owner as any).authBridge = { close: async () => { authCloses++; }, refresh: async () => { refreshes++; } };
   for (let i = 0; i < 3; i++) {
     assert.equal(await wb.send(parent.id, '根任务 ' + i), true);
@@ -340,7 +340,7 @@ for (const order of ['model-first', 'permission-first'] as const) test(`next-tur
   assert.equal(await wb.send(child.id, '应用全部设置'), true);
   const runtime = (wb as any).runtimes.get(child.id) as AgentRuntime;
   assert.notEqual(runtime, childRuntime); assert(runtime.rpc instanceof CodexSideRpc); assert.equal(runtime.rpc.owner, rpc);
-  const resume = rpc.calls.findLast(call => call.method === 'thread/resume')!.params;
+  const resume = rpc.calls.findLast(call => call.method === 'thread/resume' && call.params.threadId === child.nativeId && call.params.cwd === child.cwd)!.params;
   assert.equal(resume.model, 'second-model'); assert.equal(resume.config.model_reasoning_effort, 'low');
   assert.equal(resume.approvalPolicy, 'never'); assert.equal(resume.sandbox, 'danger-full-access');
   assert.equal(rpc.calls.filter(call => call.method === 'thread/unsubscribe').length, 1);

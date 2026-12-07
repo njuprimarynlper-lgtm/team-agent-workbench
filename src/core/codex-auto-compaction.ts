@@ -1,5 +1,6 @@
 import type { AgentRpc } from './rpc';
-import type { CodexRequestGuard, GuardUploadCheck } from './codex-request-guard';
+import type { CodexRequestGuard, GuardRequestSize } from './codex-request-guard';
+import type { CompactWorkspace } from './codex-tool-receipts';
 
 export type AutoCompactionResult = { status: 'completed' | 'failed' | 'uncertain' | 'closed'; message?: string; turnId?: string };
 type Job = {
@@ -9,24 +10,54 @@ type Job = {
 
 /** Per native thread, including borrowed forks. */
 export class CodexAutoCompaction {
+  private detach?: () => void;
   private job?: Job;
+  private pendingBytes = 0;
+  private observedBytes = 0;
+  private attemptedBytes = 0;
+  private armed = true;
+  private retryAfter = 0;
+  private failures = 0;
   private disabled = false;
   private closed = false;
   private uncertain?: Job;
   private finishedTurns = new Set<string>();
-  private detachCheck?: () => void;
+  private rejection?: string;
+  private detachWorkspace?: () => void;
   constructor(readonly guard: CodexRequestGuard | undefined, private rpc: AgentRpc, private threadId: () => string | undefined,
-    private timeoutMs = 10 * 60_000, beforeUpload?: GuardUploadCheck) {
-    if (beforeUpload) this.detachCheck = guard?.beforeUpload((threadId, body) =>
-      threadId === this.threadId() ? beforeUpload(threadId, body) : undefined);
+    private timeoutMs = 10 * 60_000, workspace?: () => CompactWorkspace) {
+    this.detach = guard?.observeRequests(request => this.observe(request));
+    if (workspace) this.detachWorkspace = guard?.registerWorkspace(threadId => threadId === this.threadId() ? workspace() : undefined);
   }
   get active() { return !!this.job; }
   get activeTurnId() { return this.job?.manual && !this.job.itemSeen ? undefined : this.job?.turnId; }
-  canStartAutomatic() { return !this.job && !this.closed && !this.disabled && !this.uncertain; }
-  startAutomatic(previousTurnId: string) { return this.startJob(false, previousTurnId); }
+  get localRejection() { return this.rejection; }
+  private observe(request: GuardRequestSize) {
+    if (request.threadId !== this.threadId() || this.closed || this.job || this.uncertain) return;
+    this.rejection = request.rejected;
+    if (this.disabled) return;
+    this.observedBytes = request.inputBytes;
+    if (request.rejected) { this.pendingBytes = Math.max(this.pendingBytes, request.inputBytes); return; }
+    if (request.inputBytes < request.budget * 0.6) { this.armed = true; return; }
+    // If native compaction still leaves a large payload, do not compact every
+    // turn. Rearm after a small request or substantial further history growth.
+    if (request.inputBytes >= request.budget * 0.8 && Date.now() >= this.retryAfter
+      && (this.armed || this.attemptedBytes > 0 && request.inputBytes >= this.attemptedBytes * 1.2))
+      this.pendingBytes = Math.max(this.pendingBytes, request.inputBytes);
+  }
+  nativeCompacted() {
+    this.attemptedBytes = Math.max(this.observedBytes, this.pendingBytes);
+    this.discardPending(); this.armed = false;
+  }
+  discardPending() { this.pendingBytes = 0; this.rejection = undefined; }
+  start(previousTurnId?: string, recovery = false): Promise<AutoCompactionResult> | undefined {
+    if (!this.pendingBytes || this.job || this.closed || this.disabled || this.uncertain || Date.now() < this.retryAfter || recovery && !this.rejection) return;
+    this.attemptedBytes = this.pendingBytes; this.pendingBytes = 0; this.rejection = undefined; this.armed = false;
+    return this.startJob(false, previousTurnId);
+  }
   startManual() { return this.startJob(true); }
   private startJob(manual: boolean, previousTurnId?: string): Promise<AutoCompactionResult> | undefined {
-    if (!this.canStartAutomatic()) return;
+    if (this.job || this.closed || this.disabled || this.uncertain) return;
     const threadId = this.threadId();
     if (!threadId) return;
     let resolve!: Job['resolve'];
@@ -72,6 +103,7 @@ export class CodexAutoCompaction {
         }
         return true;
       }
+      if (method === 'item/completed' && p.item?.type === 'contextCompaction') this.nativeCompacted();
       return false;
     }
     if (!/^(turn\/|item\/|error$)/.test(method)) return false;
@@ -103,6 +135,14 @@ export class CodexAutoCompaction {
     clearTimeout(job.timer); this.job = undefined;
     if (result.status === 'uncertain') this.uncertain = job;
     else this.remember(job.turnId);
+    if (result.status === 'completed') {
+      this.failures = 0; this.retryAfter = 0;
+      if (job.manual) this.nativeCompacted();
+    }
+    else {
+      this.armed = true;
+      this.retryAfter = Date.now() + Math.min(30 * 60_000, 60_000 * 2 ** Math.min(this.failures++, 5));
+    }
     job.resolve({ ...result, turnId: job.turnId });
   }
   async assertReady() {
@@ -123,13 +163,14 @@ export class CodexAutoCompaction {
     throw new Error('尚未确认上下文压缩已结束，请稍后重试或重新连接会话。');
   }
   async cancel() {
+    this.pendingBytes = 0;
     const turnId = this.activeTurnId;
     if (turnId) await this.rpc.request('turn/interrupt', { threadId: this.threadId(), turnId }, 5000);
     // Before turn/started, closing the runtime is the only reliable cancellation.
     return !!turnId;
   }
   close() {
-    this.closed = true; this.detachCheck?.();
+    this.closed = true; this.detach?.(); this.detachWorkspace?.(); this.pendingBytes = 0;
     this.complete({ status: 'closed' });
   }
 }
