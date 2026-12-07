@@ -85,6 +85,24 @@ test('availability, permission and network failures do not request a QR login', 
   }
 });
 
+test('login verification accepts the WeLink CLI IM envelope and still rejects failed or incomplete replies', async () => {
+  let response: unknown;
+  const cli = new WeLinkCli(async args => args[0] === 'auth' ? '  User Token: valid' : JSON.stringify(response));
+  const auth = new WeLinkAuth({ verify: signal => cli.verifyLogin(signal) });
+
+  response = { app_service_id: '1', conversation_info: [], error: { error_code: 'IM.0000', error_msg: 'success' } };
+  assert.deepEqual(await auth.check(), { state: 'authenticated' });
+
+  response = { app_service_id: '1', error: { error_code: 'IM.0000', error_msg: 'success' } };
+  assert.deepEqual(await auth.check(), { state: 'error', reason: 'unsupported' });
+
+  response = { conversation_info: [], error: { error_code: '401', error_msg: 'Unauthorized' } };
+  assert.deepEqual(await auth.check(), { state: 'login-required' });
+
+  response = { conversation_info: [], error: { error_code: 'IM.9999', error_msg: 'Request failed' } };
+  assert.deepEqual(await auth.check(), { state: 'error', reason: 'failed' });
+});
+
 test('QR polling returns only the matrix and verification must succeed before authentication', async () => {
   const child = new FakeChild();
   const verify = Promise.withResolvers<void>();
@@ -175,7 +193,7 @@ test('the CLI can report QR expiry before the local expiry timer', async () => {
 
 test('the login client rejects unsupported QR output and bounds output with a hard cap', async () => {
   for (const [output, reason] of [
-    ['If QR code is not displayed correctly, open this URL to scan:\nhttps://login.invalid/private', 'unsupported'],
+    ['If QR code is not displayed correctly, open this URL to scan:\nhttps://login.invalid/private', 'qr-unreadable'],
     ['x'.repeat(129 * 1024), 'failed'],
   ] as const) {
     const child = new FakeChild();

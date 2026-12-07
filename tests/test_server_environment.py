@@ -207,6 +207,54 @@ class EnvironmentTests(unittest.TestCase):
             self.assertEqual([call.args[0][1] for call in run.call_args_list], ['daemon-reload', 'enable', 'restart', 'is-active'])
             self.assertIn('Restart=on-failure', (root / 'team-agent-storage-test.service').read_text())
 
+    def test_supervisor_uses_autostart_for_new_program_and_restarts_existing_program(self):
+        name = 'team-agent-storage-test'
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            backend = {'kind': 'supervisor', 'directory': directory, 'suffix': '.conf', 'command': 'supervisorctl', 'config': str(root / 'supervisord.conf')}
+            running = name + ' RUNNING pid 123, uptime 0:00:02'
+            with patch.object(admin, 'trusted_service_path'), patch('time.sleep'), patch.object(admin, 'run', side_effect=[name + ': available', '', name + ' STARTING', running, '', running]) as run:
+                admin.activate_content_worker(root, root / 'content.py', name, backend)
+                admin.activate_content_worker(root, root / 'content.py', name, backend)
+            self.assertEqual([call.args[0][3:] for call in run.call_args_list], [['reread'], ['update', name], ['status', name], ['status', name], ['restart', name], ['status', name]])
+
+    def test_worker_confirmation_matches_target_hash_and_current_service_pid(self):
+        name = 'team-agent-storage-test'
+        with tempfile.TemporaryDirectory() as directory:
+            ready = pathlib.Path(directory) / 'ready.json'
+            ready.write_text('{"pid": 123, "sha256": "target"}', encoding='utf-8')
+            with patch.object(admin, 'run', return_value='123') as run:
+                admin.wait_for_content_worker(ready, name, {'kind': 'systemd'}, 'target')
+            run.assert_called_once_with(['systemctl', 'show', '--property=MainPID', '--value', name])
+            with patch.object(admin, 'run', return_value='456'), patch('time.monotonic', side_effect=[0, 1, 6]), patch('time.sleep'):
+                with self.assertRaisesRegex(RuntimeError, '目标版本'):
+                    admin.wait_for_content_worker(ready, name, {'kind': 'systemd'}, 'target')
+
+    def test_upgrade_skips_acls_and_recovers_original_worker_after_interruption(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            control = root / '.workbench/admin'
+            control.mkdir(parents=True)
+            program = control / 'content.py'
+            backup = control / 'content.py.previous'
+            program.write_bytes(b'print("interrupted")')
+            previous = b'print("previous")'
+            backup.write_bytes(previous)
+            target = b'print("target")'
+            state = {'teamId': 'test', 'storageVersion': 1, 'users': {'member': {'enabled': True}}, 'groups': {}}
+            phases, started = [], []
+            with patch.object(admin, 'CONTENT_WORKER_BASE64', base64.b64encode(target).decode(), create=True), patch.object(admin, 'prepare_request_directories') as requests, patch.object(admin, 'protect_public_tree') as public, patch.object(admin, 'terminate_connections') as terminate, patch.object(admin, 'activate_content_worker', side_effect=lambda *args, **kwargs: started.append(program.read_bytes())), patch.object(admin, 'wait_for_content_worker', side_effect=RuntimeError('bad worker')):
+                with self.assertRaisesRegex(RuntimeError, 'bad worker'):
+                    admin.install_content_worker(root, state, reconnect=False, backend={'kind': 'systemd'}, progress=phases.append)
+            requests.assert_not_called()
+            public.assert_not_called()
+            terminate.assert_not_called()
+            self.assertEqual(started, [target, previous])
+            self.assertEqual(program.read_bytes(), previous)
+            self.assertFalse(backup.exists())
+            self.assertNotIn('storageWorkerHash', state)
+            self.assertEqual(phases, ['staging', 'restarting', 'verifying', 'rolling_back'])
+
     def test_failed_worker_start_does_not_mark_storage_ready(self):
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory); (root / '.workbench/admin').mkdir(parents=True)

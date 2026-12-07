@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { atomicJson } from '../core/store';
 import { createWeLinkCli, type WeLinkCli } from '../core/welink-cli';
 import type { Workbench } from '../core/workbench';
+import { weLinkConversationIdentitySchema, weLinkConversationKey, weLinkConversationSchema } from '../shared/welink';
 
 const localSessionId = z.string().regex(/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}(?:-[1-5])?$/i);
 const numericId = z.string().regex(/^[1-9]\d{0,19}$/);
@@ -14,13 +15,13 @@ const session = z.object({ id: localSessionId });
 const group = session.extend({ groupId: numericId });
 const search = session.extend({ query: z.string().trim().max(200) });
 const messages = session.extend({
-  conversation: z.discriminatedUnion('kind', [
-    z.object({ kind: z.literal('group'), id: numericId }),
-    z.object({ kind: z.literal('person'), id: z.string().regex(/^[a-z0-9][a-z0-9_.@-]{0,127}$/i) }),
-  ]),
+  conversation: weLinkConversationIdentitySchema,
   before: numericId.optional(),
   limit: pageSize,
 });
+const saveConversation = session.extend({ conversation: weLinkConversationSchema });
+const removeConversation = session.extend({ conversation: weLinkConversationIdentitySchema });
+const conversationsFileSchema = z.object({ version: z.literal(1), conversations: z.array(weLinkConversationSchema) });
 const verify = group.extend({ input: z.string().trim().min(1).max(1500) });
 const bind = group.extend({ token: z.uuid() });
 const directory = group.extend({
@@ -36,10 +37,11 @@ type Binding = z.infer<typeof bindingSchema>;
 type BindingWorkbench = Pick<Workbench, 'store' | 'memberUsageOwner' | 'accountEpoch'>;
 type Review = { token: string; owner: string; epoch: number; spaceId: string; expiresAt: number };
 type ReadCli = Pick<WeLinkCli, 'searchConversations' | 'listMessages' | 'listOnebox'>;
+type WeLinkActionOptions = { cli?: ReadCli; appDataRoot?: string };
 
 export const welinkCli = createWeLinkCli();
 const reviews = new WeakMap<Workbench, Map<string, Review>>();
-const bindingWrites = new Map<string, Promise<unknown>>();
+const fileWrites = new Map<string, Promise<unknown>>();
 const reviewTtlMs = 5 * 60 * 1000;
 
 function bindingOwner(workbench: BindingWorkbench) {
@@ -60,13 +62,22 @@ async function readBindings(file: string): Promise<Binding[]> {
   }
 }
 
-function serializeBinding<T>(file: string, write: () => Promise<T>): Promise<T> {
+function serializeWrite<T>(file: string, write: () => Promise<T>): Promise<T> {
   const key = process.platform === 'win32' ? file.toLowerCase() : file;
-  const next = (bindingWrites.get(key) || Promise.resolve()).catch(() => {}).then(write);
-  bindingWrites.set(key, next);
-  const release = () => { if (bindingWrites.get(key) === next) bindingWrites.delete(key); };
+  const next = (fileWrites.get(key) || Promise.resolve()).catch(() => {}).then(write);
+  fileWrites.set(key, next);
+  const release = () => { if (fileWrites.get(key) === next) fileWrites.delete(key); };
   void next.then(release, release);
   return next;
+}
+
+async function readSavedConversations(file: string) {
+  try {
+    return conversationsFileSchema.parse(JSON.parse(await fs.readFile(file, 'utf8'))).conversations;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw new Error('已保存的 WeLink 对话无法读取，原文件已保留，请查看日志', { cause: error });
+  }
 }
 
 function accountChanged() {
@@ -107,7 +118,8 @@ function pendingReviews(workbench: Workbench) {
   return pending;
 }
 
-export async function handleWeLinkAction(action: string, raw: unknown, workbench: Workbench, cli: ReadCli = welinkCli): Promise<unknown> {
+export async function handleWeLinkAction(action: string, raw: unknown, workbench: Workbench,
+  { cli = welinkCli, appDataRoot = workbench.store.root }: WeLinkActionOptions = {}): Promise<unknown> {
   const { id } = session.parse(raw);
   const epoch = workbench.accountEpoch;
   const owner = bindingOwner(workbench);
@@ -119,6 +131,28 @@ export async function handleWeLinkAction(action: string, raw: unknown, workbench
 
   let value: unknown;
   switch (action) {
+    case 'welink.listSavedConversations':
+      value = await readSavedConversations(path.resolve(appDataRoot, 'welink-conversations.json'));
+      break;
+    case 'welink.saveConversation':
+    case 'welink.removeSavedConversation': {
+      const add = action === 'welink.saveConversation' ? saveConversation.parse(raw).conversation : undefined;
+      const key = weLinkConversationKey(add ?? removeConversation.parse(raw).conversation);
+      const file = path.resolve(appDataRoot, 'welink-conversations.json');
+      value = await serializeWrite(file, async () => {
+        const saved = await readSavedConversations(file);
+        currentSession();
+        const index = saved.findIndex(item => weLinkConversationKey(item) === key);
+        if (index >= 0) {
+          if (add) saved[index] = add;
+          else saved.splice(index, 1);
+        } else if (add) saved.push(add);
+        else return saved;
+        await atomicJson(file, { version: 1, conversations: saved });
+        return saved;
+      });
+      break;
+    }
     case 'welink.searchConversations': {
       const { query } = search.parse(raw);
       const results = await Promise.all((['group', 'person'] as const).map(kind => cli.searchConversations({ query, kind })));
@@ -146,7 +180,7 @@ export async function handleWeLinkAction(action: string, raw: unknown, workbench
       const { groupId, token } = bind.parse(raw);
       const file = bindingFile(workbench);
       const key = JSON.stringify([id, groupId]);
-      value = await serializeBinding(file, async () => {
+      value = await serializeWrite(file, async () => {
         currentSession();
         const pending = pendingReviews(workbench);
         const review = pending.get(key);

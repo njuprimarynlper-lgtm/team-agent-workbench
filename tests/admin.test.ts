@@ -84,7 +84,8 @@ test('first admin connection uploads missing dependencies after sudo and retries
 async function fixture(role: 'root' | 'sudo' | 'project', writableManifest = false, alias = 'worker', login?: string) {
   const requests: any[] = [], commands: string[] = [], clients: any[] = [], programs: string[] = [], uploads: Buffer[] = [];
   const state: any = { initialized: true, users: {}, groups: {}, sftpConfigured: true, storageVersion: 1 };
-  const control = { failNext: false, holdStorage: false, startupError: '', authenticationAttempts: 0, missingCommands: [] as string[], setupIssues: [] as string[], needsOffline: false, failOffline: false };
+  let upgrade: { id: string; status: 'queued' | 'running' | 'done'; phase: string } | undefined;
+  const control = { loseUpgradeAck: false, failNext: false, holdStorage: false, startupError: '', authenticationAttempts: 0, missingCommands: [] as string[], setupIssues: [] as string[], needsOffline: false, failOffline: false };
   const server = new Server({ hostKeys: [key] }, client => {
     clients.push(client); client.on('error', () => {});
     client.on('authentication', context => { if (context.method === 'password') control.authenticationAttempts++; context.method === 'password' && context.password === 'login-secret' && (!login || context.username === login) ? context.accept() : context.reject(); });
@@ -147,6 +148,17 @@ async function fixture(role: 'root' | 'sudo' | 'project', writableManifest = fal
             if (input.expectedTeamId && input.op !== 'probe' && input.expectedTeamId !== state.teamId) {
               channel.write(JSON.stringify({ ok: false, error: '[MEMBER_TEAM] 团队身份已变化' }) + '\n'); channel.exit(1); channel.end(); continue;
             }
+            if (input.op === 'storage_upgrade' || input.op === 'storage_upgrade_status') {
+              if (input.op === 'storage_upgrade') {
+                upgrade ??= { id: input.upgradeId, status: 'queued', phase: 'waiting' };
+                if (control.loseUpgradeAck) { channel.end(); return; }
+              } else if (upgrade && (!input.upgradeId || input.upgradeId === upgrade.id)) {
+                upgrade = { ...upgrade, status: 'done', phase: 'complete' };
+              }
+              const receipt = input.op === 'storage_upgrade' || !input.upgradeId || input.upgradeId === upgrade?.id ? upgrade : null;
+              channel.write(JSON.stringify({ ok: true, value: { upgrade: receipt ?? null } }) + '\n');
+              channel.exit(0); channel.end(); continue;
+            }
             if (input.op === 'members_sync') {
               const { users, groups, ...metadata } = state;
               const full = input.since === undefined;
@@ -171,6 +183,27 @@ async function fixture(role: 'root' | 'sudo' | 'project', writableManifest = fal
   return { requests, commands, programs, uploads, control, state, port: address.port, close: async () => { clients.forEach(c => c.end()); await new Promise<void>(r => server.close(() => r())); } };
 }
 
+test('server upgrade checks the same job after its SSH acknowledgment was lost', async () => {
+  const f = await fixture('root');
+  const remote = new AdminConnection(path.resolve('server/admin.py'), () => {});
+  const id = '9f9b545d-bc01-4181-804d-421cb1e740da';
+  try {
+    await remote.connect({ host: '127.0.0.1', port: f.port, username: 'root', root: '/srv/teamspace', fingerprint: '' }, 'login-secret', '', async () => true);
+    assert.equal(f.requests.at(-1).duringStorageUpgrade, true);
+    assert.deepEqual(await remote.storageUpgradeStatus(), { upgrade: null });
+    f.control.loseUpgradeAck = true;
+    await assert.rejects(remote.startStorageUpgrade(id), /未返回结果/);
+    assert.equal(remote.snapshot.busy, false);
+    assert.equal(remote.snapshot.state?.initialized, true);
+    assert.deepEqual(await remote.storageUpgradeStatus(id), { upgrade: { id, status: 'done', phase: 'complete' } });
+    assert.deepEqual(f.requests.slice(-2).map(({ op, upgradeId }) => [op, upgradeId]), [
+      ['storage_upgrade', id], ['storage_upgrade_status', id],
+    ]);
+  } finally {
+    remote.disconnect(); await f.close();
+  }
+});
+
 test('server update uploads current worker files after a rebuild without reconnecting', async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'workbench-admin-code-'));
   const f = await fixture('root'), remote = new AdminConnection(path.join(directory, 'admin.py'), () => {});
@@ -185,11 +218,17 @@ test('server update uploads current worker files after a rebuild without reconne
     await remote.connect({ host: '127.0.0.1', port: f.port, username: 'root', root: '/srv/teamspace', fingerprint: '' }, 'login-secret', '', async () => true);
     assert.match(workerFrom(f.programs.at(-1)!), /old-worker-before-rebuild/);
     await fs.writeFile(path.join(directory, 'content.py'), (await fs.readFile('server/content.py', 'utf8')) + '\n# current-worker-after-rebuild\n');
-    await remote.operation({ op: 'storage_upgrade' });
+    const id = '9f9b545d-bc01-4181-804d-421cb1e740da';
+    const { upgrade } = await remote.startStorageUpgrade(id);
+    assert.deepEqual(upgrade, { id, status: 'queued', phase: 'waiting' });
     const uploaded = workerFrom(f.programs.at(-1)!);
     assert.match(uploaded, /current-worker-after-rebuild/);
     assert.doesNotMatch(uploaded, /old-worker-before-rebuild/);
     assert.equal(f.requests.at(-1).op, 'storage_upgrade');
+    assert.equal(f.requests.at(-1).upgradeId, id);
+    assert.match(f.commands.at(-1)!, /exec\(WORKBENCH_ADMIN_SOURCE\)/);
+    assert.deepEqual((await remote.storageUpgradeStatus(id)).upgrade, { id, status: 'done', phase: 'complete' });
+    assert.match(f.programs.at(-1)!, /CONTENT_WORKER_ZLIB_BASE64 = ''/);
     assert.equal(f.control.authenticationAttempts, 1);
   } finally {
     remote.disconnect(); await f.close();

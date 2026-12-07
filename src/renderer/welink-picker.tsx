@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronRight, FileSpreadsheet, FileText, Folder, FolderOpen, Link, MessageSquare, Search, Users, X } from 'lucide-react';
-import type { WeLinkLinkedSource, WeLinkPickedSource } from '../shared/welink';
+import { weLinkConversationKey as conversationKey, type WeLinkLinkedSource, type WeLinkPickedSource } from '../shared/welink';
 import { contextualError } from './contextual-error';
 import { useWeLinkPickerAuth, WeLinkPickerAuthPanel, type WeLinkPickerCall as PickerCall } from './welink-picker-auth';
+import { useWeLinkSidebarResize, WeLinkSidebarSplitter } from './welink-sidebar-resize';
 import './welink-picker.css';
 
 export type { WeLinkPickedSource } from '../shared/welink';
@@ -24,7 +25,6 @@ type PickerProps = {
   onCommit: (sources: WeLinkPickedSource[]) => void | Promise<void>;
 };
 
-const conversationKey = ({ kind, id }: Conversation) => JSON.stringify([kind, id]);
 type LinkedFile = Pick<FileReference, 'spaceId' | 'id'>;
 const fileKey = (file: LinkedFile) => JSON.stringify([file.spaceId, file.id]);
 const kindLabel = (conversation: Conversation) => conversation.kind === 'group' ? '群聊' : '联系人';
@@ -323,6 +323,13 @@ function GroupSpace({ call, conversation, picked, linked, disabled, onToggle, on
 type View = 'chat' | 'space';
 type ChatState = { page?: MessagePage; loading: boolean; error?: string };
 type ConversationList = { opened: Conversation[]; active: string };
+type SearchResults = { loading: boolean; matches: Conversation[]; error?: string };
+
+function updateConversationList(opened: Conversation[], previous: ConversationList, preferred = previous.active): ConversationList {
+  const index = previous.opened.findIndex(source => conversationKey(source) === previous.active);
+  const active = opened.find(source => conversationKey(source) === preferred) || opened[Math.max(0, Math.min(index, opened.length - 1))];
+  return { opened, active: active ? conversationKey(active) : '' };
+}
 
 export function WeLinkPicker({ sessionId, sessionTitle, api = window.workbench, linked = [], onClose, onCommit }: PickerProps) {
   const id = useId();
@@ -337,12 +344,16 @@ export function WeLinkPicker({ sessionId, sessionTitle, api = window.workbench, 
   const composing = useRef(false);
   const searchTimer = useRef<number | undefined>(undefined);
   const searchGeneration = useRef(0);
-  const dismissed = useRef(new Map<string, number>());
+  const savingList = useRef(false);
   const chatRequests = useRef(new Set<string>());
   const committing = useRef(false);
   const [query, setQuery] = useState('');
-  const [searchStatus, setSearchStatus] = useState<{ loading: boolean; empty?: boolean; error?: string }>({ loading: false });
+  const [searchStatus, setSearchStatus] = useState<SearchResults>({ loading: false, matches: [] });
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [highlighted, setHighlighted] = useState(-1);
   const [sourceList, setSourceList] = useState<ConversationList>({ opened: [], active: '' });
+  const [listStatus, setListStatus] = useState<{ loading: boolean; saving?: boolean; error?: string }>({ loading: true });
+  const [listAttempt, setListAttempt] = useState(0);
   const [tab, setTab] = useState<View>('chat');
   const [chats, setChats] = useState<Record<string, ChatState>>({});
   const [picked, setPicked] = useState<WeLinkPickedSource[]>([]);
@@ -362,6 +373,9 @@ export function WeLinkPicker({ sessionId, sessionTitle, api = window.workbench, 
   const call = auth.call;
   const authReady = auth.state.state === 'authenticated';
   const blocked = busy || !authReady;
+  const resize = useWeLinkSidebarResize(authReady);
+  const popupOpen = searchOpen && Boolean(query.trim()) && !blocked;
+  const resultsId = `${id}-search-results`;
 
   useModal(dialog);
   useEffect(() => {
@@ -375,6 +389,19 @@ export function WeLinkPicker({ sessionId, sessionTitle, api = window.workbench, 
       window.clearTimeout(searchTimer.current);
     };
   }, []);
+  useEffect(() => {
+    if (!authReady) return;
+    let current = true;
+    setListStatus({ loading: true });
+    void rawCall<Conversation[]>('listSavedConversations', {}).then(opened => {
+      if (!current) return;
+      setSourceList(previous => updateConversationList(opened, previous));
+      setListStatus({ loading: false });
+    }, error => {
+      if (current) setListStatus({ loading: false, error: readError(error, '读取已保存的 WeLink 对话') });
+    });
+    return () => { current = false; };
+  }, [authReady, rawCall, listAttempt]);
   useLayoutEffect(() => {
     if (pane.current) pane.current.scrollTop = scrollPositions.current.get(scrollKey) || 0;
   }, [scrollKey]);
@@ -386,44 +413,53 @@ export function WeLinkPicker({ sessionId, sessionTitle, api = window.workbench, 
     focusActive.current = false;
     (sidebar.current?.querySelector<HTMLElement>('button[aria-current="true"]') || searchInput.current)?.focus({ preventScroll: true });
   }, [sourceList]);
+  useLayoutEffect(() => {
+    if (popupOpen && highlighted >= 0) document.getElementById(`${resultsId}-${highlighted}`)?.scrollIntoView({ block: 'nearest' });
+  }, [popupOpen, highlighted, resultsId]);
 
   const search = (term: string, immediately = false) => {
     window.clearTimeout(searchTimer.current);
     const generation = ++searchGeneration.current;
     const text = term.trim();
-    setSearchStatus({ loading: Boolean(text) });
+    setSearchOpen(Boolean(text));
+    setHighlighted(-1);
+    setSearchStatus({ loading: Boolean(text), matches: [] });
     if (!text) return;
     searchTimer.current = window.setTimeout(async () => {
       try {
         const matches = await call<Conversation[]>('searchConversations', { query: text });
         if (generation !== searchGeneration.current) return;
-        setSearchStatus({ loading: false, empty: matches.length === 0 });
-        const hits = new Map(matches.map(source => [conversationKey(source), source]));
-        const visibleHits = [...hits].filter(([key]) => (dismissed.current.get(key) ?? 0) < generation);
-        setSourceList(current => {
-          const existing = new Set(current.opened.map(conversationKey));
-          const added = visibleHits.filter(([key]) => !existing.has(key));
-          const matchedActive = visibleHits.some(([key]) => key === current.active);
-          return {
-            opened: [...current.opened, ...added.map(([, source]) => source)],
-            active: added[0]?.[0] || (matchedActive ? current.active : visibleHits[0]?.[0] || current.active),
-          };
-        });
+        setSearchStatus({ loading: false, matches: [...new Map(matches.map(source => [conversationKey(source), source])).values()] });
       } catch (error) {
-        if (generation === searchGeneration.current) setSearchStatus({ loading: false, error: readError(error, '搜索 WeLink 对话') });
+        if (generation === searchGeneration.current) setSearchStatus({ loading: false, matches: [], error: readError(error, '搜索 WeLink 对话') });
       }
     }, immediately ? 0 : 300);
   };
 
-  const closeSource = (key: string) => {
-    dismissed.current.set(key, searchGeneration.current);
-    focusActive.current = true;
-    setSourceList(current => {
-      const index = current.opened.findIndex(source => conversationKey(source) === key);
-      const opened = current.opened.filter(source => conversationKey(source) !== key);
-      const neighbor = opened[index] || opened[index - 1];
-      return { opened, active: current.active === key ? neighbor ? conversationKey(neighbor) : '' : current.active };
-    });
+  const updateSavedConversations = async (conversation: Conversation, remove = false) => {
+    if (blocked || listStatus.loading || savingList.current) return;
+    savingList.current = true;
+    const selectedFromSearch = searchGeneration.current;
+    setListStatus({ loading: false, saving: true });
+    try {
+      const opened = await rawCall<Conversation[]>(remove ? 'removeSavedConversation' : 'saveConversation', {
+        conversation: remove ? { kind: conversation.kind, id: conversation.id } : conversation,
+      });
+      if (!mounted.current) return;
+      if (remove) focusActive.current = true;
+      else {
+        setTab('chat');
+        if (searchGeneration.current === selectedFromSearch) {
+          search('');
+          setQuery('');
+          searchInput.current?.focus({ preventScroll: true });
+        }
+      }
+      setSourceList(previous => updateConversationList(opened, previous, remove ? previous.active : conversationKey(conversation)));
+      setListStatus({ loading: false });
+    } catch (error) {
+      if (mounted.current) setListStatus({ loading: false, error: readError(error, remove ? '移除 WeLink 对话' : '保存 WeLink 对话') });
+    } finally { savingList.current = false; }
   };
 
   const loadChat = useCallback(async (conversation: Conversation, previous?: MessagePage) => {
@@ -480,7 +516,9 @@ export function WeLinkPicker({ sessionId, sessionTitle, api = window.workbench, 
   const dismiss = () => { if (!committing.current) onClose(); };
   const backdrop = useBackdropDismiss(dismiss);
   const searchLabel = '搜索群名、姓名或工号';
-  const searchMessage = searchStatus.loading ? '正在搜索 WeLink 对话…' : searchStatus.empty ? '没有匹配的群聊或联系人。' : '';
+  const searchMessage = searchStatus.error || (searchStatus.loading ? '正在搜索 WeLink 对话…' : !searchStatus.matches.length ? '没有匹配的群聊或联系人。' : '');
+  const savedKeys = new Set(sourceList.opened.map(conversationKey));
+  const canChangeList = !blocked && !listStatus.loading && !listStatus.saving;
   const options = active?.kind === 'group' ? (['chat', 'space'] as const) : (['chat'] as const);
 
   return <>
@@ -488,18 +526,60 @@ export function WeLinkPicker({ sessionId, sessionTitle, api = window.workbench, 
       onCancel={event => { event.preventDefault(); dismiss(); }}>
       <header><h2 id={`${id}-title`}>关联 WeLink 资料 · {sessionTitle}</h2><button type="button" className="icon" disabled={busy} aria-label="关闭选择器" onClick={dismiss}><X size={18}/></button></header>
       {!authReady && <WeLinkPickerAuthPanel state={auth.state} recheck={auth.recheck} refresh={auth.refresh}/>}
-      <form className="welink-search" hidden={!authReady} onSubmit={event => { event.preventDefault(); if (!blocked && !composing.current) search(query, true); }}>
-        <label><Search size={16}/><input ref={searchInput} type="search" value={query} aria-label={searchLabel} placeholder={searchLabel} autoComplete="off" maxLength={200} disabled={blocked}
-          onCompositionStart={() => { composing.current = true; ++searchGeneration.current; window.clearTimeout(searchTimer.current); }}
-          onCompositionEnd={event => { composing.current = false; search(event.currentTarget.value); }}
-          onChange={event => { setQuery(event.target.value); if (!composing.current) search(event.target.value); }}/></label>
+      <form className="welink-search" hidden={!authReady}
+        onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setSearchOpen(false); }}
+        onSubmit={event => {
+          event.preventDefault();
+          if (blocked || composing.current) return;
+          searchInput.current?.focus({ preventScroll: true });
+          search(query, true);
+        }}>
+        <div className="welink-search-field">
+          <label><Search size={16}/><input ref={searchInput} type="search" role="combobox" aria-autocomplete="list" aria-expanded={popupOpen}
+            aria-controls={popupOpen ? resultsId : undefined} aria-activedescendant={popupOpen && highlighted >= 0 ? `${resultsId}-${highlighted}` : undefined}
+            value={query} aria-label={searchLabel} placeholder={searchLabel} autoComplete="off" maxLength={200} disabled={blocked}
+            onFocus={() => { if (query.trim()) setSearchOpen(true); }}
+            onCompositionStart={() => { composing.current = true; setSearchOpen(false); ++searchGeneration.current; window.clearTimeout(searchTimer.current); }}
+            onCompositionEnd={event => { composing.current = false; search(event.currentTarget.value); }}
+            onChange={event => { setQuery(event.target.value); if (!composing.current) search(event.target.value); }}
+            onKeyDown={event => {
+              if (composing.current || event.nativeEvent.isComposing) return;
+              if (event.key === 'Escape' && popupOpen) {
+                event.preventDefault(); event.stopPropagation(); setSearchOpen(false);
+              } else if (event.key === 'Enter' && popupOpen && highlighted >= 0) {
+                event.preventDefault();
+                if (canChangeList) void updateSavedConversations(searchStatus.matches[highlighted]);
+              } else if (searchStatus.matches.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+                event.preventDefault();
+                const last = searchStatus.matches.length - 1;
+                setSearchOpen(true);
+                setHighlighted(index => event.key === 'ArrowDown' ? (index < last ? index + 1 : 0) : (index > 0 ? index - 1 : last));
+              }
+            }}/></label>
+          {popupOpen && <div className="welink-search-popup">
+            {searchMessage && <p className={`welink-search-feedback${searchStatus.error ? ' is-error' : ''}`} role="status">{searchMessage}</p>}
+            <div className="welink-search-results" id={resultsId} role="listbox" aria-label="WeLink 搜索结果" aria-busy={searchStatus.loading}>
+              {searchStatus.matches.map((source, index) => {
+                const key = conversationKey(source);
+                const Icon = sourceIcon(source);
+                const saved = savedKeys.has(key);
+                return <div key={key} id={`${resultsId}-${index}`} className="welink-search-option" role="option" aria-selected={highlighted === index}
+                  aria-disabled={!canChangeList} data-saved={saved || undefined} onMouseDown={event => event.preventDefault()}
+                  onClick={() => { if (canChangeList) void updateSavedConversations(source); }}>
+                  <Icon size={16}/><span><strong>{source.name}</strong><small>{kindLabel(source)}{source.description && ` · ${source.description}`}</small></span>
+                  {saved && <small className="welink-search-saved">已添加</small>}
+                </div>;
+              })}
+            </div>
+          </div>}
+        </div>
         <button type="submit" className="secondary" disabled={blocked || !query.trim()}>搜索</button>
       </form>
-      <div className="welink-picker-body" hidden={!authReady}>
-        <aside className="welink-sidebar" ref={sidebar} aria-label="WeLink 对话">
+      <div ref={resize.body} style={resize.style} className={'welink-picker-body' + (resize.dragging ? ' is-resizing' : '')} hidden={!authReady}>
+        <aside id={`${id}-sidebar`} className="welink-sidebar" ref={sidebar} aria-label="WeLink 对话">
           <h3>WeLink 对话 <small aria-live="polite">{sourceList.opened.length} 个</small></h3>
-          {searchMessage && <p className="welink-sidebar-status" role="status">{searchMessage}</p>}
-          {searchStatus.error && <p className="welink-error" role="alert">{searchStatus.error}</p>}
+          {listStatus.loading && <p className="welink-sidebar-status" role="status">正在读取已保存的对话…</p>}
+          {listStatus.error && <p className="welink-error" role="alert">{listStatus.error} <button type="button" className="text-button" onClick={() => setListAttempt(attempt => attempt + 1)}>刷新列表</button></p>}
           <div className="welink-conversations">{sourceList.opened.map(source => {
             const key = conversationKey(source);
             const Icon = sourceIcon(source);
@@ -509,10 +589,11 @@ export function WeLinkPicker({ sessionId, sessionTitle, api = window.workbench, 
                 onClick={() => setSourceList(current => ({ ...current, active: key }))}>
                 <Icon size={16}/><span><strong>{source.name}</strong><small>{kindLabel(source)}{description && ` · ${description}`}</small></span>
               </button>
-              <button type="button" className="icon" disabled={busy} aria-label={`关闭${kindLabel(source)}「${source.name}」`} title="关闭对话（保留已选资料）" onClick={() => closeSource(key)}><X size={14}/></button>
+              <button type="button" className="icon" disabled={!canChangeList} aria-label={`移除${kindLabel(source)}「${source.name}」`} title="从对话列表移除，保留已选资料" onClick={() => void updateSavedConversations(source, true)}><X size={14}/></button>
             </div>;
           })}</div>
         </aside>
+        <WeLinkSidebarSplitter resize={resize} controls={`${id}-sidebar`}/>
         <section className="welink-detail" aria-label="会话资料">
           {active && <>
             <div className="welink-detail-heading"><h3>{active.name}</h3><span className="welink-kind">{kindLabel(active)}</span></div>
@@ -534,7 +615,7 @@ export function WeLinkPicker({ sessionId, sessionTitle, api = window.workbench, 
             scrollPositions.current.set(scrollKey, content.scrollTop);
             if (!blocked && view === 'chat' && active && chat?.page?.nextCursor && !chat.loading && !chat.error && content.scrollHeight - content.scrollTop - content.clientHeight <= 48) void loadChat(active, chat.page);
           }}>
-            {!active && <div className="welink-start"><strong>搜索群聊或联系人</strong><p>输入群名、姓名或工号，即可查看聊天记录。</p></div>}
+            {!active && !listStatus.loading && <div className="welink-start"><strong>搜索群聊或联系人</strong><p>从搜索结果中选择要保存的对话。</p></div>}
             {active && view === 'chat' && <>
               <div className="welink-section-heading"><strong>聊天记录</strong><small>北京时间 · 最新在前</small></div>
               <div key={activeKey}>{chat?.page?.messages.map(message => <ChatMessage key={message.id} conversation={active} message={message} picked={Boolean(currentPicked?.messages.some(item => item.id === message.id))}

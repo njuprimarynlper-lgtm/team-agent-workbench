@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { RpcMessage } from './rpc';
+import type { GuardRequestSize } from './codex-request-guard';
 
 export interface SharedClient {
   id: string;
@@ -7,7 +8,7 @@ export interface SharedClient {
   upstream(message: RpcMessage): void;
 }
 type Client = SharedClient & { actor: string; workbench: boolean };
-type Owner = { clientId: string; actor: string; turnId?: string; requestId: string | number; disconnected?: boolean };
+type Owner = { clientId: string; actor: string; turnId?: string; requestId: string | number; compaction: boolean; disconnected?: boolean };
 type Pending = { alias: string; message: RpcMessage; owner: Owner; answered: boolean; delivered?: boolean; sources: Map<string, { client: Client; id: string | number }> };
 const rpcKey = (client: string, id: string | number) => client + ':' + typeof id + ':' + id;
 const decisions = new Set(['item/commandExecution/requestApproval', 'item/fileChange/requestApproval', 'item/permissions/requestApproval', 'item/tool/requestUserInput', 'mcpServer/elicitation/request']);
@@ -33,6 +34,14 @@ export class CodexApprovalRouter {
     }
     for (const key of this.reads.keys()) if (key.startsWith(id + ':')) this.reads.delete(key);
   }
+  reportRequestSize(request: GuardRequestSize) {
+    const { threadId, turnId, inputBytes, budget, rejected, uploadBytes } = request;
+    if (rejected || uploadBytes === undefined) return;
+    const owner = this.owners.get(threadId);
+    if (!owner || owner.compaction || (turnId && (this.finishedTurns.has(turnId) || (owner.turnId && owner.turnId !== turnId)))) return;
+    const client = this.clients.get(owner.clientId);
+    if (client?.workbench) client.send({ method: 'workbench/requestSize', params: { threadId, turnId, inputBytes, budget } });
+  }
   client(id: string, message: RpcMessage): boolean {
     const client = this.clients.get(id); if (!client) return true;
     const p: any = message.params || {};
@@ -57,7 +66,7 @@ export class CodexApprovalRouter {
         client.send({ id: message.id, error: { code: -32001, message: '这条会话已有任务正在运行，请等本轮结束后发送' } });
         return true;
       }
-      this.owners.set(p.threadId, { clientId: id, actor: client.actor, requestId: message.id });
+      this.owners.set(p.threadId, { clientId: id, actor: client.actor, requestId: message.id, compaction });
       this.starts.set(rpcKey(id, message.id), p.threadId);
     }
     if (['thread/read', 'thread/resume'].includes(message.method || '') && message.id !== undefined && typeof p.threadId === 'string') {

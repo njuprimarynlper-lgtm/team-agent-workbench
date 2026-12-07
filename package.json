@@ -1,6 +1,6 @@
 {
   "name": "team-agent-workbench",
-  "version": "2.3.75",
+  "version": "2.3.77",
   "private": true,
   "description": "Windows team workspace for local Codex, Cursor and Claude Code agents with Linux SFTP sharing",
   "main": "dist/user/main.cjs",
@@ -76,7 +76,9 @@
     "test:logs-ui": "node scripts/logging-smoke.mjs"
   },
   "dependencies": {
+    "ajv": "8.20.0",
     "archiver": "^8.0.0",
+    "js-yaml": "4.3.2",
     "katex": "^0.19.0",
     "lucide-react": "^1.46.0",
     "mermaid": "12.2.0",
@@ -99,11 +101,13 @@
     "@types/react-dom": "^19.3.0",
     "@types/ssh2": "^1.15.6",
     "@types/ws": "^8.18.2",
+    "@xmldom/xmldom": "0.8.15",
     "electron": "^44.3.0",
     "electron-builder": "^26.15.3",
     "esbuild": "^0.28.2",
     "tsx": "^4.23.13",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "unzipper": "0.12.5"
   },
   "engines": {
     "node": ">=22.12.0"

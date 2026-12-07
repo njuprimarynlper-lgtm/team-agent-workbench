@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { deflateSync } from 'node:zlib';
 import type { AdminOperation, AdminProfile, AdminSnapshot, StorageScanRequest, StorageUsageReport } from './types';
-import { storageScanSchema } from './types';
+import { storageScanSchema, storageUpgradeResultSchema } from './types';
 import { systemUsername } from '../core/account-login';
 import type { MemberDelta } from './member-protocol';
 import { installServerDependencies, offlineNeeded, offlineProbeCommand } from './offline-server';
@@ -60,7 +60,7 @@ export class AdminConnection {
       const probe = await this.execute({ op: 'probe' }, this.useSudo);
       if (!probe.administrator) throw new Error('服务器未验证管理员权限');
       this.snapshot = { ...this.snapshot, connected: true, verified: true, role: 'administrator', actor: probe.actor, missingCommands: probe.missingCommands, setupIssues: probe.setupIssues, setupNotes: probe.setupNotes, aclBackend: probe.aclBackend, serviceManager: probe.serviceManager };
-      this.snapshot.state = await this.execute({ op: 'status' }, this.useSudo);
+      this.snapshot.state = await this.execute({ op: 'status', duringStorageUpgrade: true }, this.useSudo);
       if (profile.teamId && profile.teamId !== this.snapshot.state?.teamId) throw new Error('[MEMBER_TEAM] 团队身份已变化，请核对中央节点');
       if (this.snapshot.state?.teamId) this.snapshot.profile!.teamId = this.snapshot.state.teamId;
       this.changed(); return this.snapshot.profile!;
@@ -104,14 +104,14 @@ export class AdminConnection {
   private async execute(payload: object, useSudo: boolean, signal?: AbortSignal, timeoutMs = 90000): Promise<any> {
     if (!this.rawReady || !this.client) return Promise.reject(new Error('请先连接服务器'));
     if (signal?.aborted) return Promise.reject(new Error('已取消空间统计'));
-    const client = this.client, code = await this.loadCode(!('op' in payload) || !['members_sync', 'usage_summary'].includes(String(payload.op)));
+    const client = this.client, code = await this.loadCode(!('op' in payload) || !['members_sync', 'usage_summary', 'storage_upgrade_status'].includes(String(payload.op)));
     if (!this.rawReady || this.client !== client) throw new Error('服务器连接已改变，请重新连接');
     if (signal?.aborted) throw new Error('已取消空间统计');
     // Only a small fixed loader goes in the SSH exec request. The packaged
     // program travels over stdin so feature growth cannot exceed packet limits.
     // Keep both code and JSON reads binary: TextIOWrapper can read ahead and
     // cannot change its encoding after the loader has consumed the first line.
-    const program = `python3 -u -c 'import sys,base64,zlib;print("WORKBENCH_CODE_READY",flush=True);exec(zlib.decompress(base64.b64decode(sys.stdin.buffer.readline())).decode("utf-8"))'`;
+    const program = `python3 -u -c 'import sys,base64,zlib;print("WORKBENCH_CODE_READY",flush=True);WORKBENCH_ADMIN_SOURCE=zlib.decompress(base64.b64decode(sys.stdin.buffer.readline()));exec(WORKBENCH_ADMIN_SOURCE)'`;
     const command = useSudo ? 'sudo -S -p WORKBENCH_SUDO -- ' + program : program;
     const request = { ...payload, root: this.snapshot.profile!.root, expectedTeamId: this.snapshot.profile!.teamId };
     return new Promise((resolve, reject) => {
@@ -121,7 +121,9 @@ export class AdminConnection {
       const timer = setTimeout(() => { channel?.close(); finish(new Error('远端命令超时；可能已部分执行，请刷新状态后再决定是否重试')); }, timeoutMs);
       signal?.addEventListener('abort', abort, { once: true });
       client.exec(command, (error, stream) => {
-        if (error) { finish(error); return; } channel = stream; stream.setEncoding('utf8'); stream.stderr.setEncoding('utf8');
+        if (error) { finish(error); return; }
+        if (settled) { stream.close(); return; }
+        channel = stream; stream.setEncoding('utf8'); stream.stderr.setEncoding('utf8');
         stream.stderr.on('data', (data: Buffer) => {
           diagnostic = (diagnostic + data.toString()).slice(-3000);
           if (diagnostic.includes('WORKBENCH_SUDO')) {
@@ -176,6 +178,26 @@ export class AdminConnection {
       throw error;
     }
     finally { this.snapshot.busy = false; this.changed(); }
+  }
+  async startStorageUpgrade(upgradeId: string) {
+    this.assertStorageUpgradeAllowed();
+    if (this.snapshot.busy) throw new Error('已有管理操作正在执行，请等待结果');
+    const snapshot = this.snapshot;
+    snapshot.busy = true;
+    this.changed();
+    try {
+      return storageUpgradeResultSchema.parse(await this.execute({ op: 'storage_upgrade', upgradeId }, this.useSudo, undefined, 15000));
+    } finally {
+      snapshot.busy = false;
+      this.changed();
+    }
+  }
+  async storageUpgradeStatus(upgradeId?: string) {
+    this.assertStorageUpgradeAllowed();
+    return storageUpgradeResultSchema.parse(await this.execute({ op: 'storage_upgrade_status', upgradeId }, this.useSudo, undefined, 6000));
+  }
+  private assertStorageUpgradeAllowed() {
+    if (!this.snapshot.connected || !this.snapshot.verified || this.snapshot.role !== 'administrator') throw new Error('请先连接并验证中央节点的管理员账号');
   }
   async memberSync(teamId?: string, since?: number, requestIds?: string[]): Promise<MemberDelta> {
     if (!this.snapshot.connected || !this.snapshot.verified) throw new Error('请先连接中央节点');

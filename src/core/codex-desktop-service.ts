@@ -12,6 +12,7 @@ import { processAlive, sameProcess } from './codex-process';
 import { sameNativePath } from './native-transcript';
 import { findCodexRollout, type CodexStorage } from './codex-storage';
 import type { CodexDesktopBridge } from './codex-desktop-bridge';
+import type { CodexDesktopDiagnosticLogs } from './codex-desktop-size-log';
 import type { AgentSession } from '../shared/types';
 import { runtimeAssets } from '../shared/runtime-assets';
 import { prepareDesktopRollout } from './native-publish';
@@ -79,7 +80,7 @@ async function nativeDesktopConnected(bridge: CodexDesktopBridge, pid: number): 
 }
 const jobs = new Map<string,Promise<CodexDesktopBridge>>();
 const desktopJobs = new Map<string,Promise<void>>();
-type Options = { sourceHome?: string; parent?: string; workerFile?: string; privateDirectory?: (parent:string) => Promise<string>; discover?: () => Promise<CodexDesktopTarget>; running?: () => Promise<boolean>; launchWorker?: (file:string,env:NodeJS.ProcessEnv) => Promise<void>; launchDesktop?: (target:CodexDesktopTarget,args:string[],env:NodeJS.ProcessEnv) => Promise<number|void>; desktopConnected?: (bridge:CodexDesktopBridge,pid:number) => Promise<boolean|undefined>; desktopConnectionTimeoutMs?: number };
+type Options = { sourceHome?: string; parent?: string; workerFile?: string; diagnosticLogs?: CodexDesktopDiagnosticLogs; privateDirectory?: (parent:string) => Promise<string>; discover?: () => Promise<CodexDesktopTarget>; running?: () => Promise<boolean>; launchWorker?: (file:string,env:NodeJS.ProcessEnv) => Promise<void>; launchDesktop?: (target:CodexDesktopTarget,args:string[],env:NodeJS.ProcessEnv) => Promise<number|void>; desktopConnected?: (bridge:CodexDesktopBridge,pid:number) => Promise<boolean|undefined>; desktopConnectionTimeoutMs?: number };
 
 /** Lazy, per-personal-profile service. Ordinary Workbench startup never calls ensure(). */
 export class CodexDesktopService implements CodexDesktopIntegration {
@@ -214,7 +215,8 @@ export class CodexDesktopService implements CodexDesktopIntegration {
       if(recovery)await fs.rm(path.join(directory,'failed.txt'),{force:true});
       await fs.writeFile(lockFile,JSON.stringify({pid:process.pid,nonce,at:Date.now(),directory}),{mode:0o600});
       await fs.writeFile(inputFile,JSON.stringify({executable:target.executable,sourceHome:this.sourceHome,cwd:this.sourceHome,stateDirectory:directory,registryFile:path.join(this.parent,'active.json'),
-        ...(this.requestGuardSettings ? {requestGuard:this.requestGuardSettings()} : {}),...(recovery?{recover:true}: {})}),{mode:0o600});
+        ...(this.requestGuardSettings ? {requestGuard:this.requestGuardSettings()} : {}),
+        ...(this.options.diagnosticLogs ? {diagnosticLogs:this.options.diagnosticLogs} : {}),...(recovery?{recover:true}: {})}),{mode:0o600});
       await fs.mkdir(this.sourceHome,{recursive:true});
       const worker=this.options.workerFile || path.join(__dirname,runtimeAssets,'codex-desktop-worker.cjs');
       if(this.options.launchWorker)await this.options.launchWorker(inputFile,env);

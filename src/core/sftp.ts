@@ -1,5 +1,5 @@
 import { teamAccessRevoked, teamManifestUntrusted, teamTransportFailure } from '../shared/team-cache';
-import type { QuestionCommand, QuestionMember, TeamQuestion } from '../shared/questions';
+import type { QuestionCommand, QuestionFile, QuestionList, QuestionMember, TeamQuestion } from '../shared/questions';
 import { groupCommandSchema, type GroupCommand, type TeamGroup } from '../shared/team-groups';
 import { storageRequest } from './storage-requests';
 import { forwardEgress } from './ssh-egress';
@@ -264,6 +264,32 @@ export class SftpConnection {
     catch (error: any) { if (/不支持的内容操作|不支持的任务操作/.test(error.message)) throw new Error('服务器尚未更新任务功能，请管理员在新版管理端点击“更新服务端功能”'); throw error; }
   }
   questionRequest(binding: RemoteBinding, command?: QuestionCommand | 'members'): Promise<TeamQuestion[] | TeamQuestion | QuestionMember[]> { return this.request({ op: 'question', projectId: binding.project.id, command: command || null }, binding).catch((error: Error) => { if (/不支持的内容操作/.test(error.message)) throw new Error('服务器尚未更新寻求帮助功能，请管理员更新服务端功能'); throw error; }); }
+  questionList(binding: RemoteBinding, cursor?: string, known?: Record<string, number>): Promise<QuestionList | TeamQuestion[]> {
+    return this.request({ op: 'question', projectId: binding.project.id, command: null, syncVersion: 1, cursor, known }, binding);
+  }
+  async questionUpload(binding: RemoteBinding, questionId: string, sha256: string, local: string): Promise<Pick<QuestionFile, 'size' | 'sha256' | 'storage'>> {
+    try { return await this.request({ op: 'question_file_upload', projectId: binding.project.id, questionId, sha256 }, binding, local); }
+    catch (error) { if (error instanceof Error && /不支持的内容操作/.test(error.message)) throw new Error('请管理员更新中央节点后再上传求助附件'); throw error; }
+  }
+  async questionFile(binding: RemoteBinding, questionId: string, file: QuestionFile): Promise<FilePreview>;
+  async questionFile(binding: RemoteBinding, questionId: string, file: QuestionFile, local: string): Promise<void>;
+  async questionFile(binding: RemoteBinding, questionId: string, file: QuestionFile, local?: string): Promise<FilePreview | void> {
+    const channel = this.channel(binding), profile = this.profile!;
+    const result = await this.request({ op: 'question_file_download', projectId: binding.project.id, questionId, sha256: file.sha256, name: file.name }, binding);
+    if (this.channel(binding) !== channel || this.profile !== profile || result.sha256 !== file.sha256 || result.size !== file.size || !/^[a-f0-9]{32}$/.test(result.downloadId)) throw new Error('求助附件下载回执无效');
+    const remote = '/.workbench/outbox/' + systemUsername(profile.username) + '/' + file.sha256 + '-' + result.downloadId + '.file';
+    try {
+      if (!local) return await this.previewRemoteFile(channel, remote, file.name);
+      await fsp.mkdir(path.dirname(local), { recursive: true });
+      const temporary = local + '.' + randomUUID() + '.partial';
+      try {
+        await pipeline(channel.createReadStream(remote), fs.createWriteStream(temporary, { flags: 'wx' }));
+        if (await hashFile(temporary) !== file.sha256 || (await fsp.stat(temporary)).size !== file.size) throw new Error('求助附件校验失败');
+        if (this.channel(binding) !== channel || this.profile !== profile) throw new Error('下载期间账号或项目已改变');
+        await fsp.rename(temporary, local);
+      } finally { await fsp.rm(temporary, { force: true }); }
+    } finally { channel.unlink(remote, () => {}); }
+  }
   assignmentMembers(binding: RemoteBinding): Promise<AssignmentMember[]> { return this.assignmentRequest(binding, { op: 'assignment_members' }); }
   assignmentList(binding: RemoteBinding): Promise<ProjectAssignment[]> { return this.assignmentRequest(binding, { op: 'assignment_list' }); }
   assignmentCreate(binding: RemoteBinding, input: AssignmentCreate): Promise<ProjectAssignment> { return this.assignmentRequest(binding, { op: 'assignment_create', task: input }); }
@@ -335,12 +361,16 @@ export class SftpConnection {
     return { buffer: Buffer.concat(chunks).subarray(0, limit), truncated: count > limit };
   }
   async preview(binding: RemoteBinding, target: string, displayName?: string): Promise<FilePreview> {
-    const checked = await this.checked(binding, target); const stats = await this.stat(checked.s, checked.target);
+    const checked = await this.checked(binding, target);
+    return this.previewRemoteFile(checked.s, checked.target, displayName, target);
+  }
+  private async previewRemoteFile(channel: SFTPWrapper, remote: string, displayName?: string, target = remote): Promise<FilePreview> {
+    const stats = await this.stat(channel, remote);
     if (!stats.isFile()) throw new Error('只能预览普通文件');
     const name = displayName || path.posix.basename(target), ext = path.posix.extname(name).toLowerCase();
     const mime: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
-    if (mime[ext] && stats.size <= 5 * 1024 * 1024) { const data = await this.readLimited(checked.s, checked.target, 5 * 1024 * 1024); return { name, path: target, type: 'image', content: `data:${mime[ext]};base64,${data.buffer.toString('base64')}`, size: stats.size, truncated: false }; }
-    const data = await this.readLimited(checked.s, checked.target, MAX_PREVIEW);
+    if (mime[ext] && stats.size <= 5 * 1024 * 1024) { const data = await this.readLimited(channel, remote, 5 * 1024 * 1024); return { name, path: target, type: 'image', content: `data:${mime[ext]};base64,${data.buffer.toString('base64')}`, size: stats.size, truncated: false }; }
+    const data = await this.readLimited(channel, remote, MAX_PREVIEW);
     if (data.buffer.includes(0) || ['.zip', '.pdf', '.docx', '.xlsx', '.exe'].includes(ext)) return { name, path: target, type: 'binary', content: '', truncated: false, size: stats.size };
     return { name, path: target, type: 'text', content: data.buffer.toString('utf8'), truncated: data.truncated, size: stats.size };
   }

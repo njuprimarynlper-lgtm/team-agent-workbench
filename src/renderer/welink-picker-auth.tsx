@@ -17,7 +17,7 @@ type Flow = {
 
 const pollInterval = 750;
 const authenticationFailure = { state: 'error', reason: 'failed' } as const;
-const unsupportedCode = { state: 'error', reason: 'unsupported' } as const;
+const unreadableCode = { state: 'error', reason: 'qr-unreadable' } as const;
 
 function isLoginRequired(error: unknown) {
   const value = error as { code?: string; failure?: { code?: string } } | null;
@@ -81,7 +81,7 @@ export function useWeLinkPickerAuth(rawCall: WeLinkPickerCall) {
         }
         result = authenticationFailure;
       }
-      if (result.state === 'qr' && !validCode(result.matrix, result.expiresAt)) result = unsupportedCode;
+      if (result.state === 'qr' && !validCode(result.matrix, result.expiresAt)) result = unreadableCode;
       setState(result);
       if (result.state === 'authenticated') {
         ++current.revision;
@@ -145,7 +145,8 @@ const errorDetails = {
   unavailable: ['安装 WeLink CLI 后继续', '这台电脑上未检测到 WeLink CLI。请安装后重新检测。'],
   forbidden: ['无法验证 WeLink 账号', '当前 WeLink 账号没有通过服务的权限检查。请确认账号权限后重新检测。'],
   network: ['暂时连不上 WeLink', '请检查网络后重新检测。'],
-  unsupported: ['当前 WeLink CLI 无法显示登录二维码', '请更新 WeLink CLI 后重新检测。'],
+  unsupported: ['无法读取 WeLink CLI 登录检测结果', '请重新检测。若仍失败，请核对工作台与 WeLink CLI 的版本。'],
+  'qr-unreadable': ['工作台未能读取 WeLink 登录二维码', '点击重新检测，再试一次扫码登录。'],
   failed: ['暂时无法检测 WeLink 登录', '请重新检测。'],
 } as const;
 

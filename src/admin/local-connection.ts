@@ -88,7 +88,6 @@ export class LocalAdminConnection {
         for (const { group, user: successor } of continuitySuccessors(state, request)) successor.contentAdminGroups = [...new Set([...(successor.contentAdminGroups || []), group])];
         switch (request.op) {
           case 'status': break;
-          case 'storage_upgrade': throw new Error('本地共享区无需升级服务器文件操作器');
           case 'initialize': break;
           case 'group_create': {
             const label = request.label, name = 'local_' + groupSlug(label), record = state.groups[name];

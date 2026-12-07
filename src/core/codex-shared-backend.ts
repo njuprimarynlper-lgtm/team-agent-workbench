@@ -13,7 +13,7 @@ import { CodexApprovalRouter } from './codex-approval-router';
 import { processAlive, processIdentity, sameProcess, stopOwnedProcess, type ProcessIdentity } from './codex-process';
 import { sameNativePath } from './native-transcript';
 import { extractedCodexCli } from './codex-installation';
-import { CodexRequestGuard, createCodexRequestGuard, type GuardRoute } from './codex-request-guard';
+import { CodexRequestGuard, createCodexRequestGuard, type GuardRoute, type GuardSizeDiagnostic } from './codex-request-guard';
 import { guardNetworkEnvironment } from './codex-guard-transport';
 
 const run = promisify(execFile);
@@ -81,16 +81,17 @@ export function sharedGuardConfigArgs(config: Record<string, any>) {
   };
   return Object.entries(values).flatMap(([key, value]) => ['-c', `${key}=${typeof value === 'string' ? JSON.stringify(value) : value}`]);
 }
-async function startSharedGuard(options: { executable: string; sourceHome: string; cwd: string; env?: NodeJS.ProcessEnv; certificateFile?: string }) {
+async function startSharedGuard(options: { executable: string; sourceHome: string; cwd: string; env?: NodeJS.ProcessEnv; certificateFile?: string; onSizeRejected?: (diagnostic: GuardSizeDiagnostic) => void }) {
   const rpc = new JsonRpc(options.executable, ['app-server', '-c', 'sqlite_home=' + JSON.stringify(options.sourceHome)], options.cwd, true,
     { ...options.env, CODEX_HOME: options.sourceHome, CODEX_SQLITE_HOME: options.sourceHome });
   try {
     await rpc.request('initialize', { clientInfo: { name: 'team_agent_guard_bootstrap', version: '1' } }, 10000);
     rpc.notify('initialized');
-    return await createCodexRequestGuard(rpc, options.cwd, options.env || {}, options.certificateFile ? () => options.certificateFile! : undefined);
+    return await createCodexRequestGuard(rpc, options.cwd, options.env || {}, options.certificateFile ? () => options.certificateFile! : undefined,
+      undefined, options.onSizeRejected);
   } finally { await rpc.close(); }
 }
-export async function startCodexSharedBackend(options: { executable: string; sourceHome: string; cwd: string; stateDirectory: string; env?: NodeJS.ProcessEnv; configArgs?: string[]; recover?: boolean; requestGuard?: { enabled: boolean; certificateFile?: string } }) {
+export async function startCodexSharedBackend(options: { executable: string; sourceHome: string; cwd: string; stateDirectory: string; env?: NodeJS.ProcessEnv; configArgs?: string[]; recover?: boolean; requestGuard?: { enabled: boolean; certificateFile?: string }; onSizeRejected?: (diagnostic: GuardSizeDiagnostic) => void }) {
   let prior: CodexDesktopBridge | undefined, record: BackendRecord | undefined;
   if (options.recover) {
     prior = JSON.parse(await fs.readFile(path.join(options.stateDirectory, 'bridge.json'), 'utf8'));
@@ -107,6 +108,7 @@ export async function startCodexSharedBackend(options: { executable: string; sou
   let descriptor: CodexDesktopBridge;
   let monitor: ReturnType<typeof setInterval> | undefined;
   const clients = new Set<WebSocket>(), router = new CodexApprovalRouter();
+  let onLastClientDisconnected: (() => void) | undefined;
   const websocket = new WebSocketServer({ noServer: true, maxPayload: localCodexPayloadLimit });
   const match = (target: string | undefined) => {
     if (!target || target.length !== route.length) return false;
@@ -136,7 +138,13 @@ export async function startCodexSharedBackend(options: { executable: string; sou
       clients.add(downstream);
       const queued: string[] = []; let bytes = 0;
       const send = (socket: WebSocket, message: unknown) => { if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message)); };
-      const release = () => { router.remove(id); clients.delete(downstream); downstream.terminate(); upstream.terminate(); };
+      const release = () => {
+        router.remove(id);
+        const wasConnected = clients.delete(downstream);
+        downstream.terminate();
+        upstream.terminate();
+        if (wasConnected && clients.size === 0 && !closing) onLastClientDisconnected?.();
+      };
       router.add({ id, send: message => send(downstream, message), upstream: message => {
         if (upstream.readyState === WebSocket.OPEN) sendToCodex(upstream, JSON.stringify(message));
       } });
@@ -218,9 +226,12 @@ export async function startCodexSharedBackend(options: { executable: string; sou
     if (adopted && record?.guard) {
       guard = new CodexRequestGuard({ upstream: record.guard.upstream, compression: record.guard.compression,
         env: await guardNetworkEnvironment(options.env || {}), route: record.guard.route,
-        certificateFile: record.guard.certificateFile ? () => record.guard!.certificateFile! : undefined });
+        certificateFile: record.guard.certificateFile ? () => record.guard!.certificateFile! : undefined, onSizeRejected: options.onSizeRejected });
       await guard.start();
     }
+    // Report before forwarding the model response, so the submitting client
+    // receives the size before the native turn can complete.
+    guard?.observeRequests(request => router.reportRequestSize(request));
     const runtimeExecutable = adopted ? record!.executable : options.executable;
     descriptor = { version: 1, endpoint: 'ws://127.0.0.1:' + port + route, approvalRoutingVersion: 1,
       sourceHome: path.resolve(options.sourceHome), executable: runtimeExecutable, pid: process.pid, process: await processIdentity(process.pid), expiresAt: new Date(Date.now() + 86400000).toISOString(),
@@ -249,6 +260,13 @@ export async function startCodexSharedBackend(options: { executable: string; sou
       }, 2000);
       monitor.unref();
     }
-    return { descriptor, backendPort, close, renew, hasClients: () => clients.size > 0 };
+    return {
+      descriptor, backendPort, close, renew,
+      hasClients: () => clients.size > 0,
+      onLastClientDisconnected(listener: () => void) { onLastClientDisconnected = listener; },
+      connectForIdleCheck: () => new WebSocketRpc('ws://127.0.0.1:' + backendPort, {
+        headers: { Authorization: 'Bearer ' + backendToken },
+      }),
+    };
   } catch (error) { await close(!adopted); throw error; }
 }

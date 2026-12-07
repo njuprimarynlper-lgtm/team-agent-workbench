@@ -94,7 +94,7 @@ async function waitForLogin(options: LoginOptions): Promise<LoginResult> {
     };
     const startup = setTimeout(() => {
       failure = /WeLink QR Code Login|Please scan QR code below/i.test(stdout)
-        ? new WeLinkCliError('unsupported', '当前 WeLink CLI 的二维码格式无法读取，请更新后重试')
+        ? new WeLinkCliError('qr-unreadable', '工作台未能读取 WeLink 登录二维码')
         : weLinkCommandFailure('', 'ETIMEDOUT');
       stop();
     }, options.startupTimeoutMs);
@@ -124,7 +124,7 @@ async function waitForLogin(options: LoginOptions): Promise<LoginResult> {
         stdout = '';
         options.showQr(matrix);
       } else if (/^If QR code is not displayed correctly,/m.test(stdout)) {
-        failure = new WeLinkCliError('unsupported', '当前 WeLink CLI 的二维码格式无法读取，请更新后重试');
+        failure = new WeLinkCliError('qr-unreadable', '工作台未能读取 WeLink 登录二维码');
         stop();
       }
     };

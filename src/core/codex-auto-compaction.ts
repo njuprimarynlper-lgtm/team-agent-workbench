@@ -26,13 +26,13 @@ export class CodexAutoCompaction {
   private detachWorkspace?: () => void;
   constructor(readonly guard: CodexRequestGuard | undefined, private rpc: AgentRpc, private threadId: () => string | undefined,
     private timeoutMs = 10 * 60_000, workspace?: () => CompactWorkspace) {
-    this.detach = guard?.observeRequests(request => this.observe(request));
+    this.detach = guard?.observeRequests(request => this.observeRequest(request));
     if (workspace) this.detachWorkspace = guard?.registerWorkspace(threadId => threadId === this.threadId() ? workspace() : undefined);
   }
   get active() { return !!this.job; }
   get activeTurnId() { return this.job?.manual && !this.job.itemSeen ? undefined : this.job?.turnId; }
   get localRejection() { return this.rejection; }
-  private observe(request: GuardRequestSize) {
+  observeRequest(request: GuardRequestSize) {
     if (request.threadId !== this.threadId() || this.closed || this.job || this.uncertain) return;
     this.rejection = request.rejected;
     if (this.disabled) return;

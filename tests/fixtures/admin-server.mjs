@@ -6,7 +6,7 @@ export async function adminServer() {
   const key = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'pkcs1', format: 'pem' } }).privateKey;
   const fingerprint = 'SHA256:' + createHash('sha256').update(utils.parseKey(key).getPublicSSH()).digest('base64').replace(/=+$/, '');
   const state = { initialized: true, teamId: 'test', loginGroup: 'wb_test_members', sftpConfigured: true, storageVersion: 1, users: {}, groups: { wb_test_ocr: { name: 'wb_test_ocr', label: 'ocr', adminGroup: 'wb_test_ocr_admin', workspace: '/projects/ocr' } }, operations: {} };
-  const requests = [], clients = [], control = { failEnvironment: false, failGroup: true, missingCommands: [], setupIssues: [] };
+  const requests = [], clients = [], control = { failEnvironment: false, failGroup: true, missingCommands: [], setupIssues: [], upgrade: null, dropUpgradeReply: false };
   const server = new Server({ hostKeys: [key] }, client => {
     clients.push(client); client.on('error', () => {});
     client.on('authentication', ctx => ctx.method === 'password' && ctx.username === 'root' && ctx.password === 'test-password' ? ctx.accept() : ctx.reject());
@@ -31,6 +31,15 @@ export async function adminServer() {
               finish(true, { environment: { missingCommands: [], setupIssues: [], setupNotes: [], aclBackend: 'libacl', serviceManager: 'systemd' }, preparedPackages: ['acl'] });
             }, 300);
             return;
+          }
+          if (request.op === 'storage_upgrade' && request.upgradeId) {
+            control.upgrade = { id: request.upgradeId, status: 'running', phase: 'restarting' };
+            if (control.dropUpgradeReply) { channel.end(); return; }
+            finish(true, { upgrade: control.upgrade }); return;
+          }
+          if (request.op === 'storage_upgrade_status') {
+            const upgrade = !request.upgradeId || request.upgradeId === control.upgrade?.id ? control.upgrade : null;
+            finish(true, { upgrade }); return;
           }
           if (request.op === 'status') { finish(true, state); return; }
           if (request.op === 'group_create' && control.failGroup) {

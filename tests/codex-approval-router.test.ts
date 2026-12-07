@@ -107,3 +107,26 @@ test('workbench compact and a desktop turn cannot supersede one another in the s
   f.router.server('desktop', { method: 'turn/completed', params: { threadId: 'thread', turn: { id: 'compact' } } });
   assert.equal(f.router.client('desktop', desktopTurn), false);
 });
+
+test('request size reaches only the submitting Workbench turn, never a desktop turn or compact', () => {
+  const f = fixture(), work = f.add('owner', 'team_agent_workbench_session'),
+    observer = f.add('observer', 'team_agent_workbench_other'), desktop = f.add('desktop');
+  const size = { threadId: 'thread', turnId: 'turn', budget: 1_000_000, inputBytes: 800_000, uploadBytes: 200_000 };
+  f.router.reportRequestSize(size);
+  f.start('desktop');
+  f.router.reportRequestSize(size);
+  f.router.server('desktop', { method: 'turn/completed', params: { threadId: 'thread', turn: { id: 'turn' } } });
+  f.start('owner', 'user-turn');
+  f.router.reportRequestSize(size);
+  f.router.reportRequestSize({ ...size, turnId: 'user-turn', uploadBytes: undefined, rejected: 'local refusal' });
+  f.router.reportRequestSize({ ...size, turnId: 'user-turn' });
+  assert.deepEqual(work.received, [{
+    method: 'workbench/requestSize', params: { threadId: 'thread', turnId: 'user-turn', budget: 1_000_000, inputBytes: 800_000 },
+  }]);
+  assert.deepEqual(observer.received, []);
+  assert.deepEqual(desktop.received, []);
+  f.router.server('observer', { method: 'turn/completed', params: { threadId: 'thread', turn: { id: 'user-turn' } } });
+  assert.equal(f.router.client('owner', { id: 2, method: 'thread/compact/start', params: { threadId: 'thread' } }), false);
+  f.router.reportRequestSize({ ...size, turnId: undefined });
+  assert.equal(work.received.length, 1);
+});

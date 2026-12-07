@@ -1,4 +1,5 @@
-import type { QuestionCommand, QuestionMember, TeamQuestion } from '../shared/questions';
+import type { QuestionCommand, QuestionFile, QuestionList, QuestionMember, TeamQuestion } from '../shared/questions';
+import { attachmentPath } from '../shared/attachments';
 import type { GroupCommand } from '../shared/team-groups';
 import type { ContentEdit, ContentMerge, ContentMetadata } from '../shared/content';
 import type { SharedServerRoute } from '../shared/egress';
@@ -66,6 +67,21 @@ export class SharedFiles {
   contentHistory(binding: RemoteBinding, id?: string, revision?: number, summary = false) { return this.access(binding, () => this.backend.contentHistory(binding, id, revision, summary)); }
   contentMerge(binding: RemoteBinding, change: ContentMerge) { return this.access(binding, () => this.backend.contentMerge(binding, change)); }
   questionRequest(binding: RemoteBinding, command?: QuestionCommand | 'members'): Promise<TeamQuestion[] | TeamQuestion | QuestionMember[]> { return this.access(binding, () => this.backend.questionRequest(binding, command)); }
+  questionList(binding: RemoteBinding, cursor?: string, known?: Record<string, number>): Promise<QuestionList | TeamQuestion[]> {
+    return this.access(binding, () => this.backend instanceof SftpConnection ? this.backend.questionList(binding, cursor, known) : this.backend.questionRequest(binding) as Promise<TeamQuestion[]>);
+  }
+  questionUpload(binding: RemoteBinding, questionId: string, sha256: string, local: string): Promise<Pick<QuestionFile, 'size' | 'sha256' | 'storage'>> {
+    return this.access(binding, () => this.backend instanceof SftpConnection
+      ? this.backend.questionUpload(binding, questionId, sha256, local) : this.backend.uploadAttachment(binding, local, sha256, () => {}));
+  }
+  questionPreview(binding: RemoteBinding, questionId: string, file: QuestionFile) {
+    return this.access(binding, () => this.backend instanceof SftpConnection && file.storage === 'question'
+      ? this.backend.questionFile(binding, questionId, file) : this.backend.preview(binding, attachmentPath({ ...binding, username: file.owner }, file.sha256), file.name));
+  }
+  questionDownload(binding: RemoteBinding, questionId: string, file: QuestionFile, local: string) {
+    return this.access(binding, () => this.backend instanceof SftpConnection && file.storage === 'question'
+      ? this.backend.questionFile(binding, questionId, file, local) : this.backend.download(binding, attachmentPath({ ...binding, username: file.owner }, file.sha256), local, () => {}, file));
+  }
   assignmentMembers(binding: RemoteBinding) { return this.access(binding, () => this.backend.assignmentMembers(binding)); }
   assignmentList(binding: RemoteBinding) { return this.access(binding, () => this.backend.assignmentList(binding)); }
   assignmentCreate(binding: RemoteBinding, input: AssignmentCreate) { return this.access(binding, () => this.backend.assignmentCreate(binding, input)); }

@@ -63,7 +63,7 @@ export function redactedHistoricalSummaryItem(item: any) {
 /** Only closed tool groups may be crossed, including results arriving after other messages. */
 export function guardHistory(body: ResponseBody, level: GuardHistoryLevel = 'conservative', retainedResults?: ReadonlySet<number>) {
   if (!Array.isArray(body.input) || body.input.length < 2 || body.previous_response_id || body.conversation || body.input.some(item => item?.type === 'item_reference'))
-    throw new Error('请求达到 1 MB，续接引用或当前输入不能安全摘要，原推理请求未上传');
+    throw new Error('请求超出大小限制，续接引用或当前输入不能安全摘要，原请求未上传');
   if (body.input.length > 20000) throw new Error('历史结构过大，无法安全缩小请求，原推理请求未上传');
   const items = body.input, protectedIndices = new Set<number>(retainedResults), omittedIndices = new Set<number>();
   // The last user message begins the active turn, even when native reasoning or
@@ -120,7 +120,7 @@ export function guardHistory(body: ResponseBody, level: GuardHistoryLevel = 'con
 }
 
 /** A cut may not split a native turn (including a steer), or any tool call from its last result. */
-function localTurnCutoffs(history: ReturnType<typeof guardHistory>) {
+function localTurnCutoffs(history: ReturnType<typeof guardHistory>, progressive: boolean) {
   const { items, activeStart, spans } = history;
   const nativeTurns = new Map<string, { start: number; end: number }>();
   const starts: number[] = [];
@@ -156,22 +156,28 @@ function localTurnCutoffs(history: ReturnType<typeof guardHistory>) {
     while (index >= 0 && crossed[starts[index]]) index--;
     if (index >= 0 && starts[index] > first) cutoffs.add(starts[index]);
   }
+  if (progressive) {
+    // Check small batches first while bounding the number of compression attempts.
+    const completeBoundaries = starts.filter(start => start > first && !crossed[start]);
+    for (let count = 1; count <= completeBoundaries.length; count *= 2) cutoffs.add(completeBoundaries[count - 1]);
+    return { first, cutoffs: new Set([...cutoffs].sort((a, b) => a - b)) };
+  }
   return { first, cutoffs };
 }
 
 const historicalNote = (value: string) => ({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: value }] });
 
 /** Local candidates only change this outbound body. The caller measures the encoded bytes before sending. */
-export function* localHistoryCandidates(body: ResponseBody): Iterable<ResponseBody> {
+export function* localHistoryCandidates(body: ResponseBody, options: { progressive?: boolean; retainedResults?: ReadonlySet<number> } = {}): Iterable<ResponseBody> {
   if (!Array.isArray(body.input) || body.input.length > 20000) return;
-  const unfinishedCalls = new Set<number>();
+  const unfinishedCalls = new Set(options.retainedResults);
   body.input.forEach((item, i) => {
     if (callTypes.has(item?.type) && item.status !== undefined && item.status !== 'completed') unfinishedCalls.add(i);
   });
   let history: ReturnType<typeof guardHistory>;
   try { history = guardHistory(body, 'local', unfinishedCalls); } catch { return; }
   const { items, omittedIndices, protectedIndices } = history;
-  const { first, cutoffs } = localTurnCutoffs(history);
+  const { first, cutoffs } = localTurnCutoffs(history, !!options.progressive);
   // First replay all visible conversation and tool output. Keep readable reasoning summaries in place.
   let previousCount = 0;
   for (const end of cutoffs) {

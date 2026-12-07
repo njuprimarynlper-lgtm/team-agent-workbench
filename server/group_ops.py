@@ -18,6 +18,76 @@ import time as _tg_time
 def tg_now():
     return _tg_date.datetime.now(_tg_date.timezone.utc).isoformat()
 
+def retention_time(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        stamp = _tg_date.datetime.fromisoformat(value.replace('Z', '+00:00'))
+        return stamp.astimezone(_tg_date.timezone.utc) if stamp.tzinfo else None
+    except ValueError:
+        return None
+
+
+def retention_deadline(value, days=10):
+    stamp = retention_time(value)
+    return (stamp + _tg_date.timedelta(days=days)).isoformat() if stamp else None
+
+
+def tg_recycle_deadline(root, group):
+    if group.get('purgeAt'):
+        return group['purgeAt']
+    deleted = retention_time(group.get('deletedAt'))
+    if not deleted:
+        return None
+    marker = tg_safe(root, '.workbench/admin/retention-start.json')
+    started = retention_time(_tg_json.loads(marker.read_text(encoding='utf-8')).get('startedAt')) if marker.is_file() else None
+    return retention_deadline(max(deleted, started).isoformat()) if started else None
+
+
+def tg_remove_tree(root, directory, defer_files):
+    if not directory.is_dir():
+        return
+    if not defer_files:
+        _tg_shutil.rmtree(directory)
+        return
+    pending = tg_safe(root, '.workbench/admin/retention-trash')
+    pending.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _tg_os.rename(directory, pending / _tg_uuid.uuid4().hex)
+
+
+def tg_purge_records(root, group, state, defer_files=False):
+    projects = {project_id for project_id in group.get('purgeProjects', []) if _tg_re.fullmatch(r'project_[a-f0-9]{32}', project_id)}
+    for project_id in group.get('purgeProjects', []):
+        if not _tg_re.fullmatch(r'project_[a-f0-9]{32}', project_id):
+            continue  # Legacy project IDs have no entries in these private stores.
+        assignments = tg_safe(root, '.workbench/admin/assignments/' + project_id + '.json')
+        tasks = _tg_json.loads(assignments.read_text(encoding='utf-8')) if assignments.is_file() else []
+        assignees = set(state['users']) | {task['assignee'] for task in tasks if task.get('assignee')}
+        for assignee in assignees:
+            scope = _tg_hash.sha256(_tg_json.dumps([project_id, assignee, 'group-admins'], ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+            directory = tg_safe(root, '.workbench/admin/assignment-blobs/' + scope)
+            tg_remove_tree(root, directory, defer_files)
+        for name in ('assignment-links', 'assignment-stage', 'questions'):
+            directory = tg_safe(root, '.workbench/admin/' + name + '/' + project_id)
+            tg_remove_tree(root, directory, defer_files)
+        assignments.unlink(missing_ok=True)
+        tg_safe(root, '.workbench/admin/questions/' + project_id + '.json').unlink(missing_ok=True)
+    staged = tg_safe(root, '.workbench/admin/assignment-stage')
+    for record in staged.glob('*/*.json'):
+        if record.is_symlink() or record.parent.is_symlink() or not _tg_re.fullmatch(r'[a-f0-9]{64}\.json', record.name):
+            continue
+        item = _tg_json.loads(record.read_text(encoding='utf-8'))
+        if item.get('projectId') in projects:
+            record.with_suffix('').unlink(missing_ok=True)
+            record.unlink(missing_ok=True)
+    uploads = tg_safe(root, '.workbench/admin/uploads.json')
+    if uploads.is_file():
+        records = _tg_json.loads(uploads.read_text(encoding='utf-8'))
+        prefix = '/' + group['workspace'].strip('/') + '/'
+        remaining = {key: item for key, item in records.items() if not str(item.get('path', '')).startswith(prefix)}
+        if remaining != records:
+            tg_json(uploads, remaining)
+
 def tg_identity(user):
     return _tg_hash.sha256(_tg_json.dumps([user['username'], user.get('uid'), user.get('marker')]).encode()).hexdigest()
 
@@ -190,9 +260,9 @@ def tg_describe(root, state, group, actor=None):
                 if target.is_file(): size += info.st_size
     elif not group.get('purgeStartedAt') and not group.get('provisioning'): raise ValueError('项目目录缺失，请管理端核对')
     revision = _tg_hash.sha256(_tg_json.dumps([group,members,projects,size,fingerprint.hexdigest()],sort_keys=True).encode()).hexdigest()
-    return dict(id=group['name'],label=group['label'],revision=revision,role=tg_role(state,group,actor) if actor else None,creator=group.get('creator',{}).get('username'),createdBy=group.get('createdBy'),deletedAt=group.get('deletedAt'),deletedBy=group.get('deletedBy'),members=members,projects=projects,bytes=size,purgeStartedAt=group.get('purgeStartedAt'),provisioning=group.get('provisioning',False))
+    return dict(id=group['name'],label=group['label'],revision=revision,role=tg_role(state,group,actor) if actor else None,creator=group.get('creator',{}).get('username'),createdBy=group.get('createdBy'),deletedAt=group.get('deletedAt'),deletedBy=group.get('deletedBy'),purgeAt=tg_recycle_deadline(root,group),members=members,projects=projects,bytes=size,purgeStartedAt=group.get('purgeStartedAt'),provisioning=group.get('provisioning',False))
 
-def tg_handle(root, state, actor, command, system=False):
+def tg_handle(root, state, actor, command, system=False, defer_files=False):
     if not isinstance(command,dict): raise ValueError('项目请求格式无效')
     state.setdefault('root', str(root))
     action = command.get('action'); user = state['users'].get(actor) if actor else None
@@ -259,19 +329,22 @@ def tg_handle(root, state, actor, command, system=False):
         target.parent.mkdir(mode=0o700,parents=True,exist_ok=True); _tg_os.chmod(target.parent,0o700)
         if target.exists(): raise ValueError('回收位置已存在，请管理端核对')
         _tg_os.rename(directory,target)
-        group.update(deletedAt=tg_now(),deletedBy=actor or '系统管理员',recyclePath='/'+trash)
+        deleted = tg_now()
+        group.update(deletedAt=deleted,purgeAt=retention_deadline(deleted),deletedBy=actor or '系统管理员',recyclePath='/'+trash)
         try: tg_save(root,state)
         except Exception:
             if not tg_committed(root,group):
                 _tg_os.rename(target,directory)
-                for key in ('deletedAt','deletedBy','recyclePath'): group.pop(key,None)
+                for key in ('deletedAt','deletedBy','recyclePath','purgeAt'): group.pop(key,None)
             raise
         disconnect=[value for name,value in state['users'].items() if name!=actor and group['name'] in value.get('groups',[]) and tg_enabled(value)]
     elif action=='restore':
         if not group.get('deletedAt') or group.get('purgeStartedAt'): raise ValueError('项目未删除或已经开始彻底清理')
+        due = retention_time(tg_recycle_deadline(root,group))
+        if due and retention_time(tg_now()) >= due: raise ValueError('项目恢复期已结束')
         source=tg_safe(root,group['recyclePath']); target=tg_safe(root,group['workspace'])
         if target.exists(): raise ValueError('原位置已被占用，不能覆盖恢复')
-        _tg_os.rename(source,target); saved={key:group.pop(key) for key in ('deletedAt','deletedBy','recyclePath')}
+        _tg_os.rename(source,target); saved={key:group.pop(key) for key in ('deletedAt','deletedBy','recyclePath','purgeAt') if key in group}
         try: tg_save(root,state)
         except Exception:
             if not tg_committed(root,group): group.update(saved); _tg_os.rename(target,source)
@@ -281,10 +354,14 @@ def tg_handle(root, state, actor, command, system=False):
         expected='/.workbench/admin/group-trash/'+group['name']
         if group.get('recyclePath')!=expected: raise PermissionError('回收路径不合法')
         target=tg_safe(root,expected)
-        group['purgeStartedAt']=group.get('purgeStartedAt') or tg_now(); tg_save(root,state)
+        if 'purgeProjects' not in group:
+            group['purgeProjects'] = [item['id'] for item in tg_describe(root,state,group)['projects']]
+            group['purgeStartedAt'] = group.get('purgeStartedAt') or tg_now()
+            tg_save(root,state)
         for value in state['users'].values():
             if group['name'] in value.get('groups',[]): tg_set_member(state,group,value,'remove')
-        if target.exists(): _tg_shutil.rmtree(target)
+        tg_purge_records(root,group,state,defer_files)
+        tg_remove_tree(root,target,defer_files)
         import grp
         for field,name in [('gid',group['name']),('adminGid',group['adminGroup'])]:
             try: native=grp.getgrnam(name)

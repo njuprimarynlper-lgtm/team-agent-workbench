@@ -57,7 +57,7 @@ export const adminOperationSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('egress_jump_probe'), ...egressTargetFields }),
   z.object({ op: z.literal('environment_prepare'), source: z.enum(['online', 'offline']), packageDirectory: z.string().max(2048).optional() }).refine(value => value.source !== 'offline' || !!value.packageDirectory?.startsWith('/'), '请填写服务器上的离线软件包绝对目录'),
   z.object({ op: z.literal('group_control'), command: groupCommandSchema }),
-  z.object({ op: z.literal('status') }), z.object({ op: z.literal('initialize') }), z.object({ op: z.literal('storage_upgrade') }),
+  z.object({ op: z.literal('status') }), z.object({ op: z.literal('initialize') }),
   z.object({ op: z.literal('user_create'), username: accountNameSchema, name: z.string().max(120), password: password.default('123456'), groups: z.array(nameSchema).optional(), contentAdminGroups: z.array(nameSchema).optional() }),
   z.object({ op: z.literal('user_import_probe'), username: accountNameSchema }),
   z.object({ op: z.literal('user_import'), username: accountNameSchema, name: z.string().max(120), password, expectedIdentity: z.string().min(1).max(128) }),
@@ -70,3 +70,16 @@ export const adminOperationSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('group_member'), username: accountNameSchema, group: nameSchema, role: z.enum(['member', 'admin', 'remove']) }),
 ]).and(z.object({ handoffs: z.record(z.string(), accountNameSchema.nullable()).optional() }));
 export type AdminOperation = z.infer<typeof adminOperationSchema>;
+
+const storageUpgradeId = z.uuidv4().refine(value => value === value.toLowerCase(), '服务端更新编号无效');
+export const storageUpgradeStartSchema = z.object({ upgradeId: storageUpgradeId });
+export const storageUpgradeStatusSchema = z.object({ upgradeId: storageUpgradeId.optional() });
+export const storageUpgradeResultSchema = z.object({ upgrade: z.object({
+  id: storageUpgradeId,
+  status: z.enum(['queued', 'running', 'done', 'failed', 'interrupted']),
+  phase: z.string(),
+  error: z.string().nullish(),
+  targetHash: z.string().nullish(),
+}).nullable() });
+export type StorageUpgrade = NonNullable<z.infer<typeof storageUpgradeResultSchema>['upgrade']> & { failure?: UserFailure };
+export type StorageUpgradeResult = { upgrade: StorageUpgrade | null };

@@ -15,7 +15,7 @@ import { showStartupFailure } from '../main/startup-failure';
 import { rendererEntry } from '../main/renderer-entry';
 import { AdminConnection } from './connection';
 import { LocalAdminConnection } from './local-connection';
-import { adminConnectSchema, adminOperationSchema } from './types';
+import { adminConnectSchema, adminOperationSchema, storageUpgradeStartSchema, storageUpgradeStatusSchema } from './types';
 import { adminEgressConfigSchema, encodeEgressInvite } from '../core/egress-config';
 import { EgressHost } from './egress-host';
 import { ReverseEgressController } from './reverse-egress-controller';
@@ -197,6 +197,13 @@ async function initializeWindow(slot: number): Promise<AdminContext> {
       } else if (action === 'choose.directory') value = (await dialog.showOpenDialog(window, { properties: ['openDirectory', 'createDirectory'] })).filePaths[0] || '';
       else if (action === 'disconnect') { if (remote.snapshot.busy || reverse.busy) throw new Error('请等待操作完成'); await members!.settle(); storageAbort?.abort(); storageAbort = undefined; reverse.disconnect(); remote.disconnect(); value = true; }
       else if (action === 'operation') { if (reverse.busy) throw new Error('请等待反向隧道设置完成'); value = await members!.operation(adminOperationSchema.parse(payload)); }
+      else if (action === 'storage.upgrade.start' || action === 'storage.upgrade.status') {
+        if (!(remote instanceof AdminConnection)) throw new Error('本地共享区无需升级服务器文件操作器');
+        if (action === 'storage.upgrade.start') {
+          if (reverse.busy) throw new Error('请等待反向隧道设置完成');
+          value = await remote.startStorageUpgrade(storageUpgradeStartSchema.parse(payload).upgradeId);
+        } else value = await remote.storageUpgradeStatus(storageUpgradeStatusSchema.parse(payload).upgradeId);
+      }
       else if (action === 'usage.summary') value = await remote.memberUsage(payload as import('../shared/member-usage').UsagePeriod);
       else if (action === 'storage.scan') {
         if (storageAbort) throw new Error('共享空间统计正在进行，请等待完成或取消');

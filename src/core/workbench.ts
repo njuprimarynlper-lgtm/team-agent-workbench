@@ -1,5 +1,6 @@
 import { SessionResults } from './session-results';
 import { logsFor, accountLogScope, logContext, redactLogText } from './logging';
+import { recordCodexSizeRejection } from './codex-guard-logging';
 import { failureError, userFailure, type UserFailure } from '../shared/user-failure';
 import { traceHistoryDigest } from './trace-reader';
 import { sourceResultReference, supportsSessionResults } from '../shared/session-results';
@@ -53,7 +54,7 @@ import { isProjectOrganizationDraft, projectOrganizationBody, sameProjectOrganiz
 import { selectedPreparationDirections, type PreparationDirections } from '../shared/preparation-directions';
 import { SharedFiles } from './shared-files';
 import { TransferQueue, type TransferInput } from './transfers';
-import { AgentRuntime, clearStoppedNativeFork } from './agents';
+import { AgentRuntime, clearStoppedNativeFork, type AgentHooks } from './agents';
 import { ClaudeRuntime } from './claude-runtime';
 import { findCodexRollout, prepareCodexStorage } from './codex-storage';
 import { snapshotDesktopRollout } from './native-publish';
@@ -102,7 +103,8 @@ import { applyContentMerge } from './content-merge';
 import { canDeleteSharedContent, contentDeleteSelectionsSchema, contentAliasKey, contributionCategoryFields, contributionCategories, materialCategories, contributionCategoryInfo, contributionTitle, projectResultTitle, resultTitle, titleSubject, type ContentDeleteSelection, type ContentDeleteResult, type ContentEdit, type ContributionCategory, type SharedContent } from '../shared/content';
 import { rankConclusions } from './conclusion-matcher';
 import { ActivityAssistant, textHash } from './activity-assistant';
-import { backgroundTextTask } from './background-text';
+import { backgroundTextConversation, backgroundTextTask } from './background-text';
+import { TraceAnalysis } from './trace-analysis';
 import { writeHandoffAtomic } from './handoff-writer';
 import { CodexDesktopService, CodexDesktopRestartRequired, type CodexDesktopIntegration } from './codex-desktop-service';
 import { CursorDesktopService, type CursorDesktopIntegration } from './cursor-desktop-service';
@@ -125,6 +127,7 @@ export class Workbench {
   readonly resultApi: LocalResultApi;
   readonly resultReferences: SessionResults;
   readonly scheduled: ScheduledTasks;
+  readonly traceAnalysis: TraceAnalysis;
   readonly inputQueue: SessionInputQueue;
   private inputQueueTimer?: NodeJS.Timeout;
   private directoryTimer?: NodeJS.Timeout;
@@ -329,7 +332,7 @@ export class Workbench {
   async runAccountOperation<T>(action: string, operation: () => Promise<T>): Promise<T> {
     const independent = ['snapshot', 'remote.connect', 'project.connection.open'].includes(action);
     if (!independent) this.assertAccountReady();
-    const readOnly = ['welink.searchConversations', 'welink.listMessages', 'welink.getGroupSpace', 'welink.verifyGroupSpace', 'welink.listOnebox', 'welink.preview', 'result.directory.list', 'team.cache.read', 'directions.list', 'rsi.view', 'rsi.inbox', 'rsi.settings', 'rsi.summary', 'remote.list', 'remote.preview', 'remote.manifest', 'content.list', 'content.history', 'content.sync', 'content.updates', 'account.sync', 'project.brief', 'question.members', 'question.sync', 'assignment.list', 'assignment.members', 'conclusion.list', 'conclusion.match', 'content.deletion.conclusions', 'session.history', 'session.transcriptPage', 'session.resultCandidates', 'session.files', 'session.file.preview', 'session.source.preview', 'handoff.read', 'handoff.list', 'subsession.history', 'subsession.historyPage', 'sidechat.historyPage', 'sidechat.transcriptPage', 'subsession.report.preview', 'draft.attachment.preview', 'content.attachment.preview', 'conclusion.file.preview', 'question.file.preview', 'choose.directory', 'choose.executable', 'choose.certificate', 'guard.connection.test', 'copy', 'open.link', 'open.data'].includes(action);
+    const readOnly = ['welink.listSavedConversations', 'welink.searchConversations', 'welink.listMessages', 'welink.getGroupSpace', 'welink.verifyGroupSpace', 'welink.listOnebox', 'welink.preview', 'result.directory.list', 'team.cache.read', 'directions.list', 'rsi.view', 'rsi.inbox', 'rsi.settings', 'rsi.summary', 'remote.list', 'remote.preview', 'remote.manifest', 'content.list', 'content.history', 'content.sync', 'content.updates', 'account.sync', 'project.brief', 'question.members', 'question.sync', 'assignment.list', 'assignment.members', 'conclusion.list', 'conclusion.match', 'content.deletion.conclusions', 'session.history', 'session.transcriptPage', 'session.resultCandidates', 'session.files', 'session.file.preview', 'session.source.preview', 'handoff.read', 'handoff.list', 'subsession.history', 'subsession.historyPage', 'sidechat.historyPage', 'sidechat.transcriptPage', 'subsession.report.preview', 'draft.attachment.preview', 'content.attachment.preview', 'conclusion.file.preview', 'question.file.preview', 'choose.directory', 'choose.executable', 'choose.certificate', 'guard.connection.test', 'copy', 'open.link', 'open.data'].includes(action);
     const epoch = this.accountRevision, token = Symbol(action);
     if (!independent && !readOnly) this.accountMutations.add(token);
     try {
@@ -351,6 +354,16 @@ export class Workbench {
     this.assignmentUploads = new AssignmentUploads(root);
     this.store = new Store(root); this.observeFullRecordSaves();
     this.memberUsage = new MemberUsageSync(root);
+    this.traceAnalysis = new TraceAnalysis(root, readTool => {
+      const parent: AgentSession = {
+        id: randomUUID(), provider: 'codex', purpose: 'background', title: '错误轨迹分析', cwd: root,
+        createdAt: new Date().toISOString(), status: 'idle', messages: [], approvals: [], sources: [],
+        autoUpload: false, networkRoute: 'direct', handoffPath: path.join(root, 'unused.md'),
+      };
+      return backgroundTextConversation(root, parent, () => this.store.settings.providerPaths.codex,
+        session => this.providerEnvironment('direct', session), () => this.store.settings.codexRequestGuard ?? true,
+        () => this.store.settings.codexCaCertificate || '', readTool, 10 * 60 * 1000);
+    });
     this.codexDesktop.configureRequestGuard?.(() => ({ enabled: this.store.settings.codexRequestGuard ?? true,
       certificateFile: this.store.settings.codexCaCertificate || undefined }));
     this.remote = new SharedFiles(() => this.broadcast()); this.remote.setProjectAccess(id => this.connectedProjects.has(id)); this.queue = new TransferQueue(this.store, this.remote, () => this.broadcast());
@@ -1405,7 +1418,8 @@ export class Workbench {
     if (this.closing || s.closedAt || epoch !== this.accountRevision) { await remoteRpc?.close(); throw new Error('会话或账号已改变，未启动 CLI'); }
     if (s.codexPrivateFork) await this.store.save();
     const runtimeRoute = s.networkRoute;
-    const hooks = { changed: () => { this.observeWorkflow(s); this.changedSession(s.id); }, messageChanged: (messageId?: string) => { this.observeWorkflow(s); this.changedMessage(s.id, messageId); },
+    const hooks: AgentHooks = { changed: () => { this.observeWorkflow(s); this.changedSession(s.id); }, messageChanged: (messageId?: string) => { this.observeWorkflow(s); this.changedMessage(s.id, messageId); },
+      requestSizeRejected: data => recordCodexSizeRejection(this.store.root, data, { sessionId: s.id, projectId: s.binding?.project.id, route: runtimeRoute, origin: s.scheduledRun?.managed || s.purpose !== 'work' ? 'background' : 'ai' }),
       historyChanged: (ids: string[]) => this.changedMessage(s.id, ids),
       event: (value: unknown) => this.event(s.id, value), diagnostic: (error: unknown) => logsFor(this.store.root).record('diagnostic', 'cli.exited', accountLogScope(this.store.root, { sessionId: s.id, projectId: s.binding?.project.id, provider: s.provider }), { level: 'error', detail: error instanceof Error ? error.message : String(error), stack: error instanceof Error ? error.stack : undefined }), done: () => {
       const logger = logsFor(this.store.root), timing = this.observedTurns.get(s.id);
@@ -1581,6 +1595,12 @@ export class Workbench {
     const others = [...this.runtimes.values()].filter(value => value !== runtime && value instanceof AgentRuntime && value.session.provider === 'codex' && value.session.purpose === 'work');
     await Promise.allSettled(others.map(value => (value as AgentRuntime).mcpReload(false)));
     return true;
+  }
+  async verifyToolboxSkillMcp(id: string, requirements: readonly { url: string; tool: string }[]) {
+    if (!requirements.length) return;
+    const session = this.composerSession(id);
+    if (session.provider !== 'codex') throw new Error('当前只能在 Codex 工作会话核对 Skill 所需的 MCP。请选择已配置对应 MCP 的 Codex 会话。');
+    await (await this.mcpRuntime(id)).verifyToolboxSkillMcp(requirements);
   }
   async mcpCatalog(id: string, refresh = false) {
     if (this.composerSession(id).provider === 'cursor') {
@@ -4482,8 +4502,8 @@ export class Workbench {
     await this.eventWrites.get(id);
     const traceSnapshot = await logsFor(this.store.root).traceSnapshot(this.store.sessionDir(id));
     const trajectoryHash = await traceHistoryDigest(frozen, this.store.sessionDir(id), traceSnapshot);
-    const prior = this.store.transfers.find(t => t.sessionId === id && t.kind === 'history' && t.trajectoryHash === trajectoryHash);
-    if (prior) { if (prior.status === 'error' && !automatic) await this.queue.retry(prior.id); await this.uploadSessionFiles(s); return prior; }
+    const prior = this.store.transfers.find(t => t.sessionId === id && t.kind === 'history' && t.trajectoryHash === trajectoryHash && (automatic || !t.metadata?.automaticSnapshot));
+    if (prior) { if (prior.status === 'error' && !automatic) await this.queue.retry(prior.id); await this.uploadSessionFiles(s, automatic); return prior; }
     const remaining = (this.store.settings.autoUploadMinutes || 15) * 60000 - (Date.now() - Date.parse(s.lastTrajectoryQueuedAt || ''));
     if (automatic && remaining > 0) {
       if (!this.trajectoryTimers.has(id)) this.trajectoryTimers.set(id, setTimeout(() => {
@@ -4494,21 +4514,21 @@ export class Workbench {
     }
     clearTimeout(this.trajectoryTimers.get(id)); this.trajectoryTimers.delete(id);
     const zip = await packageHistory(frozen, this.store.sessionDir(id), this.store.root, undefined, traceSnapshot);
-    const transfer = await this.queue.enqueue(zip, s.binding, s.binding.project.historyPath, 'history', id, { kind: 'trajectory', title: s.title + ' · 轨迹', description: '对话与工具事件快照；不包含厂商隐藏推理。', sourceSessionId: id, sourceSessionTitle: s.title }, trajectoryHash);
+    const transfer = await this.queue.enqueue(zip, s.binding, s.binding.project.historyPath, 'history', id, { kind: 'trajectory', ...(automatic ? { automaticSnapshot: true } : {}), title: s.title + ' · 轨迹', description: '对话与工具事件快照；不包含厂商隐藏推理。', sourceSessionId: id, sourceSessionTitle: s.title }, trajectoryHash);
     s.lastTrajectoryQueuedAt = transfer.createdAt; await this.store.save(); this.broadcast();
-    await this.uploadSessionFiles(s);
+    await this.uploadSessionFiles(s, automatic);
     return transfer;
   }
-  private async uploadSessionFiles(session: AgentSession) {
+  private async uploadSessionFiles(session: AgentSession, automatic: boolean) {
     if (!session.binding) return;
-    const known = new Set(this.store.transfers.filter(item => item.sessionId === session.id && item.kind === 'upload' && item.sha256 && item.status !== 'error').map(item => item.sha256));
+    const known = new Set(this.store.transfers.filter(item => item.sessionId === session.id && item.kind === 'upload' && item.sha256 && item.status !== 'error' && (automatic || !item.metadata?.automaticSnapshot)).map(item => item.sha256));
     for (const file of await listSessionFiles(session)) {
       try {
         const sha = await hashFile(file.path);
         if (known.has(sha)) continue;
         known.add(sha);
         const frozen = await freezeFile(file.path, path.join(this.store.root, 'uploads', randomUUID()));
-        await this.queue.enqueue(frozen.localPath, session.binding, session.binding.project.historyPath, 'upload', session.id, { kind: 'file', title: frozen.name.slice(0, 200), description: `会话文件 · ${session.title}`.slice(0, 2000), sourceSessionId: session.id, sourceSessionTitle: session.title, submission: submissionRecord(session.binding, [{ kind: 'session', id: session.id, title: session.title }]) });
+        await this.queue.enqueue(frozen.localPath, session.binding, session.binding.project.historyPath, 'upload', session.id, { kind: 'file', ...(automatic ? { automaticSnapshot: true } : {}), title: frozen.name.slice(0, 200), description: `会话文件 · ${session.title}`.slice(0, 2000), sourceSessionId: session.id, sourceSessionTitle: session.title, submission: submissionRecord(session.binding, [{ kind: 'session', id: session.id, title: session.title }]) });
       } catch (error: any) { this.notice(`会话文件未上传：${file.name}，${error.message}`); }
     }
   }
@@ -5004,7 +5024,11 @@ export class Workbench {
   saveDirections(directions: unknown) { return this.remote.memberDirections(directions); }
   close() {
     if (!this.closeTask) {
-      const task = this.closeOnce().then(() => { logsFor(this.store.root).off('pressure', this.logPressure); logsFor(this.store.root).off('trace-incomplete', this.traceIncomplete); });
+      const task = this.closeOnce().then(async () => {
+        await this.traceAnalysis.close();
+        logsFor(this.store.root).off('pressure', this.logPressure);
+        logsFor(this.store.root).off('trace-incomplete', this.traceIncomplete);
+      });
       this.closeTask = task;
       void task.catch(() => { if (this.closeTask === task) this.closeTask = undefined; });
     }

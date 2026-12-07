@@ -10,6 +10,8 @@ import { GuardNetworkError } from './codex-guard-trust';
 import type { GuardNetworkProblem } from '../shared/guard-network';
 import { guardHash, guardHistory, localHistoryCandidates, redactedHistoricalSummaryItem, replaceGuardHistory, summaryRequest, type GuardHistoryLevel, type ResponseBody } from './codex-guard-history';
 import { compactToolReceipts, saveCompactReceipts, type CompactWorkspace } from './codex-tool-receipts';
+import { describeRejectedSize, type GuardSizeDiagnostic, type RejectedSize } from './codex-guard-size';
+export type { GuardSizeDiagnostic } from './codex-guard-size';
 
 /** Exclusive limit for every outgoing HTTP body, including summary requests. */
 export const codexRequestBudget = 1_000_000;
@@ -21,11 +23,15 @@ const compress = promisify(zlib.zstdCompress);
 type Encoded = { bytes: Buffer; encoding?: string };
 type CacheEntry = { scope: string; key: string; prefixHash: string; end: number; summary: string; bytes: number; used: number };
 class RetryableSummaryError extends Error {}
-class GuardSizeError extends Error {}
+class GuardSizeError extends Error {
+  #size?: RejectedSize;
+  constructor(message: string, size?: RejectedSize) { super(message); this.#size = size; }
+  get size() { return this.#size; }
+}
 export interface GuardRoute { port: number; secret: string }
-export interface GuardOptions { upstream: string; compression: boolean; env?: NodeJS.ProcessEnv; budget?: number; certificateFile?: () => string; proxyRetryDelayMs?: number; route?: GuardRoute; }
+export interface GuardOptions { upstream: string; compression: boolean; env?: NodeJS.ProcessEnv; budget?: number; certificateFile?: () => string; proxyRetryDelayMs?: number; route?: GuardRoute; onSizeRejected?: (diagnostic: GuardSizeDiagnostic) => void; }
 export interface GuardStats { forwarded: number; summaries: number; summaryInputTokens: number; summaryOutputTokens: number; cacheHits: number; rejected: number; maxUploadBytes: number; }
-export interface GuardRequestSize { threadId: string; inputBytes: number; uploadBytes?: number; budget: number; rejected?: string; }
+export interface GuardRequestSize { threadId: string; turnId?: string; inputBytes: number; uploadBytes?: number; budget: number; rejected?: string; }
 export interface GuardNetworkRetry { threadId: string; attempt: number; retryLimit: number; problem: GuardNetworkProblem; }
 
 async function readBody(source: AsyncIterable<Uint8Array>, limit: number) {
@@ -104,6 +110,7 @@ export class CodexRequestGuard {
   private cache: CacheEntry[] = [];
   private queues = new Map<string, Promise<unknown>>();
   private requestObservers = new Set<(request: GuardRequestSize) => void>();
+  private recentSizeReports = new Map<string, number>();
   private retryObservers = new Set<(retry: GuardNetworkRetry) => void>();
   private workspaces = new Set<(threadId: string) => CompactWorkspace | undefined>();
   private readonly secret: string;
@@ -145,6 +152,17 @@ export class CodexRequestGuard {
   observeRequests(listener: (request: GuardRequestSize) => void) {
     this.requestObservers.add(listener);
     return () => { this.requestObservers.delete(listener); };
+  }
+  private get compactWireLimit() { return Math.min(Math.floor(this.budget * 0.8), this.budget - 1); }
+  private reportSizeRejection(error: GuardSizeError, scope: string, kind: GuardSizeDiagnostic['kind'], thread: unknown, turn: unknown) {
+    if (!error.size || !this.options.onSizeRejected) return;
+    const now = performance.now(), key = scope + ':' + kind;
+    for (const [id, expires] of this.recentSizeReports) if (expires <= now) this.recentSizeReports.delete(id);
+    if (this.recentSizeReports.has(key) || this.recentSizeReports.size >= 20) return;
+    this.recentSizeReports.set(key, now + 60_000);
+    // Diagnostic failure must never change the refusal or trigger another request.
+    try { this.options.onSizeRejected(describeRejectedSize(error.size, kind, kind === 'compact' ? this.compactWireLimit : this.budget, thread, turn)); }
+    catch { /* The size rejection still reaches the caller. */ }
   }
   observeNetworkRetries(listener: (retry: GuardNetworkRetry) => void) {
     this.retryObservers.add(listener);
@@ -267,20 +285,19 @@ export class CodexRequestGuard {
   }
   private async prepare(bodyBytes: Buffer, encoding: string | undefined, target: URL, headers: http.OutgoingHttpHeaders, signal: AbortSignal, scope: string, cacheable: boolean,
     options: { workspace?: CompactWorkspace; retainedResults?: ReadonlySet<number>; nativeCompact?: boolean } = {}): Promise<Encoded> {
-    const ready = await encodeGuardBody(bodyBytes, encoding, this.options.compression, this.budget);
+    const budget = options.nativeCompact ? this.compactWireLimit + 1 : this.budget;
+    const ready = await encodeGuardBody(bodyBytes, encoding, this.options.compression, budget);
     if (ready) { this.cache = this.cache.filter(entry => entry.scope !== scope); return ready; }
     let body: ResponseBody, raw: Buffer;
     try { raw = await decoded(bodyBytes, encoding); body = JSON.parse(raw.toString('utf8')); } catch { throw new Error('超限正文不是可安全处理的 JSON，原推理请求未上传'); }
-    if (!options.nativeCompact) {
-      for (const candidate of localHistoryCandidates(body)) {
-        if (signal.aborted || this.closed) throw new Error('请求已取消');
-        const encoded = await encodeGuardBody(Buffer.from(JSON.stringify(candidate)), undefined, this.options.compression, this.budget);
-        if (encoded) return encoded;
-      }
+    for (const candidate of localHistoryCandidates(body, { progressive: options.nativeCompact, retainedResults: options.retainedResults })) {
+      if (signal.aborted || this.closed) throw new Error('请求已取消');
+      const encoded = await encodeGuardBody(Buffer.from(JSON.stringify(candidate)), undefined, this.options.compression, budget);
+      if (encoded) return encoded;
     }
-    const keyBase = { scope, config: { ...body, input: undefined }, target: target.href,
+    const keyBase = { scope, config: { ...body, input: undefined }, target: target.href, nativeCompact: options.nativeCompact || undefined,
       retainedResults: options.retainedResults ? [...options.retainedResults] : undefined };
-    let summariesLeft = maxSummaries, diagnostics = '', fallback: Encoded | undefined;
+    let summariesLeft = maxSummaries, diagnostics = '', fallback: Encoded | undefined, rejectedSize: RejectedSize | undefined;
     this.prune();
     // Broaden only after the safer level cannot fit. Historical image bytes are
     // never sent to the summarizer; only verified text parts from their results are.
@@ -298,7 +315,7 @@ export class CodexRequestGuard {
       const activeBytes = Buffer.byteLength(JSON.stringify(history.items.slice(history.activeStart)));
       const replaceable = lastCut && history.items.slice(0, lastCut).some((_item, index) => !history.protectedIndices.has(index) && !history.omittedIndices.has(index));
       const probe = replaceable ? Buffer.from(JSON.stringify(replaceGuardHistory(body, history, lastCut!, '历史摘要', false))) : raw;
-      const probeReady = replaceable && await encodeGuardBody(probe, undefined, this.options.compression, this.budget);
+      const probeReady = replaceable && await encodeGuardBody(probe, undefined, this.options.compression, budget);
       const fixedInput = lastCut ? [...history.items.slice(0, lastCut).filter((_item, index) => history.protectedIndices.has(index)), ...history.items.slice(lastCut, history.activeStart)] : history.items.slice(0, history.activeStart);
       const fixedBytes = Buffer.byteLength(JSON.stringify({ ...body, input: fixedInput }));
       const baseBytes = Buffer.byteLength(JSON.stringify({ ...body, input: [] }));
@@ -310,13 +327,14 @@ export class CodexRequestGuard {
         oldProtected[kind] += Buffer.byteLength(JSON.stringify(item));
       }
       const wireBytes = probeReady ? probeReady.bytes.length : this.options.compression ? (await compress(probe)).length : probe.length;
+      rejectedSize = { body, activeStart: history.activeStart, inputBytes: raw.length, activeBytes, fixedBytes, candidateBytes: wireBytes };
       const fixedDetails = `基础字段约 ${baseBytes} 字节、保留旧媒体约 ${oldProtected.media} 字节、保留旧推理约 ${oldProtected.reasoning} 字节、其他旧项约 ${oldProtected.other} 字节`;
       diagnostics = `固定内容约 ${fixedBytes} 字节、最新轮次约 ${activeBytes} 字节、${fixedDetails}、占位预检${this.options.compression ? '压缩后' : '编码后'} ${wireBytes} 字节`;
       if (!probeReady) continue;
       // Prefer room for subsequent messages, but never discard a valid repair
       // merely because fixed instructions or the active turn use that room.
       const headroom = Math.floor(this.budget * 0.8);
-      const repairBudget = await encodeGuardBody(probe, undefined, this.options.compression, headroom) ? headroom : this.budget;
+      const repairBudget = !options.nativeCompact && await encodeGuardBody(probe, undefined, this.options.compression, headroom) ? headroom : budget;
       const key = guardHash({ ...keyBase, level });
       const prior = cacheable ? this.cache.filter(entry => entry.key === key && history.cuts.includes(entry.end) && entry.prefixHash === guardHash(history.items.slice(0, entry.end))).sort((a, b) => b.end - a.end)[0] : undefined;
       let end = prior?.end || 0, summary = prior?.summary || '';
@@ -328,7 +346,7 @@ export class CodexRequestGuard {
           const final = Buffer.from(JSON.stringify(replaceGuardHistory(body, history, end, summary, keepRecent)));
           const ready = await encodeGuardBody(final, undefined, this.options.compression, repairBudget);
           if (ready) return ready;
-          fallback = await encodeGuardBody(final, undefined, this.options.compression, this.budget) || fallback;
+          if (repairBudget < budget) fallback = await encodeGuardBody(final, undefined, this.options.compression, budget) || fallback;
         }
         // Reserve half the summary budget when a broader level can retain less.
         if (!summariesLeft || level !== 'compact_pruned' && hasFourthLevel && summariesLeft <= maxSummaries / 2
@@ -379,29 +397,37 @@ export class CodexRequestGuard {
       if (summary) {
         const final = Buffer.from(JSON.stringify(replaceGuardHistory(body, history, end, summary, false)));
         const wireBytes = this.options.compression ? (await compress(final)).length : final.length;
+        rejectedSize.candidateBytes = wireBytes;
         diagnostics = `固定内容约 ${fixedBytes} 字节、最新轮次约 ${activeBytes} 字节、${fixedDetails}、最终候选${this.options.compression ? '压缩后' : '编码后'} ${wireBytes} 字节`;
       }
       if (fallback) return fallback; // Do not broaden history loss merely to gain optional headroom.
     }
     if (options.workspace) {
-      const withFiles = await this.compactWithFiles(body, options.workspace, target, headers, signal, scope);
-      if (withFiles) return withFiles;
+      try {
+        const withFiles = await this.compactWithFiles(body, options.workspace, target, headers, signal, scope);
+        if (withFiles) return withFiles;
+      } catch (error) {
+        if (!(error instanceof GuardSizeError) || !rejectedSize) throw error;
+        throw new GuardSizeError(error.message, { ...rejectedSize, candidateBytes: error.size?.candidateBytes ?? rejectedSize.candidateBytes });
+      }
     }
-    throw new GuardSizeError(`分层历史处理后仍无法缩至 1 MB 以下（${diagnostics}）；原推理请求未上传。原生 compact 尚未执行，需在确认本轮结束后尝试恢复。`);
+    if (options.nativeCompact) throw new GuardSizeError(`原生 compact 请求裁剪后仍无法缩至 ${this.compactWireLimit} 字节以内（${diagnostics}），未上传。`, rejectedSize);
+    throw new GuardSizeError(`分层历史处理后仍无法缩至 1 MB 以下（${diagnostics}）；原推理请求未上传。原生 compact 尚未执行，需在确认本轮结束后尝试恢复。`, rejectedSize);
   }
   private async compactWithFiles(body: ResponseBody, workspace: CompactWorkspace,
     target: URL, headers: http.OutgoingHttpHeaders, signal: AbortSignal, scope: string): Promise<Encoded | undefined> {
     const receipts = compactToolReceipts(body, workspace);
     if (!receipts.length) return;
+    const input = body.input!.slice();
     let prepared: Encoded | undefined;
     let count = 0;
     while (count < receipts.length) {
       signal.throwIfAborted();
       const end = Math.min(receipts.length, Math.max(1, count * 2));
-      for (const receipt of receipts.slice(count, end)) body.input![receipt.index].output = receipt.replacement;
+      for (const receipt of receipts.slice(count, end)) input[receipt.index] = { ...input[receipt.index], output: receipt.replacement };
       count = end;
-      const candidate = Buffer.from(JSON.stringify(body));
-      prepared = await encodeGuardBody(candidate, undefined, this.options.compression, this.budget);
+      const candidate = Buffer.from(JSON.stringify({ ...body, input }));
+      prepared = await encodeGuardBody(candidate, undefined, this.options.compression, this.compactWireLimit + 1);
       if (prepared) break;
       // With current tool results bounded, an older history prefix may now
       // be summarizable. Never re-enter the file fallback from prepare().
@@ -435,18 +461,21 @@ export class CodexRequestGuard {
       const target = this.target(suffix, local.search);
       const session = req.headers['thread-id'] || req.headers['session-id'] || req.headers.session_id || req.headers['x-codex-session-id'] || req.headers['x-session-id'];
       // Newer CLIs also stream native compaction through /responses (memento).
-      // Keep it inside the same cap, but never schedule maintenance from itself.
-      let compact = suffix === '/responses/compact';
-      try { compact ||= JSON.parse(String(req.headers['x-codex-turn-metadata'] || '{}')).request_kind === 'compaction'; } catch { /* Not native compaction metadata. */ }
+      // Compact has its own wire target and cannot schedule maintenance from itself.
+      let compact = suffix === '/responses/compact', turn: unknown;
+      try {
+        const metadata = JSON.parse(String(req.headers['x-codex-turn-metadata'] || '{}'));
+        compact ||= metadata.request_kind === 'compaction';
+        turn = metadata.turn_id ?? metadata.turnId;
+      } catch { /* Not native compaction metadata. */ }
       const scope = guardHash([req.headers.authorization, req.headers['chatgpt-account-id'], session || 'unknown']);
       const encoding = String(req.headers['content-encoding'] || '') || undefined;
       const measured: GuardRequestSize | undefined = !compact && suffix === '/responses' && typeof session === 'string'
-        ? { threadId: session, inputBytes: (await decoded(body, encoding)).length, budget: this.budget }
+        ? { threadId: session, ...(typeof turn === 'string' && turn ? { turnId: turn } : {}), inputBytes: (await decoded(body, encoding)).length, budget: this.budget }
         : undefined;
       await this.serial(scope, async () => {
         // Compact is initiated by the native thread so its result is persisted by
-        // Codex. Its input needs the same size protection; helper summaries still
-        // go to /responses, never to the stateless /responses/compact endpoint.
+        // Codex. Helper summaries go to /responses, never to /responses/compact.
         let prepared: Encoded | undefined;
         try {
           const workspace = compact && typeof session === 'string' ? this.compactWorkspace(session) : undefined;
@@ -456,7 +485,7 @@ export class CodexRequestGuard {
           // Only a verified local size rejection can schedule recovery. Summary,
           // authentication and network failures must not masquerade as one.
           if (error instanceof GuardSizeError && !controller.signal.aborted) {
-            if (compact) throw new GuardSizeError(`原生 compact 请求经分层历史处理后仍超限，未上传；${error.message.replace(/原生 compact 尚未执行.*$/, '')}`);
+            this.reportSizeRejection(error, scope, compact ? 'compact' : 'inference', session, turn);
             if (measured) for (const observe of this.requestObservers) observe({ ...measured, rejected: error.message });
           }
           throw error;
@@ -486,7 +515,7 @@ export class CodexRequestGuard {
 
 /** Inspect effective configuration without writing personal config or authentication files. */
 export async function createCodexRequestGuard(rpc: AgentRpc, cwd: string, env: NodeJS.ProcessEnv, certificateFile?: () => string,
-  legacy?: { sourceConfig: any; preserveOpenaiAlias: true }) {
+  legacy?: { sourceConfig: any; preserveOpenaiAlias: true }, onSizeRejected?: GuardOptions['onSizeRejected']) {
   const { config } = legacy ? { config: legacy.sourceConfig } : await rpc.request('config/read', { includeLayers: false, cwd });
   const id = config?.model_provider || 'openai', builtin = id === 'openai';
   if (legacy && !builtin) throw new Error('原会话的请求保护通路需要 OpenAI 连接；请恢复原连接配置后重试');
@@ -501,7 +530,7 @@ export async function createCodexRequestGuard(rpc: AgentRpc, cwd: string, env: N
   const environment = await guardNetworkEnvironment(env);
   const account = builtin ? await rpc.request('account/read', { refreshToken: false }) : undefined;
   const upstream = original.base_url || config?.openai_base_url || (account?.account?.type === 'chatgpt' ? 'https://chatgpt.com/backend-api/codex' : 'https://api.openai.com/v1');
-  const guard = new CodexRequestGuard({ upstream, compression: builtin || original.supports_request_compression === true, env: environment, certificateFile });
+  const guard = new CodexRequestGuard({ upstream, compression: builtin || original.supports_request_compression === true, env: environment, certificateFile, onSizeRejected });
   try {
     const base = await guard.start(), providerId = builtin && legacy ? 'workbench_guard_openai' : id;
     const provider = { ...original, name: original.name || 'OpenAI', wire_api: 'responses', requires_openai_auth: original.requires_openai_auth ?? builtin,

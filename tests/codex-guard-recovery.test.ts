@@ -34,10 +34,11 @@ class Native extends EventEmitter implements AgentRpc {
   inference?: AbortController;
   terminal = deferred(); compactStart = deferred(); compactEnd = deferred(); firstAck = deferred(); holdAck = false;
   history: any[] = [message('developer', 'KEEP_DEVELOPER'), message('user', 'OLD_USER'),
-    { type: 'reasoning', encrypted_content: 'r'.repeat(700_000), vendor_state: 'DO_NOT_DROP_UNKNOWN_STATE' }, message('assistant', 'old result')];
+    { type: 'reasoning', encrypted_content: 'r'.repeat(500_000), vendor_state: 'DO_NOT_DROP_UNKNOWN_STATE' }, message('assistant', 'old result')];
   constructor(private upstream: string, readonly scenario: Scenario) {
     super();
     if (scenario === 'mid-turn-zstd' || scenario === 'mid-turn-near-budget') this.history = [];
+    if (scenario === 'near-budget') this.history[2].encrypted_content = 'r'.repeat(700_000);
     if (scenario === 'shrinking') this.history[2] = { type: 'reasoning', content: null, summary: [], encrypted_content: 'r'.repeat(700_000) };
   }
   event(method: string, params: any) { if (!this.closed) this.emit('message', { method, params: { threadId: 'native-guard', ...params } }); }
@@ -166,7 +167,7 @@ async function fixture(scenario: Scenario, run: (value: {
   const runtime = new AgentRuntime(session, 'unused', { changed() {}, event: e => events.push(e), done() { done++; if (session.error && session.inputQueue) session.inputQueue.paused = true; } }, undefined,
     { HTTP_PROXY: 'http://127.0.0.1:9', HTTPS_PROXY: 'http://127.0.0.1:9', NO_PROXY: '*', no_proxy: '*' }, rpc, false, true);
   const queue = new SessionInputQueue({ session: () => session, save: async () => {}, changed() {}, blocked: s => ['starting', 'running', 'approval', 'error'].includes(s.status), send: async (_id, input, submitted) => runtime.prompt(input.text, { userText: input.text, context: { sourceIds: [] } as any, submitted }), steer: async () => false });
-  const latest = 'LATEST_KEEP_' + 'u'.repeat(['mid-turn-zstd', 'mid-turn-near-budget'].includes(scenario) ? 5 : scenario === 'near-budget' ? 100_000 : 280_000);
+  const latest = 'LATEST_KEEP_' + 'u'.repeat(['mid-turn-zstd', 'mid-turn-near-budget'].includes(scenario) ? 5 : scenario === 'near-budget' ? 95_000 : 280_000);
   try { await run({ rpc, runtime, session, queue, uploads, events, latest, done: () => done }); assert.deepEqual(rpc.errors, []); assert(uploads.every(item => item.bytes < 1_000_000)); }
   finally { await runtime.close(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
 }

@@ -32,7 +32,9 @@ class LogStorage {
     const names = await fsp.readdir(this.directory, { withFileTypes: true }).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
     const result = [];
     for (const entry of names) if (entry.isFile() && !entry.isSymbolicLink() && managed.test(entry.name)) {
-      const match = managed.exec(entry.name), file = path.join(this.directory, entry.name), stat = await fsp.stat(file);
+      const match = managed.exec(entry.name), file = path.join(this.directory, entry.name);
+      const stat = await fsp.stat(file).catch(error => { if (error.code === 'ENOENT') return; throw error; });
+      if (!stat) continue; // A detached producer may have retired an immutable shard after readdir.
       result.push({ file, name: entry.name, category: match[1], at: Number(match[2]), bytes: stat.size });
     }
     return result.sort((a, b) => a.at - b.at || a.name.localeCompare(b.name));
@@ -120,7 +122,7 @@ class LogStorage {
       const entries = files.filter(file => file.category === category), policy = this.limits[category]; let total = entries.reduce((sum, file) => sum + file.bytes, 0);
       for (const entry of entries) {
         if (!clear && entry.at >= this.now() - policy.days * 86400000 && total <= policy.bytes) continue;
-        await fsp.rm(entry.file); total -= entry.bytes;
+        await fsp.rm(entry.file, { force: true }); total -= entry.bytes;
         if (this.active[category] === entry.file) delete this.active[category];
       }
     }
@@ -131,7 +133,7 @@ class LogStorage {
     if (category) {
       const files = (await this.files()).filter(file => file.category === category), extra = (await fsp.stat(source)).size;
       let total = files.reduce((sum, file) => sum + file.bytes, 0);
-      for (const file of files) if (total + extra > this.limits[category].bytes && file.file !== source && file.file !== this.active[category]) { await fsp.rm(file.file); total -= file.bytes; }
+      for (const file of files) if (total + extra > this.limits[category].bytes && file.file !== source && file.file !== this.active[category]) { await fsp.rm(file.file, { force: true }); total -= file.bytes; }
     }
     const pending = target + '.' + randomUUID() + '.tmp';
     try {

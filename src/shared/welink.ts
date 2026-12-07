@@ -3,13 +3,17 @@ import { z } from 'zod';
 export type WeLinkAuthState =
   | { state: 'authenticated' | 'login-required' | 'starting' | 'verifying' | 'expired' | 'cancelled' }
   | { state: 'qr'; matrix: string[]; expiresAt: number }
-  | { state: 'error'; reason: 'unavailable' | 'forbidden' | 'network' | 'unsupported' | 'busy' | 'failed' };
+  | { state: 'error'; reason: 'unavailable' | 'forbidden' | 'network' | 'unsupported' | 'qr-unreadable' | 'busy' | 'failed' };
 
 const numericId = z.string().regex(/^[1-9]\d{0,19}$/);
 const label = z.string().trim().min(1).max(500).regex(/^[^\r\n\u0000]+$/);
-const conversationSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('group'), id: numericId, name: label, description: z.string().max(5_000).optional() }),
-  z.object({ kind: z.literal('person'), id: z.string().regex(/^[a-z0-9][a-z0-9_.@-]{0,127}$/i), name: label, description: z.string().max(5_000).optional() }),
+const groupConversation = z.object({ kind: z.literal('group'), id: numericId });
+const personConversation = z.object({ kind: z.literal('person'), id: z.string().regex(/^[a-z0-9][a-z0-9_.@-]{0,127}$/i) });
+const conversationDetails = { name: label, description: z.string().max(5_000).optional() };
+export const weLinkConversationIdentitySchema = z.discriminatedUnion('kind', [groupConversation, personConversation]);
+export const weLinkConversationSchema = z.discriminatedUnion('kind', [
+  groupConversation.extend(conversationDetails),
+  personConversation.extend(conversationDetails),
 ]);
 export const weLinkMessageSchema = z.object({
   id: numericId,
@@ -27,7 +31,7 @@ const fileSchema = z.object({
   path: z.string().min(1).max(4_096),
 });
 const pickedSourceSchema = z.object({
-  conversation: conversationSchema,
+  conversation: weLinkConversationSchema,
   messages: z.array(weLinkMessageSchema).max(300),
   files: z.array(fileSchema).max(100),
 }).refine(value => value.messages.length > 0 || value.files.length > 0, '请选择消息或文件')

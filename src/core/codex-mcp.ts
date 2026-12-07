@@ -20,6 +20,13 @@ const states = new Set(['notStarted', 'starting', 'connected', 'authenticationRe
 const clean = (value: unknown, limit = 2000) => typeof value === 'string' ? value.slice(0, limit) : '';
 const mutations = new Map<string, Promise<unknown>>();
 
+function toolboxMcpEndpoint(value: unknown) {
+  if (typeof value !== 'string') return undefined;
+  try {
+    const url = new URL(value);
+    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.hash ? url.href : undefined;
+  } catch { return undefined; }
+}
 // Never expose full config, endpoints, headers, environment values or OAuth URLs in snapshots.
 export class CodexMcp {
   private logins = new Map<string, { expires: number; error?: string }>();
@@ -29,6 +36,27 @@ export class CodexMcp {
   async list(): Promise<McpCatalog> {
     const config = await this.rpc.request('config/read', { includeLayers: true });
     return this.catalog(config);
+  }
+  async verifyToolboxDependencies(cwd: string, requirements: readonly { url: string; tool: string }[]) {
+    const config = await this.rpc.request('config/read', { cwd, includeLayers: false });
+    const definitions = Object.entries(config?.config?.mcp_servers || {});
+    const matches = requirements.map(requirement => {
+      const expected = toolboxMcpEndpoint(requirement.url);
+      const names = definitions.filter(([, definition]: [string, any]) => expected && !definition?.command && toolboxMcpEndpoint(definition?.url) === expected).map(([name]) => name);
+      if (!names.length) throw new Error(`当前 Codex 会话未配置工具“${requirement.tool}”所需的 MCP 地址。请在会话的 MCP 设置中添加对应的服务地址后重试。`);
+      return { tool: requirement.tool, names };
+    });
+    const { servers } = await this.catalog(config);
+    for (const { tool, names } of matches) {
+      const discovered = servers.filter(server => names.includes(server.name));
+      if (discovered.some(server => server.enabled && ['connected', 'unknown'].includes(server.state)
+        && server.authStatus !== 'notLoggedIn' && server.tools.some(item => item.name === tool))) continue;
+      if (discovered.every(server => !server.enabled)) throw new Error(`工具“${tool}”所需的 MCP 已停用。请在会话的 MCP 设置中启用后重试。`);
+      if (discovered.some(server => server.enabled && (server.state === 'authenticationRequired' || server.authStatus === 'notLoggedIn'))) {
+        throw new Error(`工具“${tool}”所需的 MCP 尚未登录。请在会话的 MCP 设置中登录后重试。`);
+      }
+      throw new Error(`当前 Codex 会话尚未发现 MCP 工具“${tool}”。请检查对应服务的连接以及它是否已发布此工具。`);
+    }
   }
   async catalog(config: any): Promise<McpCatalog> {
     const inventory: any[] = [], cursors = new Set<string>();

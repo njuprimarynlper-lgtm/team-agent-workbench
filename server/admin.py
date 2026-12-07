@@ -35,7 +35,7 @@ if "tg_handle" not in globals():
     exec(compile(pathlib.Path(__file__).with_name("group_ops.py").read_text(encoding="utf-8"), "group_ops.py", "exec"))
 if "usage_summary" not in globals():
     exec(compile(pathlib.Path(__file__).with_name("usage.py").read_text(encoding="utf-8"), "usage.py", "exec"))
-OPS = {"group_control", "probe", "environment_prepare", "initialize", "status", "storage_usage", "storage_upgrade", "project_catalog", "project_purge", "user_create", "user_password", "user_enabled", "group_create", "user_groups", "group_member", "workspace_prepare", "recover", "egress_jump", "egress_jump_probe"}
+OPS = {"group_control", "probe", "environment_prepare", "initialize", "status", "storage_usage", "storage_upgrade", "storage_upgrade_status", "project_catalog", "project_purge", "user_create", "user_password", "user_enabled", "group_create", "user_groups", "group_member", "workspace_prepare", "recover", "egress_jump", "egress_jump_probe"}
 OPS.update({'members_sync', 'members_apply', 'user_import_probe', 'user_import', 'usage_summary'})
 REQUIRED_COMMANDS = ["useradd", "usermod", "groupadd", "gpasswd", "chpasswd", "pkill", "sshd", "setfacl"]
 MANAGED_SUPERVISOR = pathlib.Path('/etc/team-agent-workbench')
@@ -253,32 +253,92 @@ def ssh_reload_command(backend):
     raise ValueError('当前容器缺少受支持的 SSH 重载入口，需要 service 以及 /etc/init.d/ssh 或 sshd。不会自动重启或终止 SSH。')
 
 
-def activate_content_worker(root, program, name, backend):
+def write_content_worker_file(file, payload, mode):
+    fd, name = tempfile.mkstemp(prefix='.' + file.name + '-', dir=file.parent)
+    staged = pathlib.Path(name)
+    try:
+        with os.fdopen(fd, 'wb') as handle:
+            os.chmod(staged, mode)
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(staged, file)
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+def activate_content_worker(root, program, name, backend, setup=False):
     python = shutil.which('python3') or '/usr/bin/python3'
     if backend['kind'] == 'systemd':
         unit = SYSTEMD_UNITS / (name + '.service')
-        trusted_service_path(unit if unit.exists() else unit.parent)
-        unit.write_text('[Unit]\nDescription=Team Agent restricted file operations\nAfter=local-fs.target\n[Service]\nType=simple\nExecStart="' + python.replace('%', '%%') + '" -I "' + str(program).replace('%', '%%') + '" "' + str(root).replace('%', '%%') + '"\nRestart=on-failure\nUMask=0077\nNoNewPrivileges=true\nPrivateTmp=true\n[Install]\nWantedBy=multi-user.target\n', encoding='utf-8')
-        run(['systemctl', 'daemon-reload'])
-        run(['systemctl', 'enable', '--now', name])
+        trusted_service_path(unit if unit.exists() or unit.is_symlink() else unit.parent)
+        unit = unit.resolve()
+        configuration = ('[Unit]\nDescription=Team Agent restricted file operations\nAfter=local-fs.target\n[Service]\nType=simple\nExecStart="' + python.replace('%', '%%') + '" -I "' + str(program).replace('%', '%%') + '" "' + str(root).replace('%', '%%') + '"\nRestart=on-failure\nUMask=0077\nNoNewPrivileges=true\nPrivateTmp=true\n[Install]\nWantedBy=multi-user.target\n').encode('utf-8')
+        changed = not unit.is_file() or unit.read_bytes() != configuration
+        if changed:
+            write_content_worker_file(unit, configuration, 0o644)
+        if changed or setup:
+            run(['systemctl', 'daemon-reload'])
+            run(['systemctl', 'enable', name])
         run(['systemctl', 'restart', name])
         run(['systemctl', 'is-active', '--quiet', name])
     else:
         config = pathlib.Path(backend['directory']) / (name + backend['suffix'])
-        trusted_service_path(config if config.exists() else config.parent)
+        trusted_service_path(config if config.exists() or config.is_symlink() else config.parent)
+        config = config.resolve()
         # Supervisor parses '%' even inside quotes. Avoid its inline ';' comment delimiter.
         if any(c in str(value) for value in (python, program, root) for c in ';\n\r"'):
             raise ValueError('Supervisor 托管路径不能包含分号、双引号或换行，请换用规范的团队目录。')
         command = ' '.join('"' + str(value).replace('%', '%%') + '"' for value in (python, '-I', program, root))
-        config.write_text('[program:' + name + ']\ncommand=' + command + '\nuser=root\nautostart=true\nautorestart=true\nstartsecs=1\nstartretries=3\nstopasgroup=true\nkillasgroup=true\numask=0077\nredirect_stderr=true\nstdout_logfile=' + str(program.parent / 'storage-worker.log').replace('%', '%%') + '\nstdout_logfile_maxbytes=5MB\nstdout_logfile_backups=2\n', encoding='utf-8')
-        os.chmod(config, 0o600)
+        configuration = ('[program:' + name + ']\ncommand=' + command + '\nuser=root\nautostart=true\nautorestart=true\nstartsecs=1\nstartretries=3\nstopasgroup=true\nkillasgroup=true\numask=0077\nredirect_stderr=true\nstdout_logfile=' + str(program.parent / 'storage-worker.log').replace('%', '%%') + '\nstdout_logfile_maxbytes=5MB\nstdout_logfile_backups=2\n').encode('utf-8')
+        changed = not config.is_file() or config.read_bytes() != configuration
+        if changed:
+            write_content_worker_file(config, configuration, 0o600)
         ctl = [backend['command'], '-c', backend['config']]
-        run(ctl + ['reread'])
-        run(ctl + ['update', name])
-        run(ctl + ['restart', name])
-        status = run(ctl + ['status', name]).split()
-        if len(status) < 2 or status[0] != name or status[1] != 'RUNNING':
-            raise RuntimeError('文件服务未进入 RUNNING 状态，成员接入未标记完成；请检查 Supervisor 日志后恢复操作。')
+        autostarted = False
+        if changed or setup:
+            updates = run(ctl + ['reread']).splitlines()
+            run(ctl + ['update', name])
+            autostarted = any(line.strip() in (name + ': available', name + ': changed') for line in updates)
+        if not autostarted:
+            # A stopped process can yield 7 even when the subsequent start succeeds.
+            run(ctl + ['restart', name], allowed=(0, 7))
+        wait_for_supervisor_worker(ctl, name)
+
+
+def wait_for_supervisor_worker(ctl, name):
+    import time
+
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        status = run(ctl + ['status', name], allowed=(0, 3)).split()
+        if status[:2] == [name, 'RUNNING']:
+            return
+        if len(status) < 2 or status[0] != name or status[1] not in ('STOPPED', 'STARTING', 'BACKOFF'):
+            break
+        time.sleep(0.2)
+    raise RuntimeError('文件服务未进入 RUNNING 状态，请检查 Supervisor 日志后恢复操作。')
+
+
+def wait_for_content_worker(ready, name, backend, expected_hash):
+    import time
+
+    if backend['kind'] == 'systemd':
+        process_command = ['systemctl', 'show', '--property=MainPID', '--value', name]
+    else:
+        process_command = [backend['command'], '-c', backend['config'], 'pid', name]
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            receipt = json.loads(ready.read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            receipt = {}
+        pid = receipt.get('pid')
+        if receipt.get('sha256') == expected_hash and type(pid) is int and pid > 1 and run(process_command) == str(pid):
+            return
+        time.sleep(0.1)
+    raise RuntimeError('文件服务未确认目标版本已启动，请检查服务日志。')
+
 
 def validate_request(request):
     if not isinstance(request, dict) or request.get("op") not in OPS:
@@ -915,25 +975,68 @@ def protect_public_tree(root, state):
             os.chmod(file, 0o2750 if file.is_dir() else 0o640)
 
 
-def install_content_worker(root, state, reconnect=True, backend=None):
+def install_content_worker(root, state, reconnect=True, backend=None, progress=None):
     backend = backend or service_backend()
-    encoded = globals().get('CONTENT_WORKER_ZLIB_BASE64') or globals().get('CONTENT_WORKER_BASE64')
+    compressed = globals().get('CONTENT_WORKER_ZLIB_BASE64')
+    encoded = compressed or globals().get('CONTENT_WORKER_BASE64')
     if not encoded:
         raise ValueError('管理员程序缺少文件操作器，请使用完整新版管理员包')
+    if progress:
+        progress('staging')
     program = child(root, '.workbench/admin/content.py')
+    ready = child(root, '.workbench/admin/storage-worker-ready.json')
+    backup = child(root, '.workbench/admin/content.py.previous')
     payload = base64.b64decode(encoded, validate=True)
-    program.write_bytes(zlib.decompress(payload) if globals().get('CONTENT_WORKER_ZLIB_BASE64') else payload)
-    os.chown(program, 0, 0)
-    os.chmod(program, 0o700)
-    prepare_request_directories(root, state)
-    protect_public_tree(root, state)
+    if compressed:
+        payload = zlib.decompress(payload)
+    compile(payload, str(program), 'exec')
+    target_hash = hashlib.sha256(payload).hexdigest()
+    # Keep the last installed worker across interruptions in the service switch.
+    if not backup.exists() and program.is_file():
+        write_content_worker_file(backup, program.read_bytes(), 0o600)
+    previous = backup.read_bytes() if backup.is_file() else None
+    previous_hash = state.get('storageWorkerHash')
+    setup = reconnect or state.get('storageVersion') != 1
+    if setup:
+        prepare_request_directories(root, state)
+        protect_public_tree(root, state)
     name = 'team-agent-storage-' + state['teamId']
-    activate_content_worker(root, program, name, backend)
-    for username, user in state['users'].items():
-        if reconnect and user.get('enabled') and not user.get('provisioning'):
-            terminate_connections(user_login(state, username))
+    if progress:
+        progress('restarting')
+    ready.unlink(missing_ok=True)
+    write_content_worker_file(program, payload, 0o700)
+    try:
+        activate_content_worker(root, program, name, backend, setup=setup)
+        if progress:
+            progress('verifying')
+        wait_for_content_worker(ready, name, backend, target_hash)
+    except Exception as activation_error:
+        if progress:
+            with contextlib.suppress(Exception):
+                progress('rolling_back')
+        try:
+            ready.unlink(missing_ok=True)
+            if previous is None:
+                program.unlink(missing_ok=True)
+            else:
+                write_content_worker_file(program, previous, 0o700)
+                activate_content_worker(root, program, name, backend)
+                if previous_hash and hashlib.sha256(previous).hexdigest() == previous_hash:
+                    wait_for_content_worker(ready, name, backend, previous_hash)
+            backup.unlink(missing_ok=True)
+        except Exception as rollback_error:
+            raise RuntimeError(str(activation_error) + '；恢复旧版文件服务失败：' + str(rollback_error)) from activation_error
+        if previous is not None:
+            raise RuntimeError(str(activation_error) + '；已恢复旧版文件服务') from activation_error
+        raise
+    backup.unlink(missing_ok=True)
+    if reconnect:
+        for username, user in state['users'].items():
+            if user.get('enabled') and not user.get('provisioning'):
+                terminate_connections(user_login(state, username))
     state['storageVersion'] = 1
     state['storageServiceManager'] = backend['kind']
+    state['storageWorkerHash'] = target_hash
 
 
 def member_access_file(state):
@@ -1307,6 +1410,152 @@ def state_lock(request):
         fcntl.flock(handle, fcntl.LOCK_EX)
         yield
 
+UPGRADE_ACTIVE = ('queued', 'running')
+
+
+def upgrade_receipt(root, upgrade_id):
+    if upgrade_id is not None and (not isinstance(upgrade_id, str) or not re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', upgrade_id)):
+        raise ValueError('服务端更新编号无效')
+    name = upgrade_id or 'latest'
+    return child(root, '.workbench/admin/storage-upgrades/' + name + '.json')
+
+
+def read_upgrade_receipt(file):
+    try:
+        return json.loads(file.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return None
+
+
+@contextlib.contextmanager
+def upgrade_job_lock(root):
+    import fcntl
+    file = child(root, '.workbench/admin/storage-upgrades/job.lock')
+    with file.open('a') as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield None
+        else:
+            # Closing this descriptor releases the lock only after the detached
+            # child has also closed its inherited copy.
+            yield handle
+
+
+def update_upgrade(file, receipt, status, phase, **details):
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    if receipt.get('phase') != phase:
+        receipt.setdefault('stages', []).append({'phase': phase, 'at': now})
+    receipt.update(status=status, phase=phase, updatedAt=now, **details)
+    atomic_json(file, receipt)
+
+
+def storage_upgrade_status(root, state, request):
+    upgrade_id = request.get('upgradeId')
+    if upgrade_id is None:
+        latest = read_upgrade_receipt(upgrade_receipt(root, None))
+        upgrade_id = latest['id'] if latest else None
+    if upgrade_id is None:
+        return {'upgrade': None}
+    receipt_file = upgrade_receipt(root, upgrade_id)
+    receipt = read_upgrade_receipt(receipt_file)
+    if not receipt or receipt['teamId'] != state['teamId']:
+        return {'upgrade': None}
+    if receipt['status'] in UPGRADE_ACTIVE:
+        with upgrade_job_lock(root) as lock:
+            if lock is not None:
+                receipt = read_upgrade_receipt(receipt_file)
+                if receipt['status'] in UPGRADE_ACTIVE:
+                    update_upgrade(receipt_file, receipt, 'interrupted', receipt['phase'], error='远端更新进程已退出，未记录最终结果')
+    return {'upgrade': receipt}
+
+
+def launch_storage_upgrade(request, lock_fd):
+    # Give the child private stdin and no SSH descriptors. The code is the exact
+    # package the authenticated admin uploaded, including its bundled worker.
+    source = globals().get('WORKBENCH_ADMIN_SOURCE')
+    if not source:
+        raise RuntimeError('管理员程序缺少后台更新入口，请使用完整新版管理员包')
+    bootstrap = 'import sys,base64;exec(base64.b64decode(sys.stdin.buffer.readline()))'
+    with tempfile.TemporaryFile() as payload:
+        payload.write(base64.b64encode(source) + b'\n')
+        payload.write((json.dumps(request) + '\n').encode('utf-8'))
+        payload.seek(0)
+        subprocess.Popen([sys.executable, '-I', '-u', '-c', bootstrap, '--storage-upgrade-job'], stdin=payload,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+                         pass_fds=(lock_fd,), cwd='/')
+
+
+def start_storage_upgrade(root, state, request):
+    upgrade_id = request.get('upgradeId')
+    if upgrade_id is None:
+        raise ValueError('服务端更新编号无效')
+    file = upgrade_receipt(root, upgrade_id)
+    previous = read_upgrade_receipt(file)
+    if previous and previous['teamId'] == state['teamId']:
+        return storage_upgrade_status(root, state, request)
+    if not state.get('initialized') or state.get('storageVersion') != 1:
+        raise ValueError('请先完成成员 SFTP 登录配置')
+    file.parent.mkdir(mode=0o700, exist_ok=True)
+    latest_file = upgrade_receipt(root, None)
+    with upgrade_job_lock(root) as lock:
+        latest = read_upgrade_receipt(latest_file)
+        if lock is None:
+            active = read_upgrade_receipt(upgrade_receipt(root, latest['id'])) if latest else None
+            if active and active['teamId'] == state['teamId'] and active['status'] in UPGRADE_ACTIVE:
+                return {'upgrade': active}
+            raise ValueError('另一项服务端更新正在启动，请稍后查询更新状态')
+        previous = read_upgrade_receipt(file)
+        if previous and previous['teamId'] == state['teamId']:
+            return {'upgrade': previous}
+        if latest:
+            old_file = upgrade_receipt(root, latest['id'])
+            old = read_upgrade_receipt(old_file)
+            if old and old['status'] in UPGRADE_ACTIVE:
+                update_upgrade(old_file, old, 'interrupted', old['phase'], error='远端更新进程已退出，未记录最终结果')
+        receipt = {'id': upgrade_id, 'teamId': state['teamId']}
+        update_upgrade(file, receipt, 'queued', 'waiting')
+        atomic_json(latest_file, {'id': upgrade_id})
+        try:
+            launch_storage_upgrade({'op': 'storage_upgrade', 'root': str(root), 'expectedTeamId': state['teamId'], 'upgradeId': upgrade_id,
+                                    'actor': os.environ.get('SUDO_USER') or 'root'}, lock.fileno())
+        except Exception as error:
+            update_upgrade(file, receipt, 'failed', 'waiting', error=str(error)[:1500])
+        return {'upgrade': receipt}
+
+
+def run_storage_upgrade(request):
+    validate_request(request)
+    root = root_directory(request)
+    file = upgrade_receipt(root, request['upgradeId'])
+    receipt = read_upgrade_receipt(file)
+
+    def progress(phase):
+        update_upgrade(file, receipt, 'running', phase)
+
+    try:
+        with state_lock(request):
+            progress('checking')
+            state = load(root)
+            if state.get('teamId') != request['expectedTeamId']:
+                raise ValueError('[MEMBER_TEAM] 团队身份已变化，已停止管理操作')
+            if not member_access_ready(root, state):
+                raise ValueError('请先完成成员 SFTP 登录配置')
+            install_content_worker(root, state, reconnect=False, progress=progress)
+            legacy = state.get('operations', {}).get('storage_upgrade')
+            if legacy and legacy.get('status') != 'done':
+                legacy['status'] = 'done'
+                legacy.pop('error', None)
+            atomic_json(child(root, '.workbench/admin/state.json'), state)
+            update_upgrade(file, receipt, 'done', 'complete', targetHash=state.get('storageWorkerHash'))
+            with contextlib.suppress(OSError):
+                with child(root, '.workbench/admin/audit.jsonl').open('a', encoding='utf-8') as audit:
+                    audit.write(json.dumps({'at': receipt['updatedAt'], 'actor': request['actor'],
+                                            'operation': 'storage_upgrade', 'upgradeId': request['upgradeId']}, ensure_ascii=False) + '\n')
+    except Exception as error:
+        update_upgrade(file, receipt, 'failed', receipt['phase'], error=str(error)[:1500])
+
+
 def enforce_continuity(root, state, request):
     if request['op'] == 'group_member' and request.get('role') not in ('member', 'admin', 'remove'):
         raise ValueError('无效成员操作')
@@ -1628,12 +1877,33 @@ def main(request):
     validate_request(request)
     if sys.platform != "linux" or os.geteuid() != 0:
         raise PermissionError("需要已有 Linux root 或 sudo 管理权限")
+    if request['op'] == 'storage_upgrade_status' or (request['op'] == 'storage_upgrade' and 'upgradeId' in request):
+        root = root_directory(request)
+        state = load(root)
+        if request.get('expectedTeamId') and state.get('teamId') != request['expectedTeamId']:
+            raise ValueError('[MEMBER_TEAM] 团队身份已变化，已停止管理操作')
+        if request['op'] == 'storage_upgrade_status':
+            return storage_upgrade_status(root, state, request)
+        return start_storage_upgrade(root, state, request)
+    if request['op'] == 'status' and request.get('duringStorageUpgrade') is True:
+        root = root_directory(request)
+        if upgrade_receipt(root, None).is_file():
+            state = load(root)
+            if request.get('expectedTeamId') and state.get('teamId') != request['expectedTeamId']:
+                raise ValueError('[MEMBER_TEAM] 团队身份已变化，已停止管理操作')
+            upgrade = storage_upgrade_status(root, state, {})['upgrade']
+            if upgrade and upgrade['status'] in UPGRADE_ACTIVE:
+                # Reconnect can restore the authenticated view while the job
+                # owns the write lock. Do not publish roles or touch ACLs here.
+                return member_public_state(state)
     if request["op"] in ["probe", "storage_usage"]:
         return execute(request)
     with state_lock(request):
         return execute(request)
 
-if __name__ == "__main__":
+if __name__ == '__main__' and sys.argv[1:] == ['--storage-upgrade-job']:
+    run_storage_upgrade(json.loads(sys.stdin.buffer.readline().decode('utf-8')))
+elif __name__ == '__main__':
     # The SSH bootstrap already read its code from stdin. Use the same binary
     # stream, without reconfiguring or mixing it with a text read-ahead buffer.
     sys.stdout.reconfigure(encoding="utf-8")

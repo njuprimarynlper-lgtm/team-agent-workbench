@@ -398,3 +398,44 @@ test('native controls restore idle associations for either provider and suppress
   assert.match(render(),/记录未连接/);assert.match(render(),/重新读取/);assert.match(render(),/尚未通过完整历史、上下文压缩与恢复的一致性验证/);assert.doesNotMatch(render(),/同步中|恢复同步|CLI 请求失败/);
   f.session.nativeId=undefined;assert.doesNotMatch(render(),/重新读取/);
 });
+
+test('a successful owned shared turn schedules native compact at 800,000 raw bytes', async () => {
+  const f = setup();
+  const active = { threadId: 'thread', turnId: 'turn' };
+  const size = { ...active, budget: 1_000_000, inputBytes: 800_000 };
+  const complete = (status: string) => f.emit('turn/completed', { threadId: 'thread', turn: { id: 'turn', status } });
+  const jobs = () => f.rpc.calls.filter(call => call.method === 'thread/compact/start');
+  try {
+    await f.runtime.ensureStarted();
+    f.emit('turn/started', { threadId: 'thread', turn: { id: 'turn' } });
+    f.emit('workbench/requestSize', size);
+    complete('completed');
+    assert.equal(jobs().length, 0, 'only the sender schedules maintenance');
+
+    assert.equal(await f.runtime.prompt('under'), true);
+    f.emit('workbench/requestSize', { ...size, inputBytes: 799_999 });
+    f.emit('workbench/requestSize', { ...size, turnId: 'stale' });
+    f.emit('workbench/requestSize', { ...size, threadId: 'different' });
+    complete('completed');
+    assert.equal(jobs().length, 0);
+
+    assert.equal(await f.runtime.prompt('interrupted'), true);
+    f.emit('workbench/requestSize', size);
+    complete('interrupted');
+    assert.equal(jobs().length, 0);
+
+    assert.equal(await f.runtime.prompt('at threshold'), true);
+    f.emit('workbench/requestSize', size);
+    assert.equal(jobs().length, 0, 'the original turn still owns execution');
+    complete('completed');
+    assert.deepEqual(jobs(), [{ method: 'thread/compact/start', params: { threadId: 'thread' } }]);
+    assert.equal(f.session.contextCompacting, true);
+    f.emit('turn/started', { threadId: 'thread', turn: { id: 'compact' } });
+    f.emit('item/completed', { threadId: 'thread', turnId: 'compact', item: { type: 'contextCompaction' } });
+    f.emit('turn/completed', { threadId: 'thread', turn: { id: 'compact', status: 'completed' } });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(f.session.contextCompacting, undefined);
+    assert.equal(f.session.status, 'idle');
+    assert.equal(jobs().length, 1);
+  } finally { await f.runtime.close(); }
+});

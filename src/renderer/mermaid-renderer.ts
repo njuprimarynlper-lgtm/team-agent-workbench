@@ -1,3 +1,5 @@
+import { traceErrorHeadlineRule, traceParagraphIndent } from '../shared/trace-analysis';
+
 let engine: Promise<typeof import('mermaid')['default']> | undefined;
 let nextDiagram = 0;
 
@@ -27,7 +29,22 @@ export async function renderMermaid(source: string) {
   container.style.cssText = 'position:absolute;left:-100000px;top:0;width:1200px;visibility:hidden;pointer-events:none';
   document.body.append(container);
   try {
-    const { svg } = await mermaid.render('workbench-diagram-' + ++nextDiagram, source, container);
-    return svg;
+    const traceGraph = source.includes(traceErrorHeadlineRule);
+    // Reserve room for bold headings before layout, including any wrapped title lines.
+    const layoutSource = traceGraph ? source.replace(traceErrorHeadlineRule, '.node.traceError .text-inner-tspan { font-weight: bold; }') : source;
+    const { svg } = await mermaid.render('workbench-diagram-' + ++nextDiagram, layoutSource, container);
+    if (!traceGraph) return svg;
+    const drawing = new DOMParser().parseFromString(svg, 'image/svg+xml');
+    const errors = drawing.querySelectorAll('.node.traceError');
+    if (!errors.length) return svg;
+    for (const card of errors) {
+      let inBody = false;
+      for (const row of card.querySelectorAll('.text-outer-tspan')) {
+        inBody ||= row.textContent.startsWith(traceParagraphIndent);
+        if (!inBody) continue;
+        for (const span of row.querySelectorAll<SVGTSpanElement>('.text-inner-tspan')) span.style.fontWeight = 'normal';
+      }
+    }
+    return new XMLSerializer().serializeToString(drawing.documentElement);
   } finally { container.remove(); }
 }

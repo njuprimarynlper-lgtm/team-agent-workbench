@@ -123,12 +123,12 @@ test('oversized native history is repaired, compacted once between turns, then r
     assert.deepEqual(rpc.errors, []); assert.equal(done, 0);
     await queue.pump(session.id); assert.equal(rpc.turns, 1, 'item completion alone does not release the queue');
     const compactUpload = uploads.find(item => item.url.endsWith('/compact'))!;
-    assert(compactUpload.bytes < 800_000, 'repair leaves headroom before native compact');
+    assert(compactUpload.bytes <= 800_000, 'native compact respects its own wire target');
     assert.equal(compactUpload.value.instructions, 'KEEP_COMPACT_INSTRUCTIONS');
     assert(JSON.stringify(compactUpload.value.input).includes('LATEST_KEEP'));
-    assert(JSON.stringify(compactUpload.value.input).includes('工作台历史交接摘要'));
+    assert(JSON.stringify(compactUpload.value.input).includes('工作台已省略部分较早的会话历史'));
     const summaries = uploads.filter(item => item.value.tool_choice === 'none').length;
-    assert(summaries > 0); assert(uploads.filter(item => item.value.tool_choice === 'none').every(item => item.url === '/v1/responses'));
+    assert.equal(summaries, 0, 'safely trimming full old turns makes a separate summary unnecessary');
     rpc.releaseComplete.resolve(); await until(() => done === 1);
     assert.equal(session.status, 'idle', session.error || 'expected automatic continuation'); assert.equal(session.turnTimings?.length, 1);
     await queue.pump(session.id); await until(() => done === 2 || rpc.errors.length > 0);

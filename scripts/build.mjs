@@ -50,6 +50,8 @@ for (const edition of ['user', 'admin']) {
   if (edition === 'user') {
     const worker=await build({entryPoints:['src/core/codex-desktop-worker.ts'],outfile:out+'/codex-desktop-worker.cjs',write:false,bundle:true,platform:'node',format:'cjs',target:'node22'});
     files['codex-desktop-worker.cjs']=worker.outputFiles[0].contents;
+    const validate = await build({ entryPoints: ['src/core/toolbox-validate.cjs'], outfile: out + '/toolbox-validate.cjs', write: false, bundle: true, platform: 'node', format: 'cjs', target: 'node22' });
+    files['toolbox-validate.cjs'] = validate.outputFiles[0].contents;
   }
   if (edition === 'admin') {
     const worker = await build({ entryPoints: ['src/admin/egress-worker.ts'], outfile: out + '/egress-worker.cjs', write: false, bundle: true, platform: 'node', format: 'cjs', target: 'node22' });

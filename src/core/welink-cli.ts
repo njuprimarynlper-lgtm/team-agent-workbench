@@ -46,7 +46,7 @@ export function weLinkCliEnvironment() {
   return { ...env, NO_PROXY: noProxy, ...(process.platform === 'win32' ? {} : { no_proxy: noProxy }) };
 }
 
-type WeLinkCliFailure = 'login-required' | 'unavailable' | 'forbidden' | 'network' | 'unsupported' | 'failed';
+type WeLinkCliFailure = 'login-required' | 'unavailable' | 'forbidden' | 'network' | 'unsupported' | 'qr-unreadable' | 'failed';
 
 export class WeLinkCliError extends Error {
   readonly code?: 'WELINK_LOGIN_REQUIRED';
@@ -215,8 +215,15 @@ export class WeLinkCli {
     }
     // Status reports the cached credential, which may have expired or need refresh.
     const reply = parseReply(await this.run(['im', 'query-recent-conversation', '--count', '1'], 15_000, signal));
-    if (reply.resultCode === undefined) throw invalidResponse();
-    assertCode(reply, '0', 'resultCode', 'resultContext');
+    if (reply.resultCode !== undefined) {
+      assertCode(reply, '0', 'resultCode', 'resultContext');
+      return;
+    }
+    const error = fields(reply.error);
+    const code = error?.error_code;
+    if (typeof code !== 'string' && typeof code !== 'number') throw invalidResponse();
+    if (code !== 'IM.0000') throw weLinkCommandFailure(string(error?.error_msg), code);
+    if (!Array.isArray(reply.conversation_info)) throw invalidResponse();
   }
 
   async searchConversations(input: { query: string; kind: WeLinkConversationKind; limit?: number }): Promise<WeLinkConversation[]> {
