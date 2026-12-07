@@ -2194,8 +2194,12 @@ export class Workbench {
     if ((s.reasoningEffort || undefined) === next) return s;
     return this.updateSessionSettings(s, () => { if (next) s.reasoningEffort = next; else delete s.reasoningEffort; }, s.provider !== 'codex');
   }
-  async createSession(provider: Provider, cwd: string, projectId?: string, purpose: 'work' | 'prepare' = 'work', parentId?: string, model?: string, permissionMode: PermissionMode = 'inherit', includeBrief = true, networkRoute?: SessionNetworkRoute, desktopSync = false, personalGroupId?: string, deferRegistration = false, scheduled?: { sessionId: string; taskId: string; runId: string }, projectFolderId?: string) {
+  async createSession(provider: Provider, cwd: string, projectId?: string, purpose: 'work' | 'prepare' = 'work', parentId?: string, model?: string, permissionMode: PermissionMode = 'inherit', includeBrief = true, networkRoute?: SessionNetworkRoute, desktopSync = false, personalGroupId?: string, deferRegistration = false, scheduled?: { sessionId: string; taskId: string; runId: string }, projectFolderId?: string, reasoningEffort?: string) {
     this.assertWorkspace();
+    if (reasoningEffort !== undefined) {
+      if (!['codex', 'cursor'].includes(provider)) throw new Error('此 Agent 不支持在工作台单独设置思考强度');
+      if (!/^[A-Za-z0-9_-]{1,32}$/.test(reasoningEffort)) throw new Error('请选择有效的思考努力程度');
+    }
     if (personalGroupId && (!this.personal || !this.store.settings.personalGroups?.some(group => group.id === personalGroupId))) throw new Error('个人分组已改变，请重新选择');
     if (desktopSync && provider === 'cursor') assertCursorSharedSessionAvailable();
     const route = purpose === 'prepare' && parentId ? this.session(parentId).networkRoute : networkRoute;
@@ -2221,7 +2225,7 @@ export class Workbench {
     await fs.mkdir(dir, { recursive: true });
     const handoffPath = path.join(dir, 'handoff.md');
     await fs.writeFile(handoffPath, '# 阶段摘要\n\n## 当前工作焦点与范围\n待补充。\n\n## 当前进展\n尚未整理。\n\n## 已确认的决定与依据\n尚无。\n\n## 改动、影响范围与验证\n记录文件、版本、受影响的流程或文档、检查结果；尚无时写“尚未验证”。\n\n## 阻塞与待确认事项\n尚无。\n\n## 下一步\n待补充。\n', { flag: 'wx' });
-    const session: AgentSession = { relayAccount: parentId ? this.session(parentId).relayAccount : undefined, personalGroupId: parentId ? this.session(parentId).personalGroupId : personalGroupId, id, title: purpose === 'prepare' ? '成果整理' : '新会话', provider, model, permissionMode, cwd, purpose, networkRoute: route || (this.store.settings.egress?.enabled ? 'management' : 'direct'), parentId, createdAt: new Date().toISOString(), status: 'idle', messages: [], approvals: [], sources: [], binding, autoUpload: false, handoffPath, ...(purpose === 'work' ? { followProjectBrief: includeBrief } : {}) };
+    const session: AgentSession = { relayAccount: parentId ? this.session(parentId).relayAccount : undefined, personalGroupId: parentId ? this.session(parentId).personalGroupId : personalGroupId, id, title: purpose === 'prepare' ? '成果整理' : '新会话', provider, model, reasoningEffort, permissionMode, cwd, purpose, networkRoute: route || (this.store.settings.egress?.enabled ? 'management' : 'direct'), parentId, createdAt: new Date().toISOString(), status: 'idle', messages: [], approvals: [], sources: [], binding, autoUpload: false, handoffPath, ...(purpose === 'work' ? { followProjectBrief: includeBrief } : {}) };
     if (scheduled) session.scheduledRun = { taskId: scheduled.taskId, runId: scheduled.runId, managed: true };
     session.directoryMode = deferRegistration ? 'fixed' : 'project';
     if (projectFolderId) session.projectFolderId = projectFolderId;
@@ -2579,7 +2583,7 @@ export class Workbench {
     }
     return this.remote.assignmentStatus(binding, input);
   }
-  async startAssignment(projectId: string, taskId: string, revision: number, provider: Provider, cwd: string, model?: string, permissionMode: PermissionMode = 'inherit', includeBrief = true, networkRoute?: SessionNetworkRoute, desktopSync = false) {
+  async startAssignment(projectId: string, taskId: string, revision: number, provider: Provider, cwd: string, model?: string, permissionMode: PermissionMode = 'inherit', includeBrief = true, networkRoute?: SessionNetworkRoute, desktopSync = false, reasoningEffort?: string) {
     if (desktopSync && provider === 'cursor') assertCursorSharedSessionAvailable();
     return this.edit('assignment-start:' + projectId + ':' + taskId, async () => {
       const binding = this.projectBinding(projectId); this.assertCanWork(binding);
@@ -2589,7 +2593,7 @@ export class Workbench {
       const existing = this.store.sessions.find(session => !session.closedAt && session.assignment?.id === taskId && session.binding?.project.id === projectId && session.binding.username === binding.username && session.binding.connectionId === binding.connectionId && session.binding.host === binding.host && session.binding.fingerprint === binding.fingerprint);
       if (existing) return existing;
       if (task.revision !== revision) throw new Error('任务已更新，请刷新后重新查看');
-      const session = await this.createSession(provider, cwd, projectId, 'work', undefined, model, permissionMode, includeBrief, networkRoute, desktopSync);
+      const session = await this.createSession(provider, cwd, projectId, 'work', undefined, model, permissionMode, includeBrief, networkRoute, desktopSync, undefined, false, undefined, undefined, reasoningEffort);
       try {
         const sources: SourceFile[] = [];
         const freeze = async (title: string, body: string, sourcePath: string) => {

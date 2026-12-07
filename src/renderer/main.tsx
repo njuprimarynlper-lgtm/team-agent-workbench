@@ -1062,6 +1062,7 @@ function NewSessionModal({ personalGroupId, projectFolder, cursorDesktopBeta = f
     return () => { active = false; };
   }, [chosenDirectory]);
   const [selected, setSelected] = useState<Provider>('codex'), [busy, setBusy] = useState(false), [model, setModel] = useState('');
+  const [reasoningEffort, setReasoningEffort] = useState<string>();
   const [desktopSync, setDesktopSync] = useState(false);
   const desktopSyncSelected = selected === 'codex' && desktopSync && networkRoute === 'direct';
   const authCwd = chosenDirectory || researchCwd;
@@ -1071,6 +1072,7 @@ function NewSessionModal({ personalGroupId, projectFolder, cursorDesktopBeta = f
   const blockedReason = newSessionBlockedReason({ projectId, networkPending, networkBusy, busy, managementRoute: networkRoute === 'management', provider: selected, cwd: authCwd, checked: checked && { provider: selected, cwd: authCwd, auth: checked.auth }, latestAuth });
   useEffect(() => { if (selected === 'cursor' && permissionMode === 'auto') setPermissionMode('inherit'); }, [selected, permissionMode]);
   useEffect(() => setModel(''), [selected, authCwd]);
+  useEffect(() => setReasoningEffort(undefined), [selected, authCwd, networkRoute]);
   return <Modal title={projectFolder ? "新建 Codex 会话" : "新建工作会话"} close={close} wide><div className="modal-body">{assignment && <div className="callout"><div><b>开始任务：{assignment.title}</b><small>将带入任务说明和 {assignment.references.length} 条关联成果。创建后可检查输入草稿，再发送给 AI。</small></div></div>}
     {projectFolder ? <p className="muted small">文件夹 · {projectFolder.name}</p> : <div className="provider-picker">{(['codex', 'cursor', 'claude'] as Provider[]).map(p => <button aria-label={providerLabel(p)} disabled={networkBusy && networkPending} className={selected === p ? 'selected' : ''} key={p} onClick={() => setSelected(p)}><span className={'provider-icon ' + p}>{providerGlyph(p)}</span>{providerLabel(p)}{selected === p && <Check size={15}/>}</button>)}</div>}
     {selected === 'codex' && <CodexDesktopOption checked={desktopSync} networkRoute={networkRoute} changed={setDesktopSync}/>}
@@ -1080,9 +1082,9 @@ function NewSessionModal({ personalGroupId, projectFolder, cursorDesktopBeta = f
       {workspaceError && <div className="inline-error" role="alert">{workspaceError}</div>}
       {projectId !== PERSONAL_PROJECT_ID && <label className="check-row"><input type="checkbox" checked={includeBrief} onChange={e => setIncludeBrief(e.target.checked)}/>默认引用项目资料（已完善时）</label>}
       {selected === 'cursor' && cursorDesktopBeta && <p className="muted small">如需 Cursor 桌面版联动，请从会话区的 Cursor 接入入口选择“桌面版会话”。这里创建独立的 Cursor CLI 会话。</p>}
-    </div>{!(selected === 'cursor' && desktopSyncSelected) && <ModelPicker key={selected + authCwd + networkRoute} provider={selected} cwd={authCwd} networkRoute={networkRoute} ready={!!authCwd && !networkBusy && !networkPending && !!canUseProvider(selectedAuth)} initialCatalog={checked?.catalog} model={model} changed={setModel}/>}</div>
+    </div>{!(selected === 'cursor' && desktopSyncSelected) && <ModelPicker key={selected + authCwd + networkRoute} provider={selected} cwd={authCwd} networkRoute={networkRoute} ready={!!authCwd && !networkBusy && !networkPending && !!canUseProvider(selectedAuth)} initialCatalog={checked?.catalog} model={model} changed={setModel} reasoningEffort={reasoningEffort} reasoningEffortChanged={setReasoningEffort}/>}</div>
     {!(selected === 'cursor' && desktopSyncSelected) && <PermissionPicker key={selected + authCwd} provider={selected} cwd={authCwd} networkRoute={networkRoute} mode={permissionMode} changed={setPermissionMode}/>}
-  </div><footer>{blockedReason && <span id="new-session-blocker" className="new-session-blocker" role="status">{blockedReason}</span>}<button className="secondary" onClick={close}>取消</button><button className="primary" disabled={!!blockedReason} aria-describedby={blockedReason ? 'new-session-blocker' : undefined} onClick={() => void run(async () => { setBusy(true); try { const s = await api.call<AgentSession>(assignment ? 'assignment.start' : 'session.create', { provider: selected, cwd: authCwd, model: model || undefined, permissionMode, includeBrief, projectId, personalGroupId, projectFolderId: projectFolder?.id, networkRoute, desktopSync: desktopSyncSelected, ...(assignment ? { taskId: assignment.id, revision: assignment.revision } : {}) }); created(s); } finally { setBusy(false); } })}>创建会话</button></footer></Modal>;
+  </div><footer>{blockedReason && <span id="new-session-blocker" className="new-session-blocker" role="status">{blockedReason}</span>}<button className="secondary" onClick={close}>取消</button><button className="primary" disabled={!!blockedReason} aria-describedby={blockedReason ? 'new-session-blocker' : undefined} onClick={() => void run(async () => { setBusy(true); try { const s = await api.call<AgentSession>(assignment ? 'assignment.start' : 'session.create', { provider: selected, cwd: authCwd, model: model || undefined, reasoningEffort, permissionMode, includeBrief, projectId, personalGroupId, projectFolderId: projectFolder?.id, networkRoute, desktopSync: desktopSyncSelected, ...(assignment ? { taskId: assignment.id, revision: assignment.revision } : {}) }); created(s); } finally { setBusy(false); } })}>创建会话</button></footer></Modal>;
 }
 function AgentNotesPanel({ handoff, close }: { handoff: { id: string; text: string }; close: () => void }) {
   const key = useRef('handoff:' + handoff.id + ':' + crypto.randomUUID());
