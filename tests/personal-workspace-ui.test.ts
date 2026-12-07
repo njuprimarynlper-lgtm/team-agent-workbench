@@ -55,7 +55,7 @@ test('project sessions use the same migration entry and dialog without unrelated
     const html = organization(); assert.match(html, /迁移到项目/); assert.match(html, /当前项目：项目 A/);
     assert.doesNotMatch(html, /会话个人分组|保存分组|从未分项目移除/);
   }
-  const html = renderToStaticMarkup(React.createElement(PersonalMoveDialog, { selection: { sessionId: item.id, title: item.title, count: 3 }, projects: [{ ...item.binding.project, id: 'project-b', name: '项目 B' }], connected: false, connect() {}, call, close() {}, moved: async () => {} }));
+  const html = renderToStaticMarkup(React.createElement(PersonalMoveDialog, { selection: { sessionId: item.id, title: item.title, count: 3 }, projects: [{ ...item.binding.project, id: 'project-b', name: '项目 B' }], destination: () => ({ folders: [] }), folderEligible: true, beforeMove: async () => {}, call, close() {}, moved: async () => {} }));
   assert.match(html, /包含关联父子会话/); assert.match(html, /迁移 3 条会话/); assert.match(html, /项目 B/);
   assert.doesNotMatch(html, /连接中央节点|必须连接|__personal__/);
 });

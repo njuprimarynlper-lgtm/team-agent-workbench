@@ -345,7 +345,7 @@ try {
   if(kind==='preparation-network'||kind==='preparation-exit'){await page.getByRole('button',{name:'更多功能',exact:true}).click();await page.getByRole('menuitem',{name:'打开成果整理',exact:true}).click();await page.getByRole('button',{name:'查看整理任务：本轮成果整理',exact:true}).click();}
   if(kind==='closed')await page.getByRole('button',{name:'重新打开',exact:true}).click();
   if(kind==='rename'){await page.getByRole('button',{name:'修改会话名称：验收会话',exact:true}).click();await page.getByLabel('会话名称',{exact:true}).fill('新的验收名称');await page.getByLabel('会话名称',{exact:true}).press('Enter');}
-  if(kind==='sync-refresh'){await page.getByRole('button',{name:'非同步会话，调整与 Codex 桌面版的同步',exact:true}).click();await page.getByRole('switch',{name:'与 Codex 桌面版同步',exact:true}).click();}
+  if(kind==='sync-refresh'){await page.getByRole('button',{name:'未同步，调整与 Codex 桌面版的同步',exact:true}).click();await page.getByRole('switch',{name:'与 Codex 桌面版同步',exact:true}).click();}
   if(kind==='reference')await page.getByRole('button',{name:'查看参考资料：验收参考资料',exact:true}).click();
   if(kind==='draft'){await page.getByLabel('任务输入',{exact:true}).fill('请核对本轮结果');await page.getByLabel('任务输入',{exact:true}).blur();await expect(page.getByRole('button',{name:'保存输入草稿',exact:true})).toBeVisible();}
   if(kind==='edit-message'){await page.getByRole('button',{name:'编辑上一条消息',exact:true}).click();await page.getByLabel('编辑上一条消息',{exact:true}).fill('修改任务');await page.getByRole('button',{name:'重新发送',exact:true}).click();}

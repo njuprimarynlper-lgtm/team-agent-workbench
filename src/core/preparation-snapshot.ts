@@ -14,7 +14,7 @@ import { isPersonalHandoffSource } from '../shared/session-context';
 // Normalize legacy and new frozen inputs in the application, before invoking
 // the model. Every generated reading file is ASCII JSON: decoding it does not
 // depend on the shell's locale. Original attachment bytes/hashes stay intact.
-export async function prepareReadableInputs(inputDir: string, active = () => true, projectBriefPaths = new Set<string>()) {
+export async function prepareReadableInputs(inputDir: string, active = () => true, projectBriefPaths = new Set<string>(), inheritedContext = false) {
   const index = JSON.parse(await fs.readFile(path.join(inputDir, 'source-index.json'), 'utf8'));
   const conversation = JSON.parse(await fs.readFile(path.join(inputDir, 'conversation.json'), 'utf8'));
   await atomicJson(path.join(inputDir, 'conversation.json'), conversation, true);
@@ -29,7 +29,7 @@ export async function prepareReadableInputs(inputDir: string, active = () => tru
     await atomicJson(path.join(inputDir, relative), page, true);
     index.conversationPages.push(relative); page = []; pageSize = 0;
   };
-  for (const message of conversation) {
+  for (const message of inheritedContext ? [] : conversation) {
     const parts = Math.max(1, Math.ceil(message.text.length / 4000));
     for (let part = 0; part < parts; part++) {
       const item = { id: message.id, role: message.role, part: part + 1, parts, text: message.text.slice(part * 4000, (part + 1) * 4000) };
@@ -70,6 +70,8 @@ export async function prepareReadableInputs(inputDir: string, active = () => tru
 }
 
 interface PreparationSnapshotOptions {
+  inheritedContext?: boolean;
+  capturedAt?: string;
   scope?: PreparationScope;
   baseDraftId?: string;
   baseLastMessageId?: string;
@@ -80,8 +82,8 @@ interface PreparationSnapshotOptions {
 
 // Capture messages before the first await: ongoing work must not change this input.
 export async function preparationSnapshot(session: AgentSession, inputDir: string, extraFiles: string[] = [], options: PreparationSnapshotOptions = {}) {
-  const allMessages = structuredClone(session.messages), capturedAt = new Date().toISOString(), scope = options.scope || 'full';
-  const compact = scope === 'full' ? await preparationCompact(session, allMessages, capturedAt) : undefined;
+  const allMessages = structuredClone(session.messages), capturedAt = options.capturedAt || new Date().toISOString(), scope = options.scope || 'full';
+  const compact = scope === 'full' && !options.inheritedContext ? await preparationCompact(session, allMessages, capturedAt) : undefined;
   let messages = compact?.messages || allMessages;
   if (scope === 'incremental') {
     const delta = preparationDelta({ messages: allMessages }, { capturedAt: options.baseCapturedAt || '', conversationHash: '', messageCount: options.baseMessageCount ?? -1, lastMessageId: options.baseLastMessageId, lastMessageLength: options.baseLastMessageLength });
@@ -94,9 +96,11 @@ export async function preparationSnapshot(session: AgentSession, inputDir: strin
   const conversationHash = createHash('sha256').update(JSON.stringify(conversation)).digest('hex');
   await fs.mkdir(inputDir, { recursive: true });
   if (compact?.checkpoint.nativeHash) await freezePreparationState(inputDir, compact.nativeState);
-  // Windows PowerShell 5 defaults to the system code page for BOM-less files.
-  // ASCII JSON escapes preserve Chinese text even when a reader omits UTF-8.
-  await atomicJson(path.join(inputDir, 'conversation.json'), conversation, true);
+  // Temporary questions inherit native context. Persist only range metadata;
+  // never turn the original conversation back into model reading material.
+  const frozenConversation = options.inheritedContext ? conversation.map(({ id, role, createdAt }) => ({ id, role, createdAt })) : conversation;
+  // ASCII JSON also remains readable under Windows PowerShell 5's default code page.
+  await atomicJson(path.join(inputDir, 'conversation.json'), frozenConversation, true);
   let handoff: SourceFile | undefined, noteWarning: string | undefined;
   try { handoff = await freezeFile(session.handoffPath, inputDir); }
   catch (error: any) { if (error.code !== 'ENOENT') throw error; noteWarning = '阶段摘要缺失；依据冻结对话整理。'; }
@@ -118,7 +122,7 @@ export async function preparationSnapshot(session: AgentSession, inputDir: strin
       files.push(await freezeFile(candidate, inputDir));
     } catch { /* Missing or changing outputs can be added manually after preparation. */ }
   }
-  const snapshot = { capturedAt, ...(compact && { compact: compact.checkpoint }), messageCount: messages.length, totalMessageCount: allMessages.length, lastMessageId: allMessages.at(-1)?.id, lastMessageLength: allMessages.at(-1)?.text.length, conversationHash, scope, baseDraftId: options.baseDraftId, baseLastMessageId: options.baseLastMessageId, baseCapturedAt: options.baseCapturedAt };
-  await atomicJson(path.join(inputDir, 'source-index.json'), { sourceSessionId: session.id, ...snapshot, conversation: 'conversation.json', handoff, noteWarning, files }, true);
+  const snapshot = { capturedAt, ...(compact && { compact: compact.checkpoint }), messageCount: messages.length, totalMessageCount: allMessages.length, lastMessageId: allMessages.at(-1)?.id, lastMessageLength: allMessages.at(-1)?.text.length, conversationHash, scope, baseDraftId: options.baseDraftId, baseLastMessageId: options.baseLastMessageId, baseLastMessageLength: options.baseLastMessageLength, baseCapturedAt: options.baseCapturedAt };
+  await atomicJson(path.join(inputDir, 'source-index.json'), { sourceSessionId: session.id, ...snapshot, ...(options.inheritedContext ? { conversationMode: 'inherited' } : {}), conversation: 'conversation.json', handoff, noteWarning, files }, true);
   return { files, snapshot };
 }

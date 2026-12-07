@@ -17,6 +17,7 @@ export class CodexApprovalRouter {
   private clients = new Map<string, Client>();
   private owners = new Map<string, Owner>();
   private starts = new Map<string, string>();
+  private finishedTurns = new Set<string>();
   private reads = new Map<string, { threadId: string; owner?: Owner; resume: boolean }>();
   private pending = new Map<string, Pending>();
   private aliases = new Map<string, Pending>();
@@ -50,7 +51,8 @@ export class CodexApprovalRouter {
       if (source) source.client.upstream({ ...message, id: source.id });
       return true;
     }
-    if (message.method === 'turn/start' && message.id !== undefined && typeof p.threadId === 'string') {
+    const compaction = message.method === 'thread/compact/start' && client.workbench;
+    if ((message.method === 'turn/start' || compaction) && message.id !== undefined && typeof p.threadId === 'string') {
       if (this.owners.has(p.threadId)) {
         client.send({ id: message.id, error: { code: -32001, message: '这条会话已有任务正在运行，请等本轮结束后发送' } });
         return true;
@@ -86,12 +88,18 @@ export class CodexApprovalRouter {
     }
     if (message.method === 'turn/started' && typeof p.threadId === 'string') {
       const owner = this.owners.get(p.threadId);
-      if (owner && !owner.turnId) { owner.turnId = p.turn?.id; this.deliver(p.threadId, owner); }
+      if (owner && !owner.turnId && !this.finishedTurns.has(p.turn?.id)) { owner.turnId = p.turn?.id; this.deliver(p.threadId, owner); }
     }
     if (message.method === 'turn/completed' && typeof p.threadId === 'string') {
-      const owner = this.owners.get(p.threadId);
-      if (owner && (!owner.turnId || owner.turnId === p.turn?.id)) this.owners.delete(p.threadId);
-      for (const pending of this.pending.values()) if ((pending.message.params as any)?.threadId === p.threadId && (pending.message.params as any)?.turnId === p.turn?.id) this.resolve(pending);
+      const owner = this.owners.get(p.threadId), turnId = p.turn?.id;
+      // The same native completion can arrive on multiple client sockets. A
+      // duplicate must not release a newly reserved turn or compact operation.
+      if (!this.finishedTurns.has(turnId) && owner && (!owner.turnId || owner.turnId === turnId)) this.owners.delete(p.threadId);
+      if (typeof turnId === 'string') {
+        this.finishedTurns.add(turnId);
+        if (this.finishedTurns.size > 512) this.finishedTurns.delete(this.finishedTurns.values().next().value!);
+      }
+      for (const pending of this.pending.values()) if ((pending.message.params as any)?.threadId === p.threadId && (pending.message.params as any)?.turnId === turnId) this.resolve(pending);
     }
     if (message.method === 'serverRequest/resolved') {
       for (const pending of [...this.pending.values()]) {

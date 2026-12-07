@@ -6,6 +6,7 @@ import { exportLogs } from '../core/log-export';
 import { traceFiles } from '../core/trace-reader';
 import fs from 'node:fs/promises';
 import type { LogScope, LogRef } from '../shared/logs';
+import { PROJECT_AI_RECOMMENDATIONS_ENABLED } from '../shared/rsi';
 import { randomUUID } from 'node:crypto';
 
 const filterSchema = z.object({ kind: z.enum(['diagnostic', 'workflow', 'trace']), from: z.string().datetime().optional(), to: z.string().datetime().optional(), projectId: z.string().max(120).optional(), sessionId: z.string().uuid().optional(), description: z.string().max(2000).optional() }).strict();
@@ -83,7 +84,7 @@ export async function handleLogAction(action: string, raw: unknown, owner: Brows
       await logger.cleanup(); return { ok: true };
     }
     if (!input.sessionId || !validateSession(input.sessionId)) throw Error('会话不存在、正在执行或不属于当前账号');
-    const confirmation = await dialog.showMessageBox(owner, { type: 'warning', message: '删除所选会话的完整执行轨迹？', detail: '对话和成果保留；AI 推荐与后续轨迹上传将缺少这些底层执行细节。此操作无法撤销。', buttons: ['取消', '删除轨迹'], defaultId: 0, cancelId: 0 }); if (confirmation.response !== 1) return { canceled: true };
+    const confirmation = await dialog.showMessageBox(owner, { type: 'warning', message: '删除所选会话的完整执行轨迹？', detail: `对话和成果会保留。${PROJECT_AI_RECOMMENDATIONS_ENABLED ? 'AI 推荐和' : ''}后续轨迹上传将缺少这些底层执行细节。此操作无法撤销。`, buttons: ['取消', '删除轨迹'], defaultId: 0, cancelId: 0 }); if (confirmation.response !== 1) return { canceled: true };
     if (!validateSession(input.sessionId)) throw Error('会话状态已变化，未删除执行轨迹');
     const directory = path.join(scopeRoot, 'sessions', input.sessionId), snapshot = await logger.traceSnapshot(directory);
     if (!validateSession(input.sessionId)) throw Error('会话已开始执行，未删除执行轨迹');

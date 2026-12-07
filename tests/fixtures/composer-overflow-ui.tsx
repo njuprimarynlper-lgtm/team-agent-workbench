@@ -17,6 +17,7 @@ function Fixture() {
     <div style={{ display: 'flex', gap: 10, marginBottom: 240 }}>
       {[0, 1, 3, 8].map(count => <button key={count} onClick={() => { setSession({ ...initial, sources: sources(count) }); select([]); }}>{count} 份资料</button>)}
       <label>输入区宽度<input aria-label="输入区宽度" type="number" value={width} onChange={event => setWidth(Number(event.target.value))}/></label>
+      <button onClick={() => setSession(current => ({ ...current, codexDesktop: true, desktopSyncState: 'connected' }))}>模拟桌面已同步</button>
       <button onClick={() => setSession(current => ({ ...current, sources: current.sources.slice(0, 1) }))}>仅留一份</button>
       <button onClick={() => {
         const briefs = [1, 2, 3].map(revision => ({ ...sources(1)[0], id: 'brief-' + revision, name: '项目说明 · v' + revision, sourcePath: '/project/项目说明.md', sha256: 'brief-hash-' + revision }));

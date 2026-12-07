@@ -184,7 +184,12 @@ async function main(){
       await page.getByRole('button',{name:'Beta 功能',exact:false}).click();assert.equal(await page.getByRole('switch',{name:'开启 Codex 桌面联动',exact:true}).count(),0);await page.getByRole('button',{name:'完成',exact:true}).click();
       console.log('UI sync menu and ordinary option passed; creating a new linked session.');
       const before=(await snapshot()).sessions.length;
-      await page.getByRole('button',{name:'新建会话',exact:true}).click();assert.equal(await page.getByRole('switch',{name:'与 Codex 桌面版同步',exact:true}).getAttribute('aria-checked'),'true');await page.screenshot({path:path.join(root,'new-sync-session.png')});await page.getByRole('checkbox',{name:'默认引用项目资料（已完善时）',exact:true}).uncheck();await page.getByRole('button',{name:'创建会话',exact:true}).click();await until(async()=>(await snapshot()).sessions.length===before+1);
+      await page.getByRole('button',{name:'新建会话',exact:true}).click();
+      const newSessionSync = page.getByRole('switch',{name:'与 Codex 桌面版同步',exact:true});
+      assert.equal(await newSessionSync.getAttribute('aria-checked'),'false');
+      await newSessionSync.click();
+      assert.equal(await newSessionSync.getAttribute('aria-checked'),'true');
+      await page.screenshot({path:path.join(root,'new-sync-session.png')});await page.getByRole('checkbox',{name:'默认引用项目资料（已完善时）',exact:true}).uncheck();await page.getByRole('button',{name:'创建会话',exact:true}).click();await until(async()=>(await snapshot()).sessions.length===before+1);
       const created=(await snapshot()).sessions.find((s:any)=>s.id!==existing.id&&!sessions.some(old=>old.id===s.id));assert(created.codexDesktop);assert.equal(created.nativeId,undefined);
       await page.locator('[data-session-id="'+created.id+'"]').click();
       await page.locator('.session-title-row').filter({hasText:'新会话'}).waitFor({state:'visible'});
@@ -192,11 +197,12 @@ async function main(){
       await until(async()=>{const s=(await snapshot()).sessions.find((s:any)=>s.id===created.id);if(s.error)throw new Error(s.error);return s.status==='idle'&&s.messages.some((m:any)=>m.text==='WF_REPLY_WF_TASK_B_UI');});
       await page.screenshot({path:path.join(root,'workflow-ui.png')});assert.equal((await service.ensure()).pid,bridge.pid);console.log('User UI passed: no Codex Beta gate, sync in more menu, new-session binding and sending.');
       const priorIds=new Set((await snapshot()).sessions.map((s:any)=>s.id));
-      await page.getByRole('button',{name:'新建会话',exact:true}).click();await page.getByRole('switch',{name:'与 Codex 桌面版同步',exact:true}).click();
+      await page.getByRole('button',{name:'新建会话',exact:true}).click();
+      assert.equal(await newSessionSync.getAttribute('aria-checked'),'false');
       await page.getByRole('checkbox',{name:'默认引用项目资料（已完善时）',exact:true}).uncheck();await page.getByRole('button',{name:'创建会话',exact:true}).click();
       await until(async()=>(await snapshot()).sessions.some((s:any)=>!priorIds.has(s.id)));
       const ordinary=(await snapshot()).sessions.find((s:any)=>!priorIds.has(s.id));assert(!ordinary.codexDesktop);
-      await page.locator('[data-session-id="'+ordinary.id+'"]').click();await page.getByRole('button',{name:'非同步会话，调整与 Codex 桌面版的同步',exact:true}).click();
+      await page.locator('[data-session-id="'+ordinary.id+'"]').click();await page.getByRole('button',{name:'未同步，调整与 Codex 桌面版的同步',exact:true}).click();
       assert(await page.getByRole('switch',{name:'与 Codex 桌面版同步',exact:true}).isVisible());assert.equal(await page.getByRole('button',{name:'恢复同步',exact:true}).count(),0);
       await page.screenshot({path:path.join(root,'existing-sync-composer.png')});await page.getByRole('switch',{name:'与 Codex 桌面版同步',exact:true}).click();
       await until(async()=>{const s=(await snapshot()).sessions.find((s:any)=>s.id===ordinary.id);if(s.desktopSyncError)throw Error(s.desktopSyncError);return s.codexDesktop&&s.desktopSyncState==='connected';});

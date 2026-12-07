@@ -54,7 +54,7 @@ test('partial notices retain completed facts and do not contradict them with a g
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { publicErrorState } from '../src/main/public-failures';
+import { publicErrorState, publicFailure } from '../src/main/public-failures';
 import { userFailure } from '../src/shared/user-failure';
 import { preparationErrorMessage } from '../src/shared/preparation-error';
 import { LogService, accountLogScope } from '../src/core/logging';
@@ -91,6 +91,22 @@ test('public snapshots retain known submission results and codes independently o
   assert.equal(shown.sessions[0].failure.code, failure.code);
   assert.equal(shown.sessions[0].failure.outcome, 'accepted');
   assert.equal(shown.sessions[0].failure.phase, 'persist-session');
+});
+
+test('sending with a missing Codex desktop reports how to turn off sync', () => {
+  const legacy = '尚未安装 Codex 桌面版。可点击输入框上的同步标签，关闭“与 Codex 桌面版同步”，使用本机 Codex CLI 继续对话';
+  for (const raw of ['本机未检测到 Codex 桌面版', legacy]) {
+    const failure = publicFailure(new Error(raw), 'session.send');
+    assert.equal(failure.code, 'CODEX_DESKTOP_NOT_FOUND');
+    assert.match(failure.message, /未检测到 Codex 桌面版.*输入框上方.*关闭“与 Codex 桌面版同步”后重新发送/);
+    const notice = publicErrorState({ type: 'notice', message: failure.message, failure }, 'session.status');
+    assert.equal(notice.message, failure.message);
+    const shown = publicErrorState({ provider: 'codex', error: raw }, 'snapshot');
+    assert.equal(shown.error, failure.message);
+  }
+  const cliFailure = publicFailure(new Error('尚未安装 Codex CLI'), 'session.send');
+  assert.equal(cliFailure.code, 'CLI_PATH_INVALID');
+  assert.match(cliFailure.message, /agent管理/);
 });
 
 test('technical mixed-language messages, untrusted failure objects and uncertain transfer locations never leak or guess an endpoint', () => {

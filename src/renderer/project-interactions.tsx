@@ -2,7 +2,7 @@ import { uiErrorMessage } from '../shared/user-failure';
 import { MarkdownEditor } from './markdown-editor';
 import React, { useEffect, useRef, useState } from 'react';
 import { Handshake, Network, MessageCircleQuestion, Sparkles, PanelRightClose, PanelRightOpen } from 'lucide-react';
-import type { RsiEvent, RsiInbox, RsiReaction } from '../shared/rsi';
+import { PROJECT_AI_RECOMMENDATIONS_ENABLED, type RsiEvent, type RsiInbox, type RsiReaction } from '../shared/rsi';
 import type { WorkbenchAPI } from '../shared/types';
 import { useInteractionPanelResize } from './interaction-panel-resize';
 
@@ -94,37 +94,41 @@ function RecommendationCount({ count, compact = false }: { count: number; compac
 }
 
 export type InteractionTab = 'recommendations' | 'questions' | 'subsessions' | 'sidechats';
-export function ProjectInteractionPanel({ projectName, active, select, close, inbox, error, call, reload, questionCount, questions, subsessions, sideChats, sideChatCount, team = true }: {
+export function ProjectInteractionPanel({ projectName, active: selectedTab, select, close, inbox, error, call, reload, questionCount, questions, subsessions, sideChats, sideChatCount, team = true, recommendationsEnabled = PROJECT_AI_RECOMMENDATIONS_ENABLED }: {
   projectName: string; active: InteractionTab | ''; select: (tab: InteractionTab) => void; close: () => void;
   inbox?: RsiInbox; error?: string; call: WorkbenchAPI['call']; reload: () => Promise<void>; questionCount: number; questions: React.ReactNode;
-  subsessions?: React.ReactNode; sideChats?: React.ReactNode; sideChatCount?: number; team?: boolean;
+  subsessions?: React.ReactNode; sideChats?: React.ReactNode; sideChatCount?: number; team?: boolean; recommendationsEnabled?: boolean;
 }) {
+  const showRecommendations = team && recommendationsEnabled;
+  const defaultTab = showRecommendations ? 'recommendations' : team ? 'questions' : 'subsessions';
+  const active = selectedTab === 'recommendations' && !showRecommendations ? defaultTab : selectedTab;
   const [visitedQuestions, setVisitedQuestions] = useState(active === 'questions');
   const resize = useInteractionPanelResize(!!active);
-  const lastTab = useRef<InteractionTab>(active || (team ? 'recommendations' : 'subsessions'));
+  const lastTab = useRef<InteractionTab>(active || defaultTab);
   useEffect(() => { if (active) lastTab.current = active; }, [active]);
   useEffect(() => { if (active === 'questions') setVisitedQuestions(true); }, [active]);
-  const recommendationCount = pendingRecommendations(inbox);
+  const recommendationCount = showRecommendations ? pendingRecommendations(inbox) : 0;
   const recommendationHint = recommendationCount > 0 ? `${recommendationCount} 条推荐待处理，点击查看` : '查看 AI推荐';
   const toggleLabel = active ? '收起侧栏' : '展开侧栏';
-  const reopenTab = lastTab.current === 'sidechats' ? (sideChats && sideChatCount !== 0 ? 'sidechats' : subsessions ? 'subsessions' : 'recommendations') : lastTab.current === 'subsessions' ? (subsessions ? 'subsessions' : 'recommendations') : (team ? lastTab.current : 'subsessions');
+  const reopenTab = lastTab.current === 'sidechats' ? (sideChats && sideChatCount !== 0 ? 'sidechats' : subsessions ? 'subsessions' : defaultTab) : lastTab.current === 'subsessions' ? (subsessions ? 'subsessions' : defaultTab) : (team ? lastTab.current : 'subsessions');
   return <div ref={resize.shell} className={'project-interaction-shell' + (!active ? ' is-collapsed' : '') + (resize.dragging ? ' is-resizing' : '')} style={{ width: active ? resize.width : 60 }}>
     <button type="button" className="icon interaction-toggle" aria-label={toggleLabel} title={toggleLabel} aria-expanded={!!active} aria-controls="project-interaction-panel" onClick={() => active ? close() : select(reopenTab)}>{active ? <PanelRightClose size={17}/> : <PanelRightOpen size={17}/>}</button>
     {active && <button type="button" className="interaction-resize" role="separator" aria-label="调整侧栏宽度" aria-orientation="vertical" aria-controls="project-interaction-panel" aria-valuemin={resize.limits.min} aria-valuemax={resize.limits.max} aria-valuenow={resize.width} aria-valuetext={`${resize.width} 像素`}
       onPointerDown={resize.begin} onPointerMove={resize.move} onPointerUp={resize.end} onPointerCancel={resize.end} onLostPointerCapture={resize.end} onKeyDown={resize.keyDown}/>}
     {!active && <nav className="interaction-reopen" aria-label="侧栏内容">
-    {team && <><button className={"recommendation-entry" + (recommendationCount > 0 ? " has-pending" : "")} aria-label="展开 AI推荐" title={recommendationHint} onClick={() => select('recommendations')}><span className="recommendation-entry-icon"><Sparkles size={19}/><RecommendationCount count={recommendationCount} compact/></span><span>AI推荐</span>{recommendationCount > 0 && <small className="recommendation-entry-caption">待处理</small>}</button><button aria-label="展开寻求帮助" onClick={() => select('questions')}><Handshake size={16}/><span>寻求帮助</span></button></>}
+    {showRecommendations && <button className={"recommendation-entry" + (recommendationCount > 0 ? " has-pending" : "")} aria-label="展开 AI推荐" title={recommendationHint} onClick={() => select('recommendations')}><span className="recommendation-entry-icon"><Sparkles size={19}/><RecommendationCount count={recommendationCount} compact/></span><span>AI推荐</span>{recommendationCount > 0 && <small className="recommendation-entry-caption">待处理</small>}</button>}
+    {team && <button aria-label="展开寻求帮助" onClick={() => select('questions')}><Handshake size={16}/><span>寻求帮助</span></button>}
     {subsessions && <button aria-label="展开子会话" onClick={() => select('subsessions')}><Network size={16}/><span>子会话</span></button>}
     {sideChats && <button aria-label="展开侧边提问" onClick={() => select('sidechats')}><MessageCircleQuestion size={16}/><span>侧边提问</span></button>}
   </nav>}<aside id="project-interaction-panel" className="project-interaction-panel" aria-label="项目工作区" hidden={!active}>
     <header><span>{projectName}</span></header>
     <div className="project-interaction-tabs" role="tablist" aria-label="项目工作区内容">
-      {team && <><button id="project-ai-tab" role="tab" aria-selected={active === 'recommendations'} aria-controls="project-ai-panel" className={"recommendation-tab" + (recommendationCount > 0 ? " has-pending" : "")} title={recommendationHint} onClick={() => select('recommendations')}><Sparkles size={16}/>AI推荐<RecommendationCount count={recommendationCount}/></button>
-      <button id="project-questions-tab" role="tab" aria-selected={active === 'questions'} aria-controls="project-questions-panel" onClick={() => select('questions')}><Handshake size={14}/>寻求帮助{questionCount > 0 && <span>{questionCount}</span>}</button></>}
+      {showRecommendations && <button id="project-ai-tab" role="tab" aria-selected={active === 'recommendations'} aria-controls="project-ai-panel" className={"recommendation-tab" + (recommendationCount > 0 ? " has-pending" : "")} title={recommendationHint} onClick={() => select('recommendations')}><Sparkles size={16}/>AI推荐<RecommendationCount count={recommendationCount}/></button>}
+      {team && <button id="project-questions-tab" role="tab" aria-selected={active === 'questions'} aria-controls="project-questions-panel" onClick={() => select('questions')}><Handshake size={14}/>寻求帮助{questionCount > 0 && <span>{questionCount}</span>}</button>}
       {subsessions && <button id="project-subsessions-tab" role="tab" aria-selected={active === 'subsessions'} aria-controls="project-subsessions-panel" onClick={() => select('subsessions')}><Network size={14}/>子会话</button>}
       {sideChats && <button id="project-sidechats-tab" role="tab" aria-selected={active === 'sidechats'} aria-controls="project-sidechats-panel" onClick={() => select('sidechats')}><MessageCircleQuestion size={14}/>侧边提问</button>}
     </div>
-    <div className="project-interaction-pane" id="project-ai-panel" role="tabpanel" aria-labelledby="project-ai-tab" hidden={active !== 'recommendations'}><RsiRecommendations inbox={inbox} error={error} call={call} reload={reload}/></div>
+    {showRecommendations && <div className="project-interaction-pane" id="project-ai-panel" role="tabpanel" aria-labelledby="project-ai-tab" hidden={active !== 'recommendations'}><RsiRecommendations inbox={inbox} error={error} call={call} reload={reload}/></div>}
     <div className="project-interaction-pane" id="project-questions-panel" role="tabpanel" aria-labelledby="project-questions-tab" hidden={active !== 'questions'}>{(visitedQuestions || active === 'questions') && questions}</div>
     {subsessions && <div className="project-interaction-pane" id="project-subsessions-panel" role="tabpanel" aria-labelledby="project-subsessions-tab" hidden={active !== 'subsessions'}>{subsessions}</div>}
     {sideChats && <div className="project-interaction-pane" id="project-sidechats-panel" role="tabpanel" aria-labelledby="project-sidechats-tab" hidden={active !== 'sidechats'}>{sideChats}</div>}

@@ -8,7 +8,7 @@ const plainMessage = (item: any) => item && (!item.type || item.type === 'messag
   && !item.metadata && !item.annotations?.length;
 const callTypes = new Set(['function_call', 'custom_tool_call']);
 const resultTypes = new Set(['function_call_output', 'custom_tool_call_output']);
-export type GuardHistoryLevel = 'conservative' | 'completed' | 'completed_media' | 'compact_pruned';
+export type GuardHistoryLevel = 'conservative' | 'completed' | 'completed_media' | 'compact_pruned' | 'local';
 const textOnlyToolOutput = (item: any) => Array.isArray(item.output) && item.output.every((part: any) => part && ['text', 'input_text', 'output_text'].includes(part.type)
   && typeof part.text === 'string' && !part.annotations?.length && Object.keys(part).every(key => ['type', 'text', 'annotations'].includes(key)));
 const mediaPart = (part: any) => part && part.type === 'input_image' && typeof part.image_url === 'string'
@@ -40,20 +40,23 @@ const noReadableReasoningSummary = (summary: unknown) => summary === undefined |
 const reasoningTurnMetadataOnly = (metadata: unknown) => metadata === undefined || !!metadata && typeof metadata === 'object' && !Array.isArray(metadata)
   && Object.keys(metadata).every(key => key === 'turn_id') && (metadata as any).turn_id !== undefined && typeof (metadata as any).turn_id === 'string';
 const completedReasoning = (item: any) => item?.type === 'reasoning' && typeof item.encrypted_content === 'string'
+  && (item.content === undefined || item.content === null)
+  && (item.id === undefined || typeof item.id === 'string')
   && (item.summary === undefined || Array.isArray(item.summary) && item.summary.every((part: any) => part?.type === 'summary_text'
     && typeof part.text === 'string' && Object.keys(part).every(key => ['type', 'text'].includes(key))))
   && reasoningTurnMetadataOnly(item.internal_chat_message_metadata_passthrough)
   && (item.status === undefined || item.status === 'completed')
-  && Object.keys(item).every(key => ['type', 'id', 'status', 'summary', 'encrypted_content', 'internal_chat_message_metadata_passthrough'].includes(key));
+  && Object.keys(item).every(key => ['type', 'id', 'status', 'content', 'summary', 'encrypted_content', 'internal_chat_message_metadata_passthrough'].includes(key));
 const opaqueCompletedReasoning = (item: any) => completedReasoning(item) && noReadableReasoningSummary(item.summary);
+const readableReasoningSummary = (item: any): string[] => (item.summary || []).map((part: any) => part.text).filter((value: string) => value.trim());
 
 export function redactedHistoricalSummaryItem(item: any) {
   if (completedMediaToolOutput(item)) return redactedMediaSummaryItem(item);
   if (historicalUserImage(item)) return { role: 'user', content: [...item.content.filter((part: any) => !mediaPart(part)),
     { type: 'input_text', text: `[${item.content.filter(mediaPart).length} historical image(s) omitted from compact summary]` }] };
   if (completedReasoning(item)) {
-    const summary = item.summary?.map((part: any) => part.text).filter((value: string) => value.trim());
-    if (summary?.length) return { type: 'reasoning_summary', summary };
+    const summary = readableReasoningSummary(item);
+    if (summary.length) return { type: 'reasoning_summary', summary };
   }
 }
 
@@ -69,12 +72,13 @@ export function guardHistory(body: ResponseBody, level: GuardHistoryLevel = 'con
   const calls = new Map<string, { start: number; end: number; results: number[] }>();
   items.forEach((item, index) => {
     if (callTypes.has(item?.type)) {
-      if (!item.call_id || calls.has(item.call_id)) throw new Error('工具调用结构无法核对，原推理请求未上传');
+      if (!item.call_id || calls.has(item.call_id) || level === 'local' && typeof item.call_id !== 'string') throw new Error('工具调用结构无法核对，原推理请求未上传');
       calls.set(item.call_id, { start: index, end: -1, results: [] });
     }
-    // Broader levels may discard only opaque reasoning from completed turns.
-    // It is never sent to the summarizer, which cannot interpret ciphertext.
-    if (level === 'compact_pruned' && index < activeStart && (completedReasoning(item) || historicalUserImage(item))) omittedIndices.add(index);
+    // Only completed history can lose ciphertext. Local replay retains readable
+    // summaries directly; native compact can give those summaries to the model.
+    if (level === 'local' && index < activeStart && completedReasoning(item)) omittedIndices.add(index);
+    else if (level === 'compact_pruned' && index < activeStart && (completedReasoning(item) || historicalUserImage(item))) omittedIndices.add(index);
     else if (level !== 'conservative' && index < activeStart && opaqueCompletedReasoning(item)) omittedIndices.add(index);
     else if (!(plainMessage(item) && !(item.role === 'user' && /<\/?[a-z_][^>]*>/i.test(text(item)))) && !callTypes.has(item?.type) && !resultTypes.has(item?.type)) protectedIndices.add(index);
   });
@@ -82,6 +86,7 @@ export function guardHistory(body: ResponseBody, level: GuardHistoryLevel = 'con
     if (!resultTypes.has(item?.type)) return;
     const call = calls.get(item.call_id);
     if (!call || call.start >= index) throw new Error('工具结果缺少完整的调用记录，原推理请求未上传');
+    if (level === 'local' && item.type !== items[call.start].type + '_output') throw new Error('工具结果类型与调用不符，原推理请求未上传');
     call.end = index; call.results.push(index);
     if ((level === 'completed_media' || level === 'compact_pruned') && index < activeStart && completedMediaToolOutput(item)) omittedIndices.add(index);
     else if (typeof item.output !== 'string' && !(level !== 'conservative' && index < activeStart && textOnlyToolOutput(item))) protectedIndices.add(index);
@@ -111,7 +116,104 @@ export function guardHistory(body: ResponseBody, level: GuardHistoryLevel = 'con
     if ((previous?.role === 'assistant' || resultTypes.has(previous?.type)) && !protectedIndices.has(end - 1)) cuts.push(end);
   }
   const recentUsers = items.map((item, index) => ({ item, index })).filter(({ item, index }) => plainMessage(item) && item.role === 'user' && !protectedIndices.has(index)).slice(-3).map(({ index }) => index);
-  return { items, cuts, protectedIndices, omittedIndices, recentUsers, activeStart };
+  return { items, cuts, protectedIndices, omittedIndices, recentUsers, activeStart, spans };
+}
+
+/** A cut may not split a native turn (including a steer), or any tool call from its last result. */
+function localTurnCutoffs(history: ReturnType<typeof guardHistory>) {
+  const { items, activeStart, spans } = history;
+  const nativeTurns = new Map<string, { start: number; end: number }>();
+  const starts: number[] = [];
+  let lastUserTurn: string | undefined, sawFinalAnswer = false;
+  for (const [i, item] of items.entries()) {
+    const turnId = item?.internal_chat_message_metadata_passthrough?.turn_id;
+    const id = typeof turnId === 'string' && turnId ? turnId : undefined;
+    const turn = id ? nativeTurns.get(id) : undefined;
+    if (turn) turn.end = i;
+    else if (id) nativeTurns.set(id, { start: i, end: i });
+    if (i > activeStart) continue;
+    if (item?.role === 'assistant') sawFinalAnswer = (!item.phase || item.phase === 'final_answer') && (!item.status || item.status === 'completed');
+    else if (callTypes.has(item?.type) || item?.type === 'reasoning') sawFinalAnswer = false;
+    if (item?.role !== 'user' || /<\/?[a-z_][^>]*>/i.test(text(item))) continue;
+    const start = turn?.start ?? i;
+    if ((!starts.length || (id && lastUserTurn ? id !== lastUserTurn : sawFinalAnswer)) && start > (starts.at(-1) ?? -1)) starts.push(start);
+    lastUserTurn = id;
+    sawFinalAnswer = false;
+  }
+  // Mark every boundary inside a call or turn in linear time, even for overlapping groups.
+  const crossed = new Int32Array(items.length + 1);
+  for (const span of [...spans, ...nativeTurns.values()]) {
+    crossed[span.start + 1]++;
+    crossed[span.end + 1]--;
+  }
+  let inside = 0;
+  for (let i = 0; i < crossed.length; i++) { inside += crossed[i]; crossed[i] = inside; }
+  // A rollout can begin in the middle of a turn. Keep its partial prefix intact.
+  const first = starts.find(start => !crossed[start]) ?? items.length;
+  const cutoffs = new Set<number>();
+  for (const keep of [5, 2, 1, 0]) {
+    let index = starts.length - 1 - keep;
+    while (index >= 0 && crossed[starts[index]]) index--;
+    if (index >= 0 && starts[index] > first) cutoffs.add(starts[index]);
+  }
+  return { first, cutoffs };
+}
+
+const historicalNote = (value: string) => ({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: value }] });
+
+/** Local candidates only change this outbound body. The caller measures the encoded bytes before sending. */
+export function* localHistoryCandidates(body: ResponseBody): Iterable<ResponseBody> {
+  if (!Array.isArray(body.input) || body.input.length > 20000) return;
+  const unfinishedCalls = new Set<number>();
+  body.input.forEach((item, i) => {
+    if (callTypes.has(item?.type) && item.status !== undefined && item.status !== 'completed') unfinishedCalls.add(i);
+  });
+  let history: ReturnType<typeof guardHistory>;
+  try { history = guardHistory(body, 'local', unfinishedCalls); } catch { return; }
+  const { items, omittedIndices, protectedIndices } = history;
+  const { first, cutoffs } = localTurnCutoffs(history);
+  // First replay all visible conversation and tool output. Keep readable reasoning summaries in place.
+  let previousCount = 0;
+  for (const end of cutoffs) {
+    const input = items.slice(0, first);
+    let removed = 0;
+    for (let i = first; i < end; i++) {
+      if (!omittedIndices.has(i) || protectedIndices.has(i)) { input.push(items[i]); continue; }
+      removed++;
+      const summary = readableReasoningSummary(items[i]);
+      if (summary.length) input.push(historicalNote('[工作台保留的历史推理摘要，仅供参考]\n' + summary.join('\n')));
+    }
+    if (removed > previousCount) yield { ...body, input: input.concat(items.slice(end)) };
+    previousCount = removed;
+  }
+  // If the ciphertext reductions did not fit, omit an older prefix, retaining pinned records
+  // and entire pinned tool groups in their original order. Keep the context loss visible.
+  yield* omitLocalPrefix(body, history, first, cutoffs);
+  // A validated historical image, or a closed call with a validated image result, may
+  // itself exceed the limit. Only relax its pin after all image-preserving candidates.
+  const media = guardHistory(body, 'compact_pruned', unfinishedCalls);
+  const removableMedia = new Set([...media.omittedIndices].filter(i => protectedIndices.has(i) && !media.protectedIndices.has(i)
+    && (historicalUserImage(items[i]) || completedMediaToolOutput(items[i]))));
+  if (removableMedia.size) yield* omitLocalPrefix(body, media, first, cutoffs, removableMedia);
+}
+
+function* omitLocalPrefix(body: ResponseBody, history: ReturnType<typeof guardHistory>, first: number, cutoffs: Set<number>,
+  removableMedia?: Set<number>): Iterable<ResponseBody> {
+  const { items, protectedIndices } = history;
+  let previousCount = 0;
+  for (const end of cutoffs) {
+    const input = items.slice(0, first);
+    let removed = 0, removesMedia = false;
+    for (let i = first; i < end; i++) {
+      if (protectedIndices.has(i)) input.push(items[i]);
+      else {
+        if (!removed++) input.push(historicalNote('[工作台已省略部分较早的会话历史，以满足本次请求大小限制。]'));
+        if (removableMedia?.has(i)) removesMedia = true;
+      }
+    }
+    if (removed > previousCount && (!removableMedia || removesMedia)) yield { ...body, input: input.concat(items.slice(end)) };
+    previousCount = removed;
+  }
 }
 
 export function summaryRequest(body: ResponseBody, history: unknown[], previousSummary: string) {

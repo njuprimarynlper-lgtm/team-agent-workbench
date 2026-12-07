@@ -33,5 +33,4 @@ export interface CodexSubmission {
   pendingError?: unknown; errorTimer?: ReturnType<typeof setTimeout>;
   guardRecoveries?: number;
   lastSteerText?: string;
-  pressureAttempt?: { bytes: number; count: number };
 }

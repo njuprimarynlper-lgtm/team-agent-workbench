@@ -10,22 +10,22 @@ import { grantTestWorkspace, offlineProjectId } from './fixtures/offline-workspa
 import { authLauncher } from './fixtures/auth-launcher.mjs';
 
 const thought = { id: 'thinking_budget', category: 'thought_level', type: 'select', currentValue: 'low', options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }] };
-async function fixture(state: Record<string, unknown> = {}) {
+async function fixture(state: Record<string, unknown> = {}, initialEffort?: string) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'wb-cursor-effort-'));
   const cli = await authLauncher(root, { status: 'ready', turn: 'success', cursorConfigOptions: [thought], ...state });
   const wb = new Workbench(path.join(root, 'data'), () => {}, () => {});
   await wb.store.init(); grantTestWorkspace(wb, root); wb.store.settings.providerPaths.cursor = cli.launcher;
   wb.store.settings.codexRequestGuard = false;
-  const session = await wb.createSession('cursor', root, offlineProjectId, 'work', undefined, 'grok-4.7');
+  const session = await wb.createSession('cursor', root, offlineProjectId, 'work', undefined, 'grok-4.7', 'inherit', true, undefined, false, undefined, false, undefined, undefined, initialEffort);
   const calls = async () => (await fs.readFile(path.join(root, 'rpc-calls.jsonl'), 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
   return { root, wb, session, cli, calls, close: async () => { await wb.close(); await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } };
 }
 const until = async (check: () => boolean) => { const end = Date.now() + 5000; while (!check()) { assert(Date.now() < end); await new Promise(r => setTimeout(r, 20)); } };
 
 test('Cursor thinking selection is applied and read back before prompt; changing it preserves history and running replies', async () => {
-  const f = await fixture({ turnDelay: 800 });
+  const f = await fixture({ turnDelay: 800 }, 'high');
   try {
-    await f.wb.changeReasoningEffort(f.session.id, 'high');
+    assert.equal(f.session.reasoningEffort, 'high');
     const first = f.wb.send(f.session.id, 'Remember this context'); await until(() => f.session.status === 'running');
     const nativeId = f.session.nativeId;
     await f.wb.changeReasoningEffort(f.session.id, 'low');

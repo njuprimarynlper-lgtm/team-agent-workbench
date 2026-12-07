@@ -19,11 +19,16 @@ test('codex reasoning effort is sent on the next turn and can be changed without
   try {
     await wb.store.init(); grantTestWorkspace(wb, root); wb.store.settings.providerPaths.codex = fixture.launcher;
     wb.store.settings.codexRequestGuard = false;
-    const session = await wb.createSession('codex', root, offlineProjectId);
+    const create = (provider: 'codex' | 'claude', effort?: string) => wb.createSession(provider, root, offlineProjectId, 'work', undefined, undefined, 'inherit', true, undefined, false, undefined, false, undefined, undefined, effort);
+    const session = await create('codex', 'high');
+    const initial = new Store(wb.store.root); await initial.init();
+    assert.equal(initial.sessions.find(item => item.id === session.id)?.reasoningEffort, 'high', 'the initial choice is saved before any model request');
+    await assert.rejects(create('codex', 'not valid'), /有效/);
+    await assert.rejects(create('claude', 'high'), /不支持/);
+    assert.equal(wb.store.sessions.length, 1, 'invalid initial settings must not leave a session behind');
     await assert.rejects(wb.changeReasoningEffort(session.id, 'not valid'), /有效/);
     const claude = await wb.createSession('claude', root, offlineProjectId);
     await assert.rejects(wb.changeReasoningEffort(claude.id, 'high'), /不支持/);
-    await wb.changeReasoningEffort(session.id, 'high');
     await wb.send(session.id, '先按高努力程度处理'); await until(() => session.status === 'idle');
     const started = (await calls()).filter(call => call.method === 'thread/start' || call.method === 'turn/start');
     assert.equal(started.find(call => call.method === 'thread/start').params.config.model_reasoning_effort, 'high');

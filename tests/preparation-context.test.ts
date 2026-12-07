@@ -71,7 +71,7 @@ test('archived, previous and completed evidence remains explicit and cannot over
   result.evidenceIds = ['result:team:original:1']; assert.throws(() => applyPreparation(draft, output()), /本次对话或材料/);
 });
 
-test('failed retry reuses the frozen conversation, project brief and historical references while new work continues', async () => {
+test('a temporary preparation retry inherits current context and refreshes references while preserving selected categories', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'wb-preparation-context-')), wb = new Workbench(path.join(root, 'data'), () => {}, () => {});
   try {
     const fixture = await authLauncher(path.join(root, 'cli'), { status: 'ready', turn: 'success', preparationRaw: 'malformed result' });
@@ -99,9 +99,10 @@ test('failed retry reuses the frozen conversation, project brief and historical 
     await fixture.write({ status: 'ready', turn: 'success', preparationResult: { artifacts: [{ category: 'todo', title: '补充长尾验证', body: '补充公开样例，核对长尾误差。' }] } });
     await wb.retryPreparation(draft.id); await finish(draft);
     assert.equal(draft.generation, 'ready', draft.generationError || '应完成模拟整理'); assert.deepEqual(draft.resultRules!.categories, ['todo']);
-    assert.equal(await fs.readFile(file, 'utf8'), frozen); assert.equal(await fs.readFile(path.join(draft.inputDir, 'conversation.json'), 'utf8'), conversation);
+    assert.equal(await fs.readFile(file, 'utf8'), frozen, 'the previous attempt remains auditable');
+    assert.notEqual(await fs.readFile(path.join(draft.inputDir, 'conversation.json'), 'utf8'), conversation);
     const attempt = wb.session(draft.prepareSessionId!);
-    assert(attempt.messages.some(item => item.role === 'user' && item.text.includes('"artifacts"') && item.text.includes('上一轮只覆盖均值误差。') && !item.text.includes('后续探索修改了原观点。')));
+    assert(attempt.messages.some(item => item.role === 'user' && item.text.includes('"artifacts"') && item.text.includes('后续探索修改了原观点。')));
     assert.equal(draft.organizationFormat,undefined);
     assert.deepEqual(cachedPreparationBrief(projectBriefMarkdown('转换', brief, 'alice', 'now')).objectives, brief.objectives);
   } finally { await wb.close(); await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }

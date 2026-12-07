@@ -1,0 +1,26 @@
+.project-folder-row{display:flex;align-items:center;border-radius:5px;min-width:0;min-height:28px;color:#425e4d}
+.project-folder-row:hover,.project-folder-row.selected{background:#eaf2ed}
+.project-folder-row>.icon{width:22px;height:26px;padding:0;flex:none;color:#718579}
+.project-folder-row>.icon[aria-expanded="true"]>svg{transform:rotate(90deg)}
+.project-folder-select{display:flex;align-items:center;flex:1;min-width:0;gap:6px;padding:3px 4px;text-align:left;color:inherit;font-size:12px}
+.project-folder-select>svg{flex:none}
+.project-folder-select>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.project-folder-children{min-width:0;margin-left:9px;padding-left:5px;border-left:1px solid #dfe6e1}
+.project-folder-pane{padding:24px clamp(18px,4vw,40px);max-width:1100px;min-width:0;overflow:auto;flex:1}
+.project-folder-breadcrumb{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-bottom:20px;font-size:12px;color:#52685a}
+.project-folder-breadcrumb .text-button{padding:0;font-size:12px}
+.project-folder-pane-heading{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:18px}
+.project-folder-pane-heading h2{flex:1;margin:0;font-size:24px;overflow-wrap:anywhere}
+.project-folder-pane-icon{display:grid;place-items:center;width:45px;height:45px;border-radius:9px;background:#e8f4ed;color:#287554;flex:none}
+.project-folder-pane-actions{display:flex;gap:8px;flex-wrap:wrap}
+.project-folder-path{display:grid;gap:4px;border:1px solid #dfe7e1;background:#f7faf8;border-radius:8px;padding:14px 16px}
+.project-folder-path strong{font-size:13px;font-weight:500}
+.project-folder-pane-section{margin-top:24px}
+.project-folder-pane-section h3{margin:0 0 10px;font-size:14px}
+.project-folder-pane-children{display:flex;gap:8px;flex-wrap:wrap}
+.project-folder-pane-children>.secondary{justify-content:flex-start;min-width:140px}
+.project-folder-pane-children>.secondary>span{flex:1;text-align:left}
+.project-folder-pane-section .personal-session-row{padding:0;min-width:0}
+.project-folder-move-path{margin:0;display:grid;gap:10px;background:#f7faf8;padding:12px 14px;border-radius:8px;border:1px solid #dfe7e1}
+.project-folder-move-path dt{font-size:12px;color:#52685a}
+.project-folder-move-path dd{margin:4px 0 0;overflow-wrap:anywhere;font-size:13px}

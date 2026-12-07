@@ -1,4 +1,5 @@
 export type ComposerTrigger = { kind: 'command' | 'skill' | 'plugin'; query: string; start: number; end: number };
+export function isCompactCommand(text: string) { return text.trim().toLowerCase() === '/compact'; }
 export function composerTrigger(text: string, caret = text.length, provider: 'codex' | 'cursor' = 'codex'): ComposerTrigger | undefined {
   const prefix = text.slice(0, caret);
   const command = /^\s*\/([^\s/]*)$/.exec(prefix);

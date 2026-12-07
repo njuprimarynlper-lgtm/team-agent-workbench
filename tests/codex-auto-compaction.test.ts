@@ -20,9 +20,9 @@ class Rpc extends EventEmitter implements AgentRpc {
   }
   notify() {} respond() {} reject() {} async close() {}
 }
-function setup(timeout?: number) {
+function setup(timeout?: number, manualOnly = false) {
   const requests = new Requests(), rpc = new Rpc();
-  const compact = new CodexAutoCompaction(requests as unknown as CodexRequestGuard, rpc, () => 'a', timeout);
+  const compact = new CodexAutoCompaction(manualOnly ? undefined : requests as unknown as CodexRequestGuard, rpc, () => 'a', timeout);
   const event = (method: string, extra: any = {}, threadId = 'a') => compact.handle(method, { threadId, ...extra });
   const begin = (id = 'compact-1') => event('turn/started', { turn: { id } });
   const item = (id = 'compact-1') => event('item/completed', { turnId: id, item: { id: 'compacted', type: 'contextCompaction' } });
@@ -65,19 +65,6 @@ test('compact is scheduled at 80 percent with a 60 percent rearm threshold, not 
     f.requests.send(799); f.requests.send(800); assert.equal(f.compact.start(), undefined);
     f.requests.send(600); f.requests.send(800); assert.equal(f.compact.start(), undefined);
     f.requests.send(599); f.requests.send(800); assert(f.compact.start());
-  } finally { f.compact.close(); }
-});
-
-test('pre-upload compaction skips redundant optional attempts but still permits mandatory recovery', async () => {
-  const f = setup();
-  try {
-    assert.equal(f.compact.canStartAtUpload(800, false), true);
-    const first = f.compact.startAtUpload('user-turn', 800)!;
-    assert.equal(f.compact.canStartAtUpload(900, false), false);
-    f.begin(); f.item(); f.end(); await first;
-    assert.equal(f.compact.canStartAtUpload(900, false), false);
-    assert.equal(f.compact.canStartAtUpload(960, false), true);
-    assert.equal(f.compact.canStartAtUpload(900, true), true);
   } finally { f.compact.close(); }
 });
 
@@ -164,5 +151,23 @@ test('acknowledged timeout can reconcile idle state while old user events cannot
     await assert.rejects(f.compact.assertReady(), /尚未确认/);
     f.rpc.idle = true; await f.compact.assertReady();
     assert(f.rpc.calls.some(call => call.method === 'thread/read'));
+  } finally { f.compact.close(); }
+});
+
+test('native maintenance from another caller passes through and manual compaction needs no guard', async () => {
+  const f = setup(undefined, true);
+  try {
+    assert.equal(f.item('native-auto'), false);
+    assert.equal(f.rpc.calls.length, 0);
+    const job = f.compact.startManual()!;
+    assert.deepEqual(f.rpc.calls[0], { method: 'thread/compact/start', params: { threadId: 'a' } });
+    assert.equal(f.begin(), true);
+    assert.equal(f.compact.activeTurnId, undefined);
+    assert.equal(f.event('item/started', { turnId: 'compact-1', item: { type: 'contextCompaction' } }), true);
+    assert.equal(f.compact.activeTurnId, 'compact-1');
+    assert.equal(await f.compact.cancel(), true);
+    assert.deepEqual(f.rpc.calls[1], { method: 'turn/interrupt', params: { threadId: 'a', turnId: 'compact-1' } });
+    f.end('compact-1', 'interrupted'); assert.equal((await job).status, 'failed');
+    await f.compact.assertReady();
   } finally { f.compact.close(); }
 });

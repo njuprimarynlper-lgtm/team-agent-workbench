@@ -17,7 +17,8 @@ try {
   const errors = []; page.on('pageerror', error => errors.push(error.message));
   await page.context().setOffline(true); await page.goto(pathToFileURL(path.join(output, 'index.html')).href);
   const more = page.locator('.composer-reference-more'), tabs = page.locator('.composer-reference-tab'), panel = page.locator('.composer-reference-panel');
-  await expect(page.locator('.session-sync-tab')).toBeVisible(); await expect(more).toHaveCount(0); await expect(tabs).toHaveCount(0);
+  const syncTab = page.locator('.session-sync-tab'), syncLabel = syncTab.locator('[aria-live="polite"]');
+  await expect(syncTab).toBeVisible(); await expect(more).toHaveCount(0); await expect(tabs).toHaveCount(0);
   await page.getByRole('button', { name: '1 份资料', exact: true }).click(); await expect(tabs).toHaveCount(1); await expect(more).toHaveCount(0);
   await expectComposerReference(page, '参考资料 1');
   await page.getByRole('button', { name: '3 份资料', exact: true }).click(); await expect(tabs).toHaveCount(3); await expect(more).toHaveCount(0);
@@ -28,6 +29,18 @@ try {
   await screenshot('all-visible.png');
   await page.getByLabel('输入区宽度').fill('420'); await expect(more).toBeVisible(); await expect(tabs).toHaveCount(1);
   await expect(more).toHaveText('更多 2');
+  const expectSyncLabelToFit = async text => {
+    await expect(syncLabel).toHaveText(text);
+    const label = await syncLabel.boundingBox(), tab = await syncTab.boundingBox();
+    assert(label && tab);
+    assert(label.x >= tab.x + 20 && label.x + label.width <= tab.x + tab.width - 20, 'Sync label extends into the clipped tab edges');
+  };
+  await expectSyncLabelToFit('未同步');
+  await page.getByRole('button', { name: '模拟桌面已同步', exact: true }).click();
+  await expectSyncLabelToFit('已同步');
+  await syncTab.click();
+  await expect(page.getByRole('switch', { name: '与 Codex 桌面版同步', exact: true })).toBeChecked();
+  await syncTab.press('Escape');
   await screenshot('overflow.png');
   await more.focus(); await more.press('Enter'); await expect(panel).toBeVisible(); await expect(panel.locator('.composer-reference-row')).toHaveCount(3);
   await more.press('Escape'); await expect(panel).toHaveCount(0); await expect(more).toBeFocused();

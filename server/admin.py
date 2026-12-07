@@ -33,8 +33,10 @@ if "acl_apply" not in globals():
 
 if "tg_handle" not in globals():
     exec(compile(pathlib.Path(__file__).with_name("group_ops.py").read_text(encoding="utf-8"), "group_ops.py", "exec"))
+if "usage_summary" not in globals():
+    exec(compile(pathlib.Path(__file__).with_name("usage.py").read_text(encoding="utf-8"), "usage.py", "exec"))
 OPS = {"group_control", "probe", "environment_prepare", "initialize", "status", "storage_usage", "storage_upgrade", "project_catalog", "project_purge", "user_create", "user_password", "user_enabled", "group_create", "user_groups", "group_member", "workspace_prepare", "recover", "egress_jump", "egress_jump_probe"}
-OPS.update({'members_sync', 'members_apply', 'user_import_probe', 'user_import'})
+OPS.update({'members_sync', 'members_apply', 'user_import_probe', 'user_import', 'usage_summary'})
 REQUIRED_COMMANDS = ["useradd", "usermod", "groupadd", "gpasswd", "chpasswd", "pkill", "sshd", "setfacl"]
 MANAGED_SUPERVISOR = pathlib.Path('/etc/team-agent-workbench')
 SUPERVISOR_CONFIGS = [pathlib.Path('/etc/supervisor/supervisord.conf'), pathlib.Path('/etc/supervisord.conf'), MANAGED_SUPERVISOR / 'supervisord.conf']
@@ -1363,6 +1365,10 @@ def _execute(request):
         if not (root / ".workbench/admin/state.json").is_file():
             raise ValueError("请先初始化团队空间")
         return storage_usage(root, load(root), request)
+    if request["op"] == "usage_summary":
+        if not (root / ".workbench/admin/state.json").is_file():
+            raise ValueError("请先初始化团队空间")
+        return usage_summary(root, load(root), request.get('period'))
     if request["op"] in ("project_catalog", "project_purge"):
         if not (root / ".workbench/admin/state.json").is_file():
             raise ValueError("请先初始化团队空间")
@@ -1605,7 +1611,7 @@ def execute(request):
     try:
         return _execute(request)
     except Exception as error:
-        if request["op"] not in ["members_sync", "members_apply", "status", "probe", "storage_usage", "project_catalog", "project_purge", "environment_prepare", "egress_jump_probe", "user_import_probe"]:
+        if request["op"] not in ["members_sync", "members_apply", "status", "probe", "storage_usage", "usage_summary", "project_catalog", "project_purge", "environment_prepare", "egress_jump_probe", "user_import_probe"]:
             try:
                 state = load(root)
                 key = operation_key(request)

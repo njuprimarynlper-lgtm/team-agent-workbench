@@ -3,9 +3,10 @@ import { createHash } from 'node:crypto';
 import { Worker } from 'node:worker_threads';
 import { z } from 'zod';
 import type { AgentSession } from '../shared/types';
-import { projectJournalMigration, projectJournalPrefix, projectJournalProjectPrefix } from '../shared/project-journal';
+import { projectJournalDeltaPrefix, projectJournalMigration, projectJournalPrefix, projectJournalProjectPrefix } from '../shared/project-journal';
 import type { JournalContext, JournalEntry, JournalReceipt, JournalRecord } from '../shared/project-journal';
 import { accountIdentity } from '../shared/account-data';
+import { PERSONAL_PROJECT_ID } from '../shared/personal-workspace';
 import { runtimeAssets } from '../shared/runtime-assets';
 import type { Store } from './store';
 
@@ -88,12 +89,14 @@ export class ProjectJournal {
       const summaryPath = record ? path.join(journalDirectory(target), s.id + '.md') : undefined;
       const entries = record?.entries || [];
       const title = line(s.title), updatedAt = record?.updatedAt;
+      const summaryHash = record ? hash(record.summary) : undefined;
+      const metadataHash = hash(JSON.stringify({ title, provider: s.provider, summaryPath }));
       return { id: s.id, title, provider: s.provider, summaryPath, updatedAt, entries, summary: record?.summary,
-        fingerprint: hash(JSON.stringify({ title, provider: s.provider, summaryPath, updatedAt, entries })) };
+        summaryHash, metadataHash, fingerprint: hash(JSON.stringify({ metadataHash, summaryHash, entries })) };
     }).sort((a, b) => a.id.localeCompare(b.id));
   }
   private block(source: ReturnType<ProjectJournal['sources']>[number], entries = source.entries) {
-    return `### ${source.title} | ${source.provider} | ${source.id}\n摘要只读副本：${source.summaryPath || '首轮摘要尚未生成'}${source.updatedAt ? '\n摘要更新：' + source.updatedAt : ''}\n${entries.map(e => `- ${e.at} [${e.turnId}] ${line(e.text)}`).join('\n') || '暂无新增记录。'}`;
+    return `### ${source.title} | ${source.provider} | ${source.id}\n摘要只读副本：${source.summaryPath || '首轮摘要尚未生成'}${source.updatedAt ? '\n摘要更新：' + source.updatedAt : ''}\n${entries.map(e => `- ${e.at} [${e.turnId}] ${line(e.text)}`).join('\n') || (source.summary?.trim() ? '摘要已更新。' : '暂无新增记录。')}`;
   }
   private async materialize(s: AgentSession) {
     const sources = this.sources(s);
@@ -106,24 +109,34 @@ export class ProjectJournal {
   }
   context(s: AgentSession): Promise<JournalContext | undefined> {
     return this.serial(async () => {
-      if (s.purpose !== 'work' || s.scheduledRun?.managed || !s.binding || s.closedAt) return;
+      if (s.purpose !== 'work' || s.scheduledRun?.managed || !s.binding || s.closedAt || s.binding.project.id === PERSONAL_PROJECT_ID) return;
       await this.load();
-      const { sources, path: index } = await this.materialize(s);
+      const { sources: allSources, path: index } = await this.materialize(s);
+      const sources = allSources.filter(source => source.id !== s.id && (source.entries.length || source.summary?.trim()));
       const latestMessage = [...s.messages].reverse().find(m => m.context?.accepted && m.context.nativeId === s.nativeId && m.context.projectJournal);
       const latest = latestMessage?.context?.projectJournal;
       const previous = latest?.projectKey === key(s) && (!s.projectMigration || latestMessage!.createdAt >= s.projectMigration.at) ? latest : undefined;
-      const receipt: JournalReceipt = { projectKey: key(s), sessions: Object.fromEntries(sources.map(source => [source.id, { fingerprint: source.fingerprint, turnIds: source.entries.map(e => e.turnId) }])) };
-      const removed = Object.keys(previous?.sessions || {}).filter(id => !receipt.sessions[id]);
+      const receipt: JournalReceipt = { projectKey: key(s), sessions: Object.fromEntries(sources.map(source => [source.id, {
+        fingerprint: source.fingerprint, summaryHash: source.summaryHash, metadataHash: source.metadataHash, turnIds: source.entries.map(e => e.turnId),
+      }])) };
+      const removed = Object.keys(previous?.sessions || {}).filter(id => id !== s.id && !receipt.sessions[id]);
       const changed = sources.filter(source => previous?.sessions[source.id]?.fingerprint !== source.fingerprint);
+      const migrated = !previous && (s.projectMigration || latest && latest.projectKey !== key(s)) ? projectJournalMigration + '\n' : '';
+      if (!previous && !sources.length && !migrated) return;
       if (previous && !changed.length && !removed.length) return;
       const blocks = changed.map(source => {
         const known = previous?.sessions[source.id];
-        const expired = known?.turnIds.filter(id => !source.entries.some(e => e.turnId === id)) || [];
-        return this.block(source, source.entries.filter(e => !known?.turnIds.includes(e.turnId))) + (expired.length ? '\n淘汰旧日志条目：' + expired.join('、') : '');
+        if (!known) return this.block(source);
+        const expired = known.turnIds.filter(id => !source.entries.some(e => e.turnId === id));
+        const entries = source.entries.filter(e => !known.turnIds.includes(e.turnId));
+        const update = known.summaryHash !== source.summaryHash ? '摘要已更新。' : '会话信息已更新。';
+        return `会话：${source.id}\n${entries.map(e => `- ${e.at} [${e.turnId}] ${line(e.text)}`).join('\n') || update}`
+          + (expired.length ? '\n淘汰旧日志条目：' + expired.join('、') : '');
       });
       const project = `${projectJournalProjectPrefix}${line(s.binding.project.name)}（${s.binding.project.id}）。`;
-      const migrated = !previous && (s.projectMigration || latest && latest.projectKey !== key(s)) ? projectJournalMigration + '\n' : '';
-      return { receipt, text: `${projectJournalPrefix(previous ? '增量更新' : '首次全量')}${index}\n${project}\n${migrated}${removed.map(id => '移除会话及其日志：' + id).join('\n')}\n${blocks.join('\n\n')}` };
+      const prefix = previous ? projectJournalDeltaPrefix : projectJournalPrefix('首次全量');
+      const projectNotice = previous ? '' : project + '\n' + migrated;
+      return { receipt, text: `${prefix}${index}\n${projectNotice}${removed.map(id => '移除会话及其日志：' + id).join('\n')}\n${blocks.join('\n\n')}` };
     });
   }
   remove(s: AgentSession) {

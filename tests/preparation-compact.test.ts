@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { zstdCompressSync } from 'node:zlib';
 import { Workbench } from '../src/core/workbench';
 import { grantTestWorkspace, offlineProjectId } from './fixtures/offline-workspace';
@@ -11,6 +12,7 @@ import { authLauncher } from './fixtures/auth-launcher.mjs';
 import { preparationCompact, injectPreparationState } from '../src/core/preparation-compact';
 import { preparationSnapshot, prepareReadableInputs } from '../src/core/preparation-snapshot';
 import { preparationDelta } from '../src/shared/preparation-progress';
+import { projectJournalDeltaPrefix } from '../src/shared/project-journal';
 import type { AgentSession, Message } from '../src/shared/types';
 
 const at = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
@@ -54,23 +56,36 @@ test('full preparation freezes the latest compact and tail; the original transcr
   assert.deepEqual(next.conversation.map((m: Message) => m.id), ['new']);
 });
 
-test('the workbench seeds only the new preparation thread before submitting its task', async t => {
+test('the workbench forks a temporary preparation question without replaying transcript or encrypted compact items', async t => {
   const f = await fixture(t), wb = new Workbench(path.join(f.root, 'data'), () => {}, () => {});
   try {
     const cli = path.join(f.root, 'cli'), launcher = await authLauncher(cli, { status: 'ready', turn: 'success' });
     await wb.store.init(); grantTestWorkspace(wb, f.root);
     wb.store.settings.providerPaths.codex = launcher.launcher; wb.store.settings.codexRequestGuard = false;
     const parent = await wb.createSession('codex', f.root, offlineProjectId);
-    Object.assign(parent, { nativeId: 'parent', nativePath: f.session.nativePath, messages: f.session.messages });
+    Object.assign(parent, { messages: f.session.messages });
     await f.history(meta, compact(3, '', 'NATIVE_STATE'));
     const draft = await wb.prepare(parent.id, [], ['todo'], 'full'), deadline = Date.now() + 15000;
     while (draft.generation === 'running' && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 15));
     assert.equal(draft.generation, 'ready', draft.generationError || '整理任务未完成');
     const calls = (await fs.readFile(path.join(cli, 'rpc-calls.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
-    const seeded = calls.findIndex(call => call.method === 'thread/inject_items');
-    assert.ok(seeded >= 0 && seeded < calls.findIndex(call => call.method === 'turn/start'));
-    assert.deepEqual(calls[seeded].params, { threadId: wb.session(draft.prepareSessionId!).nativeId, items: [{ type: 'compaction', encrypted_content: 'NATIVE_STATE' }] });
-    assert.ok(!calls.some(call => call.params?.threadId === 'parent' || call.method === 'thread/compact/start'));
+    const fork = calls.find(call => call.method === 'thread/fork');
+    assert.equal(fork.params.threadId, parent.nativeId); assert.equal(fork.params.ephemeral, true);
+    assert.equal(calls.filter(call => call.method === 'thread/start').length, 1, 'only the source thread is started');
+    assert.ok(!calls.some(call => call.params?.items?.some((item: any) => item.type === 'compaction') || call.method === 'thread/compact/start'));
+    const turn = calls.find(call => call.method === 'turn/start');
+    assert.notEqual(turn.params.threadId, parent.nativeId);
+    assert.ok(!JSON.stringify(turn.params).includes('TOOL_OUTPUT'));
+    assert.ok(JSON.stringify(turn.params).length < 15000);
+    assert.equal(draft.preparationMode, 'side-question'); assert.equal(draft.snapshot?.compact, undefined);
+    assert.deepEqual(JSON.parse(await fs.readFile(path.join(draft.inputDir, 'source-index.json'), 'utf8')).conversationPages, []);
+    assert.ok(!(await fs.readFile(path.join(draft.inputDir, 'conversation.json'), 'utf8')).includes('TOOL_OUTPUT'), 'only range metadata is frozen');
+    while (!wb.session(draft.prepareSessionId!).closedAt && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 15));
+    assert.ok(wb.session(draft.prepareSessionId!).closedAt);
+    assert.equal(wb.session(draft.prepareSessionId!).nativeId, undefined);
+    const completedCalls = (await fs.readFile(path.join(cli, 'rpc-calls.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    assert.ok(completedCalls.some(call => call.method === 'thread/unsubscribe' && call.params.threadId === turn.params.threadId));
+    assert.equal(wb.snapshot().sideChats?.length, 0); assert.equal(parent.messages.length, 2);
   } finally { await wb.close(); }
 });
 
@@ -82,6 +97,44 @@ test('a capped desktop transcript includes native tail rows preceding the first 
   f.session.messages = [message('native:earlier', '更早的对话', 0), message('native:visible', '完整的本地可见内容', 4)];
   const result = await preparationCompact(f.session, f.session.messages, at(8));
   assert.deepEqual(result?.messages.map(m => m.text), ['阶段结论', '压缩之后但在窗口外', '完整的本地可见内容']);
+});
+
+test('a rejected preparation fork fails explicitly without starting an empty replacement conversation', async t => {
+  const f = await fixture(t), wb = new Workbench(path.join(f.root, 'data'), () => {}, () => {});
+  try {
+    const cli = path.join(f.root, 'cli'), launcher = await authLauncher(cli, { status: 'ready', turn: 'success', rpcErrors: { 'thread/fork': 'fork denied' } });
+    await wb.store.init(); grantTestWorkspace(wb, f.root);
+    wb.store.settings.providerPaths.codex = launcher.launcher; wb.store.settings.codexRequestGuard = false;
+    const parent = await wb.createSession('codex', f.root, offlineProjectId);
+    const draft = await wb.prepare(parent.id), deadline = Date.now() + 15000;
+    while (draft.generation === 'running' && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 15));
+    assert.equal(draft.generation, 'error'); assert.equal(parent.status, 'idle'); assert.deepEqual(parent.messages, []);
+    const calls = (await fs.readFile(path.join(cli, 'rpc-calls.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    assert.equal(calls.filter(call => call.method === 'thread/start').length, 1);
+    assert.equal(calls.filter(call => call.method === 'thread/fork').length, 1);
+    assert.ok(!calls.some(call => call.method === 'turn/start'));
+  } finally { await wb.close(); }
+});
+
+test('canceling during fork setup releases the accepted temporary branch without publishing or sending it', async t => {
+  const f = await fixture(t), wb = new Workbench(path.join(f.root, 'data'), () => {}, () => {});
+  try {
+    const cli = path.join(f.root, 'cli'), launcher = await authLauncher(cli, { status: 'ready', turn: 'success', rpcDelays: { 'thread/fork': 250 } });
+    await wb.store.init(); grantTestWorkspace(wb, f.root);
+    wb.store.settings.providerPaths.codex = launcher.launcher; wb.store.settings.codexRequestGuard = false;
+    const parent = await wb.createSession('codex', f.root, offlineProjectId), draft = await wb.prepare(parent.id);
+    const calls = async () => (await fs.readFile(path.join(cli, 'rpc-calls.jsonl'), 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+    const deadline = Date.now() + 15000;
+    while (!(await calls()).some(call => call.method === 'thread/fork') && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 15));
+    assert.ok((await calls()).some(call => call.method === 'thread/fork'));
+    await wb.cancelPreparation(draft.id);
+    const completed = await calls();
+    assert.equal(draft.generation, 'canceled');
+    assert.ok(completed.some(call => call.method === 'thread/unsubscribe' && call.params.threadId !== parent.nativeId));
+    assert.ok(!completed.some(call => call.method === 'turn/start'));
+    assert.equal(parent.closedAt, undefined); assert.equal(parent.status, 'idle');
+    assert.equal(wb.snapshot().sideChats?.length, 0);
+  } finally { await wb.close(); }
 });
 
 test('uses a native-only state, excludes future and rolled-back checkpoints, and never crosses thread or journal ownership', async t => {
@@ -98,4 +151,25 @@ test('uses a native-only state, excludes future and rolled-back checkpoints, and
   assert.equal(await read(), undefined);
   await f.history(meta, compact(3, 'earlier'), compact(4, ''));
   assert.equal(await read(), undefined);
+});
+
+test('compact journal deltas reject other-session checkpoints in raw and retained native context', async t => {
+  const f = await fixture(t), own = randomUUID(), peer = randomUUID();
+  f.session.id = own;
+  for (const retained of [false, true]) for (const owner of [own, peer]) {
+    const text = projectJournalDeltaPrefix
+      + path.join(f.session.cwd, '.workbench', 'sessions', own, 'project-journal', 'index.md')
+      + `\n\n会话：${owner}\n摘要已更新。`;
+    const content = [{ type: 'input_text', text }];
+    if (retained) {
+      await f.history(meta, { timestamp: at(3), type: 'compacted', payload: { message: '', replacement_history: [
+        { type: 'compaction', encrypted_content: 'NATIVE_STATE' }, { type: 'message', role: 'user', content },
+      ] } });
+    } else {
+      await f.history(meta, { type: 'response_item', timestamp: at(2), payload: { role: 'user', content } }, compact(3, '', 'NATIVE_STATE'));
+    }
+    const result = await preparationCompact(f.session, f.session.messages, at(8));
+    if (owner === own) assert.ok(result?.checkpoint.nativeHash, 'own-session context remains eligible');
+    else assert.equal(result, undefined, `a compact peer delta in ${retained ? 'retained' : 'raw'} context must exclude opaque state`);
+  }
 });

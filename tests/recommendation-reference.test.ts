@@ -14,9 +14,13 @@ import { passingValueReview } from './fixtures/rsi-value-review';
 // @ts-expect-error Local protocol fixture; no account or real model calls.
 import { authLauncher } from './fixtures/auth-launcher.mjs';
 
+function recommendationWorkbench(root: string, environment?: () => NodeJS.ProcessEnv) {
+  return new Workbench(path.join(root, 'store'), () => {}, () => {}, undefined, environment, undefined, undefined, undefined, false, undefined, true);
+}
+
 async function fixture() {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'recommendation-reference-'));
-  const wb = new Workbench(path.join(root, 'store'), () => {}, () => {}, undefined, () => ({ HTTPS_PROXY: 'http://127.0.0.1:1', NO_PROXY: 'localhost,127.0.0.1' }));
+  const wb = recommendationWorkbench(root, () => ({ HTTPS_PROXY: 'http://127.0.0.1:1', NO_PROXY: 'localhost,127.0.0.1' }));
   await wb.store.init(); grantTestWorkspace(wb, root); await wb.projectSync.init();
   wb.requireAuth = async () => {};
   wb.catalog = async () => ({ defaultModel: 'fixture-model', models: [], quota: { windows: [], url: '', detail: '' }, checkedAt: '' });
@@ -86,7 +90,7 @@ test('legacy tracking-only links recover into next-message references and remain
   const f = await fixture(); let restored: Workbench | undefined;
   try {
     await f.wb.rsi.feedback(offlineProjectId, f.reaction); assert.equal(f.session.sources.length, 0); await f.wb.close();
-    restored = new Workbench(path.join(f.root, 'store'), () => {}, () => {}); await restored.store.init(); grantTestWorkspace(restored, f.root); await restored.projectSync.init();
+    restored = recommendationWorkbench(f.root); await restored.store.init(); grantTestWorkspace(restored, f.root); await restored.projectSync.init();
     await restored['restoreRecommendationReferences'](); const session = restored.session(f.session.id); assert.equal(session.sources.length, 1);
     await restored['restoreRecommendationReferences'](); assert.equal(session.sources.length, 1);
     await restored.detachPendingSource(session.id, session.sources[0].id); await restored['restoreRecommendationReferences'](); assert.equal(session.sources.length, 0);

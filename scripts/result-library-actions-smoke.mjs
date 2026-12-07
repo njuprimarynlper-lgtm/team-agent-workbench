@@ -62,8 +62,11 @@ try {
   await current().getByRole('button', { name: '编辑', exact: true }).click();
   await page.getByRole('textbox', { name: '项目成果内容', exact: true }).fill('未分享的新正文');
   await page.getByRole('button', { name: '保存成果', exact: true }).click();
-  await expect(current().getByRole('button', { name: '同步修改到团队', exact: true })).toBeVisible();
-  await current().getByRole('button', { name: '同步修改到团队', exact: true }).click();
+  await expect(current().getByRole('button', { name: '同步修改到团队', exact: true })).toHaveCount(0);
+  await current().locator('.result-more summary').click();
+  const syncAction = current().getByRole('menu').getByRole('button').first();
+  await expect(syncAction).toHaveText('同步修改到团队');
+  await syncAction.click();
   await expect(picker().getByRole('checkbox', { name: '同步个人修改到原团队成果（正文和附件）' })).toBeChecked();
   await expect(picker().getByRole('button', { name: '联合验证', exact: true })).toHaveCount(0);
   await picker().getByRole('button', { name: '已有能力', exact: true }).click();
@@ -73,7 +76,7 @@ try {
   await expect(page.locator('output')).toContainText('正文和附件保留');
   const moved = await page.evaluate(() => ({ calls: window.fixtureCalls.filter(call => call.action === 'conclusion.publish').length, item: window.fixture.team.find(item => item.author === 'bob') }));
   if (moved.calls !== 1 || moved.item.description !== '当前目录的结论与证据' || moved.item.folderId !== 'capability') throw Error('Path-only move unexpectedly published local edits');
-  await current().getByRole('button', { name: '同步修改到团队', exact: true }).click();
+  await more(current(), '同步修改到团队');
   await expect(picker().getByRole('checkbox', { name: '同步个人修改到原团队成果（正文和附件）' })).toBeChecked();
   await picker().getByRole('button', { name: '同步修改到原团队成果', exact: true }).click();
   await expect(page.locator('output')).toContainText('更新原团队成果');

@@ -8,16 +8,18 @@ import { resolveProvider } from '../src/core/providers';
 import type { AgentSession } from '../src/shared/types';
 
 async function main() {
-  const refused = process.argv.includes('--refused');
+  const oversized = process.argv.includes('--oversized') || process.argv.includes('--refused');
   const withTool = process.argv.includes('--tool');
   const root = path.resolve('.test-data', 'guard-recovery-cli-' + Date.now());
   await fs.mkdir(root, { recursive: true });
   const latest = 'KEEP_LATEST_INPUT_' + 'x'.repeat(withTool ? 12 : 260_000);
-  const uploads: { route: string; bytes: number; value: any }[] = [], events: any[] = [], calls: { method: string; params: any }[] = [], observations: any[] = [];
+  const uploads: { route: string; bytes: number; compact: boolean; value: any }[] = [], events: any[] = [], calls: { method: string; params: any }[] = [], observations: any[] = [];
   const service = http.createServer(async (req, res) => {
     const chunks: Buffer[] = []; for await (const chunk of req) chunks.push(Buffer.from(chunk));
     const body = Buffer.concat(chunks), value = JSON.parse(body.toString());
-    uploads.push({ route: req.url!, bytes: body.length, value });
+    const compact = req.url?.endsWith('/compact') === true
+      || JSON.parse(String(req.headers['x-codex-turn-metadata'] || '{}')).request_kind === 'compaction';
+    uploads.push({ route: req.url!, bytes: body.length, compact, value });
     if (body.length >= 1_000_000) { res.writeHead(413).end(); return; }
     assert.equal(req.headers.authorization, 'Bearer LOCAL_FAKE_KEY');
     if (req.url?.endsWith('/compact')) {
@@ -26,7 +28,6 @@ async function main() {
         output: [...value.input.filter((item: any) => item.role === 'user' || item.role === 'developer'), { type: 'compaction', encrypted_content: 'FAKE_NATIVE_STATE' }],
         usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 } })); return;
     }
-    const compact = JSON.parse(String(req.headers['x-codex-turn-metadata'] || '{}')).request_kind === 'compaction';
     if (withTool && uploads.length === 1) {
       const name = JSON.stringify(value).includes('exec_command') ? 'exec_command' : 'shell_command';
       const command = process.platform === 'win32' ? "Add-Content -LiteralPath marker.txt -Value once" : "echo once >> marker.txt";
@@ -64,7 +65,7 @@ async function main() {
     NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost', HTTP_PROXY: '', HTTPS_PROXY: '', http_proxy: '', https_proxy: '', ALL_PROXY: '', all_proxy: '' };
   const session = { id: 'native-smoke', provider: 'codex', purpose: 'work', cwd: root, status: 'idle', messages: [], approvals: [], sources: [], model: 'gpt-6.1-sol', permissionMode: withTool ? 'full' : 'inherit' } as unknown as AgentSession;
   let done = 0;
-  const runtime = new AgentRuntime(session, await resolveProvider('codex'), { changed() {}, event(value) { events.push(value); }, done() { done++; } }, undefined, env, undefined, false, true);
+  const runtime = new AgentRuntime(session, await resolveProvider('codex', process.env.WORKBENCH_SMOKE_CODEX_PATH), { changed() {}, event(value) { events.push(value); }, done() { done++; } }, undefined, env, undefined, false, true);
   const request = runtime.rpc.request.bind(runtime.rpc);
   runtime.rpc.request = (method, params, timeout, written) => { calls.push({ method, params }); return request(method, params, timeout, written); };
   try {
@@ -95,37 +96,36 @@ async function main() {
     (runtime as any).requestGuard.observeRequests((value: any) => observations.push(value));
     if (!withTool) await runtime.rpc.request('thread/inject_items', { threadId: session.nativeId, items: [
       { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'OLD_USER' }] },
-      { type: 'reasoning', summary: [{ type: 'summary_text', text: 'Readable native reasoning must not be silently dropped.' }], encrypted_content: 'r'.repeat(refused ? 700_000 : 600_000) },
+      { type: 'reasoning', summary: [{ type: 'summary_text', text: 'The earlier step read a local fixture.' }], encrypted_content: 'r'.repeat(oversized ? 1_100_000 : 600_000) },
       { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'OLD_ANSWER' }] },
     ] });
     await runtime.prompt(latest);
     const deadline = Date.now() + 60_000;
     while (!done) { if (Date.now() > deadline) throw Error('Native recovery timed out'); await new Promise(resolve => setTimeout(resolve, 20)); }
     assert.equal(calls.filter(call => call.method === 'thread/compact/start').length, 1);
-    assert.equal(calls.filter(call => call.method === 'turn/start').length, 1);
+    const starts = calls.filter(call => call.method === 'turn/start');
+    assert.equal(starts.length, 1);
+    assert.equal(starts[0].params.input.filter((item: any) => item.text === latest).length, 1);
     assert.equal(session.messages.filter(message => message.role === 'user').length, 1);
-    assert.equal(observations.length, refused ? 0 : withTool ? 2 : 1, 'only forwarded normal requests are observed');
-    if (refused) {
-      assert.equal(session.status, 'error'); assert.match(session.error!, /原生 compact 请求.*未上传/);
-      assert.doesNotMatch(session.error!, /尚未执行/); assert.equal(uploads.length, 0);
-      assert(events.some(event => event.reason === 'pre-upload-overflow' && event.status === 'failed'));
-    } else {
-      assert.equal(session.status, 'idle', session.error);
-      assert(events.some(event => event.method === 'workbench/autoCompact' && event.status === 'completed'));
-      // Verify the real CLI completes the accepted user turn without replaying it.
-      const current = (await runtime.rpc.request('thread/read', { threadId: session.nativeId, includeTurns: true })).thread;
-      const users = current.turns.flatMap((turn: any) => turn.items).filter((item: any) => item.type === 'userMessage');
-      assert.equal(users.at(-1).content[0].text, latest);
-      assert.equal(current.turns.find((t: any) => t.items.some((item: any) => item.type === 'userMessage' && item.content[0].text === latest)).status, 'completed');
-      if (withTool) {
-        assert.equal((await fs.readFile(path.join(root, 'marker.txt'), 'utf8')).trim(), 'once');
-        assert(uploads.some(u => u.value.input.some((i: any) => i.call_id === 'call_build_once' && i.type === 'function_call_output')));
-      }
-      assert(calls.filter(call => call.method === 'turn/start').at(-1)!.params.input.length > 0);
-      assert(uploads.every(upload => upload.bytes < 1_000_000));
+    assert.equal(observations.length, withTool ? 2 : 1, 'only forwarded normal requests are observed');
+    assert.equal(session.status, 'idle', session.error);
+    assert(events.some(event => event.method === 'workbench/autoCompact' && event.status === 'completed'));
+    // Maintenance may ask for a bounded summary after the answer has been delivered.
+    const isSummary = (body: any) => typeof body.instructions === 'string' && body.instructions.startsWith('Summarize completed conversation history');
+    assert.equal(isSummary(uploads[0].value), false);
+    assert.deepEqual(uploads.filter(upload => !isSummary(upload.value)).map(upload => upload.compact), withTool ? [false, false, true] : [false, true]);
+    const current = (await runtime.rpc.request('thread/read', { threadId: session.nativeId, includeTurns: true })).thread;
+    const items = current.turns.flatMap((turn: any) => turn.items);
+    const users = items.filter((item: any) => item.type === 'userMessage');
+    assert.equal(users.filter((item: any) => item.content.some((part: any) => part.text === latest)).length, 1);
+    assert.equal(items.filter((item: any) => item.type === 'agentMessage' && item.text === 'RECOVERED_OK').length, 1);
+    if (withTool) {
+      assert.equal((await fs.readFile(path.join(root, 'marker.txt'), 'utf8')).trim(), 'once');
+      assert(uploads.some(u => u.value.input.some((i: any) => i.call_id === 'call_build_once' && i.type === 'function_call_output')));
     }
+    assert(uploads.every(upload => upload.bytes < 1_000_000));
     assert.equal(await fs.readFile(path.join(root, 'config.toml'), 'utf8'), withTool ? initialConfig : config);
-    console.log(JSON.stringify({ passed: true, scenario: refused ? 'oversized-compact-also-refused' : withTool ? 'tool-once-without-mid-turn-interruption' : 'under-limit-turn-completes-before-compact', uploads: uploads.map(({ route, bytes }) => ({ route, bytes })), configUnchanged: true }));
+    console.log(JSON.stringify({ passed: true, scenario: oversized ? 'oversized-history-delivered' : withTool ? 'tool-once-before-maintenance' : 'near-budget-delivery-before-maintenance', uploads: uploads.map(({ route, bytes }) => ({ route, bytes })), configUnchanged: true }));
   } catch (error) {
     // Never print the large synthetic inputs or any real authentication/configuration.
     console.error(JSON.stringify({ status: session.status, error: session.error, calls: calls.map(call => call.method),

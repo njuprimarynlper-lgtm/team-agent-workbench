@@ -10,6 +10,8 @@ import { journalDirectory } from '../src/core/project-journal';
 import { textHash } from '../src/core/activity-assistant';
 import { preparationSnapshot } from '../src/core/preparation-snapshot';
 import type { AgentSession } from '../src/shared/types';
+import { personalBinding } from '../src/shared/personal-workspace';
+import { projectJournalDeltaPrefix } from '../src/shared/project-journal';
 import { grantTestWorkspace, offlineProjectId } from './fixtures/offline-workspace';
 // @ts-expect-error Shared JavaScript CLI fixture.
 import { authLauncher } from './fixtures/auth-launcher.mjs';
@@ -97,7 +99,7 @@ test('metadata root junction does not permit a linked sessions container', async
     const sessions = path.join(metadata, 'sessions'), outside = path.join(x.root, 'nested-sessions');
     await fs.rename(sessions, outside); await fs.symlink(outside, sessions, process.platform === 'win32' ? 'junction' : 'dir');
     const handoff = await fs.readFile(a.handoffPath, 'utf8');
-    await assert.rejects(x.wb.journal.context(a), /符号链接/);
+    await assert.rejects(x.wb.projectJournal(a.id), /符号链接/);
     await assert.rejects(x.wb.saveHandoff(a.id, '不应写入'), /符号链接/);
     assert.equal(await fs.readFile(a.handoffPath, 'utf8'), handoff);
   } finally { await x.close(); }
@@ -109,7 +111,7 @@ test('metadata root junction does not permit a linked journal directory', async 
     const b = await x.create(); const metadata = await linkMetadata(x.root, b);
     const other = path.join(x.root, 'outside-journal'); await fs.mkdir(other);
     await fs.symlink(other, path.join(metadata, 'sessions', b.id, 'project-journal'), process.platform === 'win32' ? 'junction' : 'dir');
-    await assert.rejects(x.wb.journal.context(b), /符号链接/); assert.deepEqual(await fs.readdir(other), []);
+    await assert.rejects(x.wb.projectJournal(b.id), /符号链接/); assert.deepEqual(await fs.readdir(other), []);
   } finally { await x.close(); }
 });
 
@@ -145,7 +147,11 @@ test('first full, accepted deltas only, native context reset, expiry and session
     b.handoffState = { messageCount: b.messages.length, hash: '', version: 0 }; b.closedAt = new Date().toISOString();
     for (let i = 0; i < 5; i++) { round(a, '后续 ' + i); await x.wb.activity.tick(); }
     b.closedAt = undefined;
-    const delta = (await x.wb.journal.context(b))!; assert.match(delta.text, /增量更新/); assert.match(delta.text, /淘汰旧日志条目/); assert(!delta.text.includes('完成本轮检查：第一轮'));
+    const delta = (await x.wb.journal.context(b))!;
+    assert(delta.text.startsWith(projectJournalDeltaPrefix));
+    assert(delta.text.includes('会话：' + a.id));
+    assert.match(delta.text, /淘汰旧日志条目/);
+    assert.doesNotMatch(delta.text, /以下是同账号|当前所属项目|摘要只读副本|摘要更新：|暂无新增记录|完成本轮检查：第一轮/);
     accept(b, delta); b.nativeId = 'native-b'; assert.match((await x.wb.journal.context(b))!.text, /首次全量/);
     b.nativeId = 'native-a';
     await x.wb.closeSession(a.id); await x.wb.deleteSession(a.id);
@@ -154,6 +160,99 @@ test('first full, accepted deltas only, native context reset, expiry and session
     await assert.rejects(fs.stat(path.join(journalDirectory(b), a.id + '.md')), { code: 'ENOENT' });
     await assert.rejects(fs.stat(path.join(x.root, 'project-journals', a.id + '.json')), { code: 'ENOENT' });
     assert.equal(await x.wb.journal.commit(a, '', 99, '迟到数据', { turnId: 'late', at: '', text: '迟到' }), false);
+  } finally { await x.close(); }
+});
+
+test('automatic context has no self feedback or placeholders, while the manual index retains them', async () => {
+  const x = await fixture();
+  try {
+    const target = await x.create(), emptyPeer = await x.create(); target.nativeId = 'native';
+    const own = round(target, '这条会话自己的任务'); await x.wb.activity.tick();
+    assert.equal(await x.wb.journal.context(target), undefined);
+    const manual = await x.wb.projectJournal(target.id);
+    assert(manual.text.includes(own)); assert(manual.text.includes(emptyPeer.id));
+
+    const peer = await x.create(); await x.wb.saveHandoff(peer.id, '有内容的同项目摘要');
+    const first = await x.wb.journal.context(target);
+    assert(first); assert.match(first.text, /首次全量/);
+    assert.deepEqual(Object.keys(first.receipt.sessions), [peer.id]);
+    assert(first.text.includes(peer.id));
+    assert(!first.text.includes(' | ' + target.id + '\n') && !first.text.includes(own) && !first.text.includes(emptyPeer.id));
+    assert.doesNotMatch(first.text, /暂无新增记录/);
+    accept(target, first);
+
+    const next = round(target, '继续完成自己的任务');
+    assert(await x.wb.journal.commit(target, textHash(await x.wb.readHandoff(target.id)), target.messages.length,
+      '自己更新的摘要', { turnId: next, at: target.createdAt, text: '自己完成了下一轮。' }));
+    assert.equal(await x.wb.journal.context(target), undefined, 'own completed turns must not create another context delta');
+    assert((await x.wb.projectJournal(target.id)).text.includes(next));
+  } finally { await x.close(); }
+});
+
+test('the unassigned bucket is not auto-injected and named personal projects share only within the same project ID', async () => {
+  const x = await fixture();
+  try {
+    const unassignedSource = await x.create(), unassignedTarget = await x.create('cursor');
+    const namedSource = await x.create(), namedTarget = await x.create('cursor'), distinct = await x.create();
+    const namedProject = { ...personalBinding().project, id: randomUUID(), name: '个人固定项目' };
+    unassignedSource.binding = personalBinding(); unassignedTarget.binding = personalBinding();
+    namedSource.binding = personalBinding(namedProject); namedTarget.binding = personalBinding(namedProject);
+    distinct.binding = personalBinding({ ...namedProject, id: randomUUID() });
+    for (const s of [unassignedSource, namedSource, distinct]) assert(await x.wb.journal.commit(s,
+      textHash(await fs.readFile(s.handoffPath, 'utf8')), 0, '供项目参考的摘要'));
+
+    assert.equal(await x.wb.journal.context(unassignedTarget), undefined);
+    assert((await x.wb.journal.project(unassignedTarget)).text.includes(unassignedSource.id));
+    const named = await x.wb.journal.context(namedTarget);
+    assert(named); assert.deepEqual(Object.keys(named.receipt.sessions), [namedSource.id]);
+    assert(named.text.includes(namedSource.id) && !named.text.includes(distinct.id) && !named.text.includes(unassignedSource.id));
+    assert.equal(await x.wb.journal.context(distinct), undefined);
+  } finally { await x.close(); }
+});
+
+test('existing peers send only meaningful summary or metadata changes and new peers retain a full reference', async () => {
+  const x = await fixture();
+  try {
+    const source = await x.create(), target = await x.create(); target.nativeId = 'native';
+    const initialSummary = '已保存项目摘要';
+    await x.wb.saveHandoff(source.id, initialSummary);
+    const first = await x.wb.journal.context(target); assert(first); accept(target, first);
+
+    const before = (await x.wb.journal.exportSessions(new Set([source.id])))[0];
+    await new Promise(resolve => setTimeout(resolve, 5));
+    assert(await x.wb.journal.commit(source, textHash(initialSummary), 0, initialSummary));
+    const after = (await x.wb.journal.exportSessions(new Set([source.id])))[0];
+    assert.notEqual(after.updatedAt, before.updatedAt);
+    assert.equal(await x.wb.journal.context(target), undefined, 'timestamp-only regeneration must not inject a delta');
+
+    await x.wb.saveHandoff(source.id, '修正后的项目摘要');
+    const summaryUpdate = await x.wb.journal.context(target); assert(summaryUpdate);
+    assert(summaryUpdate.text.startsWith(projectJournalDeltaPrefix));
+    assert(summaryUpdate.text.includes('会话：' + source.id));
+    assert.match(summaryUpdate.text, /摘要已更新。/);
+    assert.doesNotMatch(summaryUpdate.text, /以下是同账号|摘要只读副本|摘要更新：|暂无新增记录/);
+    accept(target, summaryUpdate);
+    assert.equal(await x.wb.journal.context(target), undefined);
+
+    source.title = '以新名称显示';
+    const renamed = await x.wb.journal.context(target); assert(renamed);
+    assert(renamed.text.startsWith(projectJournalDeltaPrefix));
+    assert(renamed.text.includes('会话：' + source.id));
+    assert.match(renamed.text, /会话信息已更新。/);
+    assert.doesNotMatch(renamed.text, /摘要只读副本|摘要更新：|暂无新增记录/);
+    assert((await x.wb.projectJournal(target.id)).text.includes(source.title));
+    accept(target, renamed);
+    assert.equal(await x.wb.journal.context(target), undefined);
+
+    const newcomer = await x.create(); newcomer.title = '新加入来源';
+    await x.wb.saveHandoff(newcomer.id, '新生成的参考摘要');
+    const added = await x.wb.journal.context(target); assert(added);
+    assert(added.text.startsWith(projectJournalDeltaPrefix));
+    assert(added.text.includes(`### ${newcomer.title} | ${newcomer.provider} | ${newcomer.id}`));
+    assert(added.text.includes('摘要只读副本：' + path.join(journalDirectory(target), newcomer.id + '.md')));
+    assert(!added.text.includes(source.id));
+    accept(target, added);
+    assert.equal(await x.wb.journal.context(target), undefined);
   } finally { await x.close(); }
 });
 
@@ -170,7 +269,7 @@ test('cross-CLI references are local read-only copies; account/project scopes an
     assert.equal((await fs.stat(copy)).mode & 0o222, 0, 'snapshot is stored read-only');
     await fs.chmod(copy, 0o600); await fs.writeFile(copy, '误改副本'); await x.wb.journal.context(b);
     assert.equal(await fs.readFile(copy, 'utf8'), await x.wb.readHandoff(a.id));
-    assert(!(await x.wb.journal.context(foreign))!.text.includes(a.id));
+    assert.equal(await x.wb.journal.context(foreign), undefined);
   } finally { await x.close(); }
 });
 

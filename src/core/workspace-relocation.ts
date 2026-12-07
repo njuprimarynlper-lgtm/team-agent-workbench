@@ -165,6 +165,11 @@ async function materializeHandoff(session: AgentSession, to: string, metadataRoo
   if (!existing?.equals(content)) await writeHandoffAtomic(handoff, content.toString('utf8'));
 }
 
+export async function copyWorkspaceHandoff(session: AgentSession, to: string) {
+  await materializeHandoff(session, to, await metadataRootsFor(to));
+  return path.join(to, '.workbench', 'sessions', session.id, 'handoff.md');
+}
+
 export async function relocateWorkspace(root: string, session: AgentSession, excludedRoots: string[] = []) {
   const move = session.directoryMove!;
   const from = await fs.realpath(move.from), to = await fs.realpath(move.to);

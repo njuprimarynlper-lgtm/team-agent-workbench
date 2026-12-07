@@ -8,6 +8,14 @@ export function DirectoryMoveNotice({ session, api, changed }: { session: AgentS
   const [busy, setBusy] = useState(''), [error, setError] = useState('');
   const pending = useRef(false), move = session.directoryMove;
   if (!move || session.closedAt) return null;
+  if (move.kind === 'project-folder') return <section className="directory-move-notice" aria-label="工作目录切换" role="status">
+    <div className="directory-move-row"><div>
+      <b>{move.error ? '工作目录未切换' : '下次在工作台发送时切换工作目录'}</b>
+      <span className="break">当前目录 · {session.cwd}</span>
+      <span className="break">目标目录 · {move.to}</span>
+    </div></div>
+    {move.error && <p>{uiErrorMessage(move.error, { domain: 'local', operation: '切换工作目录' })} <ErrorLogLink message={move.error}/></p>}
+  </section>;
   const choose = async (mode: 'project' | 'fixed') => {
     if (pending.current) return;
     pending.current = true; setBusy(mode); setError('');

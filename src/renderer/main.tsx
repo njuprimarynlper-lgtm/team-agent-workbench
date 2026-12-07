@@ -48,11 +48,14 @@ import { clientVersion, clientWindowTitle } from '../shared/client-version';
 import { QuestionFeed, QuestionPanel, questionAutoLock, questionUnread } from './team-questions';
 import './team-questions.css';
 import { ProjectInteractionPanel, useRsiInbox, pendingRecommendations } from './project-interactions';
+import { PROJECT_AI_RECOMMENDATIONS_ENABLED } from '../shared/rsi';
 import './project-interactions.css';
 import { cursorSharedSessionUnavailable } from '../shared/cursor-session-consistency';
 import { CursorNativeQueue } from './cursor-native-record';
 import { CodexDesktopOption, NativeDesktopControls, NativeDesktopStatus } from './native-desktop-controls';
 import { SessionMoreMenu } from './session-more-menu';
+import { WeLinkPicker } from './welink-picker';
+import { weLinkConversationKey, type WeLinkLinkedSource, type WeLinkPickedSource } from '../shared/welink';
 import { SessionSyncFrame } from './session-sync-frame';
 import { SessionName } from './session-name';
 import './session-name.css';
@@ -71,6 +74,9 @@ import { ConclusionLibrary } from './conclusions';
 import { ProjectResults, type ResultScope } from './project-results';
 import { projectDirectory, projectDirectoryKey } from '../shared/project-directory';
 import { ProjectDirectoryDialog, ProjectSettingsDialog } from './project-directory';
+import { canUseProjectFolder, projectFolderDirectory, projectFolders, type ProjectFolder } from '../shared/project-folders';
+import { ProjectFolderDialog, ProjectFolderPane, ProjectFolderTree, ProjectSessionFolderDialog, projectFolderLabel } from './project-folders';
+import './project-folders.css';
 import { SidebarProjectItem } from './sidebar-project-item';
 import { LocalHistoryProjects, LocalHistoryNotice } from './local-history-projects';
 import { PreparationOptionsModal } from './preparation-options';
@@ -91,7 +97,7 @@ import { installFontSizeShortcuts } from './font-size-shortcuts';
 import { Markdown } from './markdown';
 import { editableTurnMessage } from '../shared/editable-turn';
 import { ConversationMessage } from './conversation-message';
-import { Users, Handshake, Bot, FolderInput, Folder, FolderOpen, FileText, Plus, ArrowUp, ArrowUpDown, ArrowLeft, RefreshCw, Upload, Download, Link, X, Check, ChevronRight, MessageSquare, Layers, Server, Unplug, Search, Square, ShieldCheck, FileArchive, PanelRightClose, Sparkles, Copy, Terminal, CircleHelp, BellRing, Puzzle, ClipboardList, Compass, Clock3, Ellipsis, ScrollText } from 'lucide-react';
+import { Users, Handshake, Bot, FolderInput, Folder, FolderOpen, FolderPlus, FileText, Plus, ArrowUp, ArrowUpDown, ArrowLeft, RefreshCw, Upload, Download, Link, X, Check, ChevronRight, MessageSquare, Layers, Server, Unplug, Search, Square, ShieldCheck, FileArchive, PanelRightClose, Sparkles, Copy, Terminal, CircleHelp, BellRing, Puzzle, ClipboardList, Compass, Clock3, Ellipsis, ScrollText } from 'lucide-react';
 import { NativeSessionPicker } from './native-sessions';
 import './native-sessions.css';
 import type { AgentCapabilitySelection, AgentSession, Message, ConclusionMatch, ConnectionProfile, ContentUpdate, Draft, FilePreview, Project, Provider, ProviderAuth, RemoteEntry, Settings, Snapshot, WorkspaceAccess } from '../shared/types';
@@ -114,6 +120,7 @@ import { ComposerMode } from './composer-mode';
 import { AgentCustomization } from './agent-customization';
 import { PlanMessage } from './plan-message';
 import { ComposerCapabilities } from './composer-capabilities';
+import { isCompactCommand } from './composer-command';
 import { ComposerActions, followUpAction } from './composer-actions';
 import { submitOptimisticInput } from './composer-input';
 import { InputDraftSaveStatus, SessionInputDraft, SessionInputDrafts } from './session-input-drafts';
@@ -275,6 +282,10 @@ function AccountWorkspace({ state, refresh, inputDrafts }: { state: Snapshot; re
   const activityPanel = useRef<ActivityPanelHandle>(null); const selectedSession = useRef('');
   const [resultsScope, setResultsScope] = useState<ResultScope>('team');
   const [projectId, setProjectId] = useState(state.selectedProjectId || PERSONAL_PROJECT_ID); const [personalGroup, setPersonalGroup] = useState('');
+  const [folderSelection, setFolderSelection] = useState<{ contextKey: string; id: string }>();
+  const [folderDialog, setFolderDialog] = useState<{ contextKey: string; id?: string; parentId?: string }>();
+  const [newSessionFolder, setNewSessionFolder] = useState<{ contextKey: string; id: string }>();
+  const [folderMoveId, setFolderMoveId] = useState('');
   const [directorySetupProjectId, setDirectorySetupProjectId] = useState(state.projectDirectorySetupTarget || state.projectLinkTarget || '');
   useEffect(() => { if (state.projectDirectorySetupTarget) setDirectorySetupProjectId(state.projectDirectorySetupTarget); }, [state.projectDirectorySetupTarget]);
   useEffect(() => { if (state.projectLinkTarget) setDirectorySetupProjectId(state.projectLinkTarget); }, [state.projectLinkTarget]);
@@ -316,6 +327,7 @@ function AccountWorkspace({ state, refresh, inputDrafts }: { state: Snapshot; re
   const [networkBusy, setNetworkBusy] = useState(false);
   const [sessionFiles, setSessionFiles] = useState<{ id: string; path?: string }>();
   const [referenceSessionId, setReferenceSessionId] = useState('');
+  const [welinkSessionId, setWelinkSessionId] = useState('');
   const [assignments, setAssignments] = useState<ProjectAssignment[]>([]), [assignmentError, setAssignmentError] = useState(''), [assignmentLoading, setAssignmentLoading] = useState(false), [startingAssignment, setStartingAssignment] = useState<ProjectAssignment>();
   const assignmentSequence = useRef(0);
   const [libraryFocus, setLibraryFocus] = useState<{ projectId: string; path: string }>(); const [contentUpdates, setContentUpdates] = useState<ContentUpdate[]>([]);
@@ -370,7 +382,7 @@ function AccountWorkspace({ state, refresh, inputDrafts }: { state: Snapshot; re
   useEffect(() => { void api.call('logs.interaction', { view, projectId: project?.id }).catch(() => {}); }, [view, project?.id]);
   useEffect(() => { if (interactionTab) void api.call('logs.interaction', { view: interactionTab, projectId: project?.id }).catch(() => {}); }, [interactionTab, project?.id]);
   const projectConnected = !!state.projectConnections?.[projectId]?.connected;
-  const recommendations = useRsiInbox(project && project.id !== PERSONAL_PROJECT_ID && !historyOnly && !state.accountChanging ? project.id : undefined, api);
+  const recommendations = useRsiInbox(PROJECT_AI_RECOMMENDATIONS_ENABLED && project && project.id !== PERSONAL_PROJECT_ID && !historyOnly && !state.accountChanging ? project.id : undefined, api);
   useEffect(() => { if (historyOnly) setView(value => value === 'assignments' ? 'sessions' : value); if (interactionTab === 'sidechats' && state.sideChats?.some(value => value.id === sideChatId && value.projectId === projectId)) return; if (interactionTab === 'subsessions' && state.sessions.some(value => value.id === subsessionId && value.binding?.project.id === projectId)) return; if (!historyOnly && interactionTab === 'questions' && state.questions?.items.some(item => item.id === questionPanel && item.projectId === projectId)) return; setQuestionPanel('session'); setSubsessionId(''); setInteractionTab(''); }, [projectId, historyOnly]);
   const ownState = personal && state.personal ? state.personal : state;
   const activeSettings = ownState.settings, activeAuth = ownState.auth, activeProviders = ownState.providers, activeEgress = ownState.egress;
@@ -385,6 +397,31 @@ function AccountWorkspace({ state, refresh, inputDrafts }: { state: Snapshot; re
   const directoryProfile = personal ? state.personal?.settings.workspaceSnapshot?.profile || personalProfile : teamDirectoryProfile;
   const projectContextKey = directoryProfile && project ? projectDirectoryKey(directoryProfile, project.id) : '';
   const currentProjectDirectory = state && directoryProfile && project ? project.id === PERSONAL_PROJECT_ID ? '' : projectDirectory(activeSettings, directoryProfile, project.id) ?? '' : undefined;
+  const supportsProjectFolders = !!project && project.id !== PERSONAL_PROJECT_ID && !!directoryProfile && !historyOnly;
+  const folders = supportsProjectFolders ? projectFolders(activeSettings, directoryProfile!, project!.id) : [];
+  const folderById = (id?: string) => folders.find(folder => folder.id === id);
+  const activeFolder = folderSelection && folderSelection.contextKey === projectContextKey ? folderById(folderSelection.id) : undefined;
+  const creationFolder = newSessionFolder && newSessionFolder.contextKey === projectContextKey ? folderById(newSessionFolder.id) : undefined;
+  const editingFolder = folderDialog?.contextKey === projectContextKey ? folderById(folderDialog.id) : undefined;
+  const parentFolder = folderDialog?.contextKey === projectContextKey ? folderById(editingFolder?.parentId || folderDialog.parentId) : undefined;
+  const folderMoveSession = state.sessions.find(item => item.id === folderMoveId && item.binding?.project.id === project?.id);
+  const chooseFolder = (folder: ProjectFolder) => {
+    setFolderSelection({ contextKey: projectContextKey, id: folder.id });
+    setSubsessionId(''); setInteractionTab(''); setPreview(undefined); setView('sessions');
+  };
+  const openNewSession = (folder?: ProjectFolder) => {
+    setNewSessionFolder(folder ? { contextKey: projectContextKey, id: folder.id } : undefined);
+    setNewOpen(true);
+  };
+  const moveDestination = (targetId: string) => {
+    const local = localProjects.some(item => item.id === targetId);
+    const settings = local ? state.personal?.settings : state.settings;
+    const profile = local ? state.personal?.settings.workspaceSnapshot?.profile : teamDirectoryProfile;
+    return settings && profile ? {
+      folders: projectFolders(settings, profile, targetId),
+      path: projectDirectory(settings, profile, targetId),
+    } : { folders: [] };
+  };
   const openProjectConnectionSettings = (id: string) => {
     const profile = localProjects.some(p => p.id === id) ? state.personal?.settings.workspaceSnapshot?.profile : teamDirectoryProfile;
     if (!profile) return;
@@ -432,13 +469,14 @@ function AccountWorkspace({ state, refresh, inputDrafts }: { state: Snapshot; re
     setQuestionPanel(still ? questionPanel : mine.length === 1 ? mine[0].id : 'session');
   }, [session?.id, questionPanel, state.questions, connection?.profile.username, state.settings.workspaceSnapshot?.profile.username]);
   const autoLock = session ? questionAutoLock(state.questions, session.id) : undefined;
-  useSessionCompletionRead(view === 'sessions' && !state.accountChanging ? session : undefined,
+  useSessionCompletionRead(view === 'sessions' && !activeFolder && !state.accountChanging ? session : undefined,
     (id, completionId) => api.call('session.completion.read', { id, completionId }),
     error => setNotice(uiErrorMessage(error, { domain: 'local', operation: '保存会话已读状态' })));
   selectedSession.current = session?.id || '';
   const networkSession = state?.sessions.find(s => s.id === networkSessionId);
   const networkActiveTasks = state?.sessions.filter(s => s.networkRoute === 'management' && ['starting', 'running', 'approval'].includes(s.status)).length || 0;
   const referenceSession = state.sessions.find(s => s.id === referenceSessionId);
+  const welinkSession = state.sessions.find(s => s.id === welinkSessionId && !s.closedAt);
   const referenceHashes = referenceSession ? acceptedSessionContext(referenceSession).sourceHashes : {};
   const includedSources = uniqueSources(referenceSession?.sources || []).filter(source => referenceHashes[source.id] === source.sha256);
   const workSessions = projectWorkSessions(state.sessions, project, sharedTeamProjects, personal, personalGroup, historicalProjectIds);
@@ -457,6 +495,18 @@ function AccountWorkspace({ state, refresh, inputDrafts }: { state: Snapshot; re
     }
     return workSessions.filter(value => included.has(value.id));
   })();
+  const folderForSession = (value?: AgentSession) => {
+    const visited = new Set<string>();
+    while (value && !visited.has(value.id)) {
+      if (value.projectFolderId && folderById(value.projectFolderId)) return value.projectFolderId;
+      visited.add(value.id);
+      value = workSessions.find(item => item.id === subsessionParentId(value!));
+    }
+    return undefined;
+  };
+  const rootSessions = folders.length ? visibleSessions.filter(item => !folderForSession(item)) : visibleSessions;
+  const sessionsInFolder = (folderId: string) => visibleSessions.filter(item => folderForSession(item) === folderId);
+  const sessionFolderName = projectFolderLabel(folders, folderForSession(session));
   const selectedChild = state.sessions.find(value => value.id === subsessionId && value.binding?.project.id === projectId);
   const mergeSessions = project ? workSessions.filter(s => s.binding?.project.id === project.id).sort((a, b) => a.id === sessionId ? -1 : b.id === sessionId ? 1 : 0) : [];
   const attachSessions = project ? workSessions.filter(s => s.binding?.project.id === project.id && !s.closedAt) : [];
@@ -480,15 +530,22 @@ function AccountWorkspace({ state, refresh, inputDrafts }: { state: Snapshot; re
   };
   const setComposer = (text: string) => editInput(sessionId, { text });
   const setSelectedSources = (sourceIds: string[]) => editInput(sessionId, { sourceIds });
-  const detachPendingSource = async (source: SourceFile) => {
+  const detachPendingSource = async (source: SourceFile, weLinkGroup = false) => {
     if (!session || detachingSourceId) return;
     const id = session.id; setDetachingSourceId(source.id);
     try {
-      const result = await api.call<{ sourceIds: string[] }>('session.detachPendingSource', { id, sourceId: source.id });
+      const result = await api.call<{ sourceIds: string[] }>(weLinkGroup ? 'welink.detach' : 'session.detachPendingSource', { id, sourceId: source.id });
       const removed = new Set(result.sourceIds), current = localInputs.current[id] || state?.inputs[id];
       if (current) editInput(id, { sourceIds: current.sourceIds.filter(value => !removed.has(value)) });
       setNotice(`已从当前输入移除“${source.name}”`);
     } finally { setDetachingSourceId(''); }
+  };
+  const attachWeLink = async (targetId: string, selections: WeLinkPickedSource[]) => {
+    const files = await rawApi.call<SourceFile[]>('welink.attach', { id: targetId, sources: selections });
+    const draft = localInputs.current[targetId] || state.inputs[targetId];
+    editInput(targetId, { sourceIds: [...new Set([...(draft?.sourceIds || []), ...files.map(source => source.id)])] });
+    await flushInput(targetId);
+    setNotice('WeLink 资料已关联，可随下一条消息发送');
   };
   const setSelectedCapabilities = (capabilities: AgentCapabilitySelection[]) => editInput(sessionId, { capabilities });
   useEffect(() => { if (!projects.some(p => p.id === projectId)) setProjectId(projects[0]?.id || ''); }, [connection?.connected, JSON.stringify(projects)]);
@@ -517,11 +574,26 @@ function AccountWorkspace({ state, refresh, inputDrafts }: { state: Snapshot; re
   useEffect(() => { void loadFiles(); return () => { fileRequest.current++; }; }, [remoteDir, projectId, projectConnected, state?.workspaceReady, fileRefreshVersion]);
   useEffect(() => { if (!SHOW_SIDEBAR_PROJECT_FILES) return; const timer = setInterval(() => { if (document.visibilityState === 'visible' && projectConnected) void loadFiles(); }, 30000); return () => clearInterval(timer); }, [remoteDir, projectId, projectConnected, state?.workspaceReady]);
   const scrolling = useConversationScroll(sessionId, `${session?.approvals.length}:${session && sessionMessageCount(session)}:${session?.messages.at(-1)?.text}:${pendingMessages[sessionId]?.phase}:${pendingMessages[sessionId]?.text}`, view === 'sessions'), scroller = scrolling.ref;
-  const selectSession = (s: AgentSession) => { if (s.scheduledRun?.managed) { setScheduledFocus({ id: s.scheduledRun.runId, projectId: s.binding!.project.id }); setView('scheduled'); return; } setSessionId(s.id); setSubsessionId(previous => childForSelectedParent(state.sessions, s.id, previous)); setView('sessions'); if (s.binding && projects.some(p => p.id === s.binding!.project.id)) { setProjectId(s.binding.project.id); if (isPersonalBinding(s.binding)) setPersonalGroup(s.personalGroupId || ''); } if (s.nativeLive && !['starting', 'running', 'approval'].includes(s.status)) void api.call('session.native.refresh', { id: s.id }).then(() => refresh(), () => {}); };
+  const selectSession = (s: AgentSession) => { setFolderSelection(undefined); if (s.scheduledRun?.managed) { setScheduledFocus({ id: s.scheduledRun.runId, projectId: s.binding!.project.id }); setView('scheduled'); return; } setSessionId(s.id); setSubsessionId(previous => childForSelectedParent(state.sessions, s.id, previous)); setView('sessions'); if (s.binding && projects.some(p => p.id === s.binding!.project.id)) { setProjectId(s.binding.project.id); if (isPersonalBinding(s.binding)) setPersonalGroup(s.personalGroupId || ''); } if (s.nativeLive && !['starting', 'running', 'approval'].includes(s.status)) void api.call('session.native.refresh', { id: s.id }).then(() => refresh(), () => {}); };
+  useEffect(() => {
+    const created = (event: Event) => {
+      const detail = (event as CustomEvent<{ sourceId: string; session: AgentSession }>).detail;
+      const next = detail?.session;
+      if (!next?.codexSyncSourceId || next.codexSyncSourceId !== detail.sourceId || next.desktopSyncState !== 'connected' || next.desktopSyncPending) return;
+      void refresh().then(() => {
+        if (selectedSession.current === detail.sourceId || subsessionId === detail.sourceId) selectSession(next);
+        setNotice('新同步会话已创建并连接。原对话和输入草稿保留在原会话中。');
+      }).catch(() => setNotice('新同步会话已创建，请刷新会话列表查看，无需重复创建。'));
+    };
+    const network = (event: Event) => setNetworkSessionId((event as CustomEvent<string>).detail);
+    window.addEventListener('workbench:codex-sync-created', created);
+    window.addEventListener('workbench:session-network', network);
+    return () => { window.removeEventListener('workbench:codex-sync-created', created); window.removeEventListener('workbench:session-network', network); };
+  }, [refresh, selectSession, subsessionId]);
   const startAssignedTask = (task: ProjectAssignment) => {
     const existing = state?.sessions.find(session => session.assignment?.id === task.id && session.binding?.project.id === task.projectId && !session.closedAt);
     if (existing) { selectSession(existing); return; }
-    setStartingAssignment(task); setNewOpen(true);
+    setStartingAssignment(task); openNewSession();
   };
   const viewShared = (targetProjectId: string, targetPath: string) => { setActivityResult(undefined); setProjectId(targetProjectId); setLibraryFocus({ projectId: targetProjectId, path: targetPath }); setResultsScope('team'); setView('results'); };
   const viewActivityResult = (item: ContentUpdate) => { setProjectId(item.projectId); setLibraryFocus(undefined); setActivityResult(item); setResultsScope('team'); setView('results'); };
@@ -536,7 +608,8 @@ function AccountWorkspace({ state, refresh, inputDrafts }: { state: Snapshot; re
     selectSession(root); setSubsessionId(child.id); openInteraction('subsessions');
   };
   const finishSessionMove = async (result: { count: number; projectId: string; sessionId: string }) => {
-    await refresh(); setMoving(undefined); setProjectId(result.projectId);
+    setMoving(undefined); setFolderSelection(undefined); setProjectId(result.projectId);
+    const refreshed = await refresh().then(() => true, () => false);
     let root = state.sessions.find(item => item.id === result.sessionId);
     const seen = new Set<string>();
     while (root && subsessionParentId(root) && !seen.has(root.id)) {
@@ -548,7 +621,7 @@ function AccountWorkspace({ state, refresh, inputDrafts }: { state: Snapshot; re
     setSessionId(root?.id || result.sessionId);
     if (root && root.id !== result.sessionId) { setSubsessionId(result.sessionId); openInteraction('subsessions'); }
     setClosedHistory(undefined); setView('sessions');
-    setNotice(`已将 ${result.count} 条会话迁入目标项目，历史和整理草稿已保留`);
+    setNotice(refreshed ? `已将 ${result.count} 条会话迁入目标项目，历史和整理草稿已保留` : '会话已迁移。列表暂未刷新，请重新打开目标项目查看。');
   };
   const createSideChat = async (parent: AgentSession, selectedText = '') => {
     if (creatingSideChats.current.has(parent.id)) return;
@@ -622,11 +695,23 @@ function AccountWorkspace({ state, refresh, inputDrafts }: { state: Snapshot; re
     catch (error: any) { setNotice(uiErrorMessage(error)); }
     finally { lockQueueDraft(id, false); }
   };
+  const compactingInputs = useRef(new Set<string>());
+  const compactInput = async (id: string, command: string) => {
+    if (compactingInputs.current.has(id) || submittingInputs.current.has(id)) return;
+    compactingInputs.current.add(id);
+    try {
+      if (!await run(() => api.call<boolean>('session.compact', { id }))) return;
+      const current = localInputs.current[id] || state.inputs[id];
+      if (current?.text === command && !current.editingQueueItemId) editInput(id, { text: '' });
+      setNotice('Codex 上下文压缩已完成。');
+    } finally { compactingInputs.current.delete(id); }
+  };
   const send = async (invert = false) => {
     const currentInput = localInputs.current[sessionId] || state.inputs[sessionId] || { text: '', sourceIds: [], answers: {} };
     const composer = currentInput.text;
     if (detachingSourceId || !session || session.closedAt || !composer.trim() || submittingInputs.current.has(session.id) || matchingInputs.current.has(session.id)) return;
     if (currentInput.editingQueueItemId) { await finishQueueEdit(session.id, currentInput, false); return; }
+    if (session.provider === 'codex' && !session.codexRemote && isCompactCommand(composer)) { await compactInput(session.id, composer); return; }
     const turnId = state?.activeTurns?.[session.id], mode = followUpAction(session, turnId, currentInput, activeSettings.followUpMode, invert);
     if (mode === 'wait') return;
     if (mode === 'queue' || mode === 'steer') { await sendInput(session.id, { ...currentInput }, true, mode === 'steer' ? turnId : undefined); return; }
@@ -670,7 +755,34 @@ function AccountWorkspace({ state, refresh, inputDrafts }: { state: Snapshot; re
   const renderTranscriptMessage = React.useMemo(() => session ? (m: Message, inherited = false) => <ConversationMessage key={m.id} message={m} provider={session.provider} editLast={!inherited && editableMessageId === m.id ? async text => { if (!await api.call('session.editLast', { id: session.id, messageId: m.id, text })) throw Error('未能确认发送，请核对会话记录'); await refresh(); } : undefined} quote={!session.closedAt ? text => transcriptActions.current.quote(session, text) : undefined} sideChat={!session.closedAt && session.provider === 'codex' ? text => void transcriptActions.current.sideChat(session, text) : undefined} text={m.role === 'system' && parseGuardNetworkProblem(m.text) ? guardNetworkMessage(parseGuardNetworkProblem(m.text)!) : sessionMessageText(session, m)} sessionId={session.id} openFile={path => setSessionFiles({ id: session.id, path })} pendingLabel={m.role === 'user' && m.context?.questionRunId && m.context.accepted === false ? session.error || (session.codexRemote ? '已放入对话，正在连接远程 Codex…' : '已放入对话，正在连接本地 CLI…') : undefined}>{m.kind === 'plan' || m.kind === 'planSteps' ? <PlanMessage session={session} message={m} render={text => <Markdown text={text} sessionId={session.id} openFile={path => setSessionFiles({ id: session.id, path })} conversation/>}/> : undefined}</ConversationMessage> : (_m: Message) => null, [session, editableMessageId]);
   if (!state) return <div className="boot"><Layers size={34}/><p>正在启动团队工作台…</p></div>;
   const sessionScopeLabel = projectId === PERSONAL_PROJECT_ID ? personalGroup === '*' ? '未分项目' : personalGroups.find(group => group.id === personalGroup)?.name || '未分组' : project?.name;
-  const projectSessionPanel = <div className="project-session-panel"><div className="session-heading"><h3>会话</h3><span className="session-project-caption" title={sessionScopeLabel}>{sessionScopeLabel}</span><div className="row"><button className="icon" title="接入 Codex 会话" aria-label="接入 Codex 会话" disabled={!project} onClick={() => setNativeProvider('codex')}><span className="provider-icon codex">G</span></button><button className="icon" title="接入 Cursor 会话" aria-label="接入 Cursor 会话" disabled={!project} onClick={() => setNativeProvider('cursor')}><span className="provider-icon cursor">C</span></button><button className="icon" title="新建会话" disabled={!project || currentProjectDirectory === undefined} onClick={() => setNewOpen(true)}><Plus size={18}/></button></div></div><div className="session-list" id="sidebar-session-list" ref={sessionList}><SessionTree manage={setOrganizing} closeSession={requestSessionClose} rename={async (id, title) => { await api.call('session.rename', { id, title }); await refresh(); }} sessions={visibleSessions} selectedId={sessionId} childId={subsessionId} open={value => subsessionParentId(value) ? openSubsession(value) : selectSession(value)} create={value => void createSubsession(value)} promote={promoteSubsession} organize={value => <button className="icon" aria-label={'管理会话归属：' + value.title} title="管理会话归属" onClick={() => setOrganizing(value)}><FolderInput size={14}/></button>}/>{!visibleSessions.length && <p className="muted small pad">没有打开的会话。</p>}</div><button className="closed-toggle text-button" aria-label={`已关闭会话（${workSessions.filter(s => s.closedAt).length}）`} aria-haspopup="dialog" onClick={() => setClosedHistory({})}>已关闭会话<span className="muted">（{workSessions.filter(s => s.closedAt).length}）</span></button>{personal && <button className="text-button personal-results-link" onClick={() => openResults('personal')}>个人成果库</button>}</div>;
+  const organizeSession = (value: AgentSession) => setOrganizing(value);
+  const activeOrganizedSession = organizing && (state.sessions.find(item => item.id === organizing.id) || organizing);
+  const canMoveFolder = (value: AgentSession) => supportsProjectFolders && value.binding?.project.id === projectId && canUseProjectFolder(value) && (folders.length > 0 || !!value.projectFolderId);
+  const renderSessionTree = (sessions: AgentSession[]) => <SessionTree manage={organizeSession} closeSession={requestSessionClose}
+    rename={async (id, title) => { await api.call('session.rename', { id, title }); await refresh(); }}
+    sessions={sessions} selectedId={activeFolder ? '' : sessionId} childId={subsessionId}
+    open={value => subsessionParentId(value) ? openSubsession(value) : selectSession(value)}
+    create={value => void createSubsession(value)} promote={promoteSubsession}
+    organize={value => <button className="icon" aria-label={'管理会话归属：' + value.title} title="管理会话归属" onClick={() => organizeSession(value)}><FolderInput size={14}/></button>}/>;
+  const projectSessionPanel = <div className="project-session-panel">
+    <div className="session-heading">
+      <h3>会话</h3><span className="session-project-caption" title={sessionScopeLabel}>{sessionScopeLabel}</span>
+      <div className="row">
+        <button className="icon" title="接入 Codex 会话" aria-label="接入 Codex 会话" disabled={!project} onClick={() => setNativeProvider('codex')}><span className="provider-icon codex">G</span></button>
+        <button className="icon" title="接入 Cursor 会话" aria-label="接入 Cursor 会话" disabled={!project} onClick={() => setNativeProvider('cursor')}><span className="provider-icon cursor">C</span></button>
+        {supportsProjectFolders && <button className="icon" title="新建文件夹" aria-label="新建文件夹" onClick={() => setFolderDialog({ contextKey: projectContextKey })}><FolderPlus size={16}/></button>}
+        <button className="icon" title="新建会话" disabled={!project || currentProjectDirectory === undefined} onClick={() => openNewSession()}><Plus size={18}/></button>
+      </div>
+    </div>
+    <div className="session-list" id="sidebar-session-list" ref={sessionList}>
+      {folders.length > 0 && <ProjectFolderTree key={projectContextKey} folders={folders} selectedId={activeFolder?.id}
+        focusedId={activeFolder?.id || folderForSession(selectedChild || session)} choose={chooseFolder} sessions={id => renderSessionTree(sessionsInFolder(id))}/>}
+      {renderSessionTree(rootSessions)}
+      {!visibleSessions.length && !folders.length && <p className="muted small pad">没有打开的会话。</p>}
+    </div>
+    <button className="closed-toggle text-button" aria-label={`已关闭会话（${workSessions.filter(s => s.closedAt).length}）`} aria-haspopup="dialog" onClick={() => setClosedHistory({})}>已关闭会话<span className="muted">（{workSessions.filter(s => s.closedAt).length}）</span></button>
+    {personal && <button className="text-button personal-results-link" onClick={() => openResults('personal')}>个人成果库</button>}
+  </div>;
   return <div className="app">
     <nav className="rail">
       <div className="brand-mark" data-tooltip="团队工作台"><Layers size={25}/></div>
@@ -697,7 +809,7 @@ function AccountWorkspace({ state, refresh, inputDrafts }: { state: Snapshot; re
       {groupsError && <CentralConnectionError message={groupsError} reconnect={() => setCentralLoginRequest(value => value + 1)}/>}
 
       <div className="workgroup-list" id="sidebar-workgroup-list" aria-label="项目列表" ref={workgroupList} style={{ height: sidebarPanes.workgroups }}><PersonalSection groups={personalGroups} sessions={personalSessions.filter(item => item.binding?.project.id === PERSONAL_PROJECT_ID)} active={projectId === PERSONAL_PROJECT_ID} selected={personalGroup} select={groupId => { setProjectId(PERSONAL_PROJECT_ID); setPersonalGroup(groupId); setView('sessions'); }} move={setMoving} call={api.call} changed={refresh}/>
-        {[...localProjects, ...sharedTeamProjects].map(p => <section className="workgroup project-card" key={p.id}><SidebarProjectItem project={p} role={workspaces.find(w => w.groupName === p.groupName)?.role} connection={<ProjectConnectionEntry local={localProjects.some(local => local.id === p.id)} connected={!!state.projectConnections?.[p.id]?.connected} state={state.projectConnections?.[p.id]} open={() => openProjectConnectionSettings(p.id)}/>} conflict={!!state.projectSync?.[p.id]?.conflict} selected={p.id === projectId} select={() => setProjectId(p.id)} settings={() => { setProjectId(p.id); const profile = localProjects.some(local => local.id === p.id) ? state.personal!.settings.workspaceSnapshot!.profile : teamDirectoryProfile!; setProjectSettings({ id: p.id, contextKey: projectDirectoryKey(profile, p.id) }); }} call={localProjects.some(local => local.id === p.id) ? api.call : rawApi.call} pending={p.id === projectId ? pendingRecommendations(recommendations.inbox) : 0} recommendations={() => openInteraction('recommendations')}/></section>)}
+        {[...localProjects, ...sharedTeamProjects].map(p => <section className="workgroup project-card" key={p.id}><SidebarProjectItem project={p} role={workspaces.find(w => w.groupName === p.groupName)?.role} connection={<ProjectConnectionEntry local={localProjects.some(local => local.id === p.id)} connected={!!state.projectConnections?.[p.id]?.connected} state={state.projectConnections?.[p.id]} open={() => openProjectConnectionSettings(p.id)}/>} conflict={!!state.projectSync?.[p.id]?.conflict} selected={p.id === projectId} select={() => { setFolderSelection(undefined); setProjectId(p.id); }} settings={() => { setProjectId(p.id); const profile = localProjects.some(local => local.id === p.id) ? state.personal!.settings.workspaceSnapshot!.profile : teamDirectoryProfile!; setProjectSettings({ id: p.id, contextKey: projectDirectoryKey(profile, p.id) }); }} call={localProjects.some(local => local.id === p.id) ? api.call : rawApi.call} pending={p.id === projectId ? pendingRecommendations(recommendations.inbox) : 0} recommendations={() => openInteraction('recommendations')}/></section>)}
         {workspaces.filter(w => !sharedTeamProjects.some(p => p.groupName === w.groupName)).map(w => <section className="workgroup project-card" key={w.groupName}><div className="workgroup-title"><b>{w.groupLabel || w.groupName}</b><span className="spacer"/><button className="icon" aria-label={'项目成员：' + (w.groupLabel || w.groupName)} disabled={!connection?.connected} onClick={() => setEmptyProjectMembers(w.groupName)}><Users size={14}/></button></div>{w.accessError ? <p className="inline-error">{w.accessError}</p> : <><p className="muted small">项目资料待完善</p>{!connection?.connected && <button className="text-button" onClick={() => connectProject(teamDirectoryProfile)}>连接中央节点</button>}{w.canCreateProject && connection?.connected && <button className="text-button" onClick={() => setOnboarding({ groupName: w.groupName!, contextKey: projectSetupIdentity(connection.profile, w.groupName!) })}>完善项目资料</button>}</>}</section>)}
         <LocalHistoryProjects projects={historicalProjects} selectedId={projectId} select={id => { setProjectId(id); setView('sessions'); }} settings={id => { setProjectId(id); setProjectSettings({ id, contextKey: projectDirectoryKey(teamDirectoryProfile!, id) }); }} call={rawApi.call}/>
       </div>
@@ -745,19 +857,28 @@ function AccountWorkspace({ state, refresh, inputDrafts }: { state: Snapshot; re
     {waitingQuestions.length > 0 && <div className="pending-approvals pending-questions" role="status" aria-label="待回答提醒"><MessageSquare size={17}/><b>{waitingQuestions.reduce((n, s) => n + s.approvals.filter(isQuestionRequest).reduce((total, request) => total + (request.questions?.length || 1), 0), 0)} 个问题需要你回答</b>{waitingQuestions.map(s => <button className="secondary compact" key={s.id} onClick={() => { if (s.purpose === 'prepare') { const d = state.drafts.find(d => d.prepareSessionId === s.id); if (d) { setDraftReturnToList(false); setDraftId(d.id); setView('drafts'); } } else selectSession(s); }}>{s.purpose === 'prepare' ? '成果整理' : s.title} · 查看问题</button>)}</div>}
     {waitingPlans.length > 0 && <div className="pending-approvals" role="status" aria-label="待确认计划"><FileText size={17}/><b>{waitingPlans.length} 个会话的计划等待确认</b>{waitingPlans.map(s => <button className="secondary compact" key={s.id} onClick={() => selectSession(s)}>{s.title} · 查看计划</button>)}</div>}
     {waitingApprovals.length > 0 && <div className="pending-approvals" role="status" aria-label="待授权提醒"><ShieldCheck size={17}/><b>{waitingApprovals.reduce((n, s) => n + s.approvals.filter(a => !isQuestionRequest(a) && !isPlanRequest(a)).length, 0)} 项操作等待你的授权</b>{waitingApprovals.map(s => <button className="secondary compact" key={s.id} onClick={() => { if (s.purpose === 'prepare') { const d = state.drafts.find(d => d.prepareSessionId === s.id); if (d) { setDraftReturnToList(false); setDraftId(d.id); setView('drafts'); } } else selectSession(s); }}>{s.purpose === 'prepare' ? '成果整理' : s.title} · 查看授权</button>)}</div>}
-    {view === 'sessions' && (session ? <><div className="session-toolbar"><div><div role="heading" aria-level={2}><SessionName key={session.id} title={session.title} save={async title => { await api.call('session.rename', { id: session.id, title }); await refresh(); }}/></div><span className="session-metadata" title={session.codexRemote?.cwd || session.cwd}>{providerLabel(session.provider)} <span className="separator">/</span> {session.binding?.project.name || '本地会话'} <span className="separator">/</span> {session.closedAt ? '已关闭' : session.stoppedAt && ['starting', 'running', 'approval'].includes(session.status) ? '正在停止' : session.status === 'idle' && session.stoppedAt ? '已停止' : session.status === 'approval' && session.approvals.some(isQuestionRequest) ? '等待回答' : session.status === 'approval' && session.approvals.some(isPlanRequest) ? '等待确认计划' : session.cliConnection?.state === 'reconnecting' ? '重连中' : session.cliConnection?.state === 'failed' ? cliConnectionLabel(session.cliConnection) : statusLabels[session.status]}<NativeDesktopStatus session={session} detailsOnly/><SessionDirectoryStatus session={session}/></span></div>
+    {view === 'sessions' && (activeFolder && project ? <ProjectFolderPane projectName={project.name} folder={activeFolder} folders={folders} projectPath={currentProjectDirectory}
+      sessions={renderSessionTree(sessionsInFolder(activeFolder.id))} sessionCount={sessionsInFolder(activeFolder.id).length}
+      choose={chooseFolder} root={() => setFolderSelection(undefined)} edit={() => setFolderDialog({ contextKey: projectContextKey, id: activeFolder.id })}
+      createChild={() => setFolderDialog({ contextKey: projectContextKey, parentId: activeFolder.id })} createSession={() => openNewSession(activeFolder)}/>
+    : session ? <><div className="session-toolbar"><div><div role="heading" aria-level={2}><SessionName key={session.id} title={session.title} save={async title => { await api.call('session.rename', { id: session.id, title }); await refresh(); }}/></div><span className="session-metadata" title={session.codexRemote?.cwd || session.cwd}>{providerLabel(session.provider)} <span className="separator">/</span> {session.binding?.project.name || '本地会话'}{sessionFolderName && <> <span className="separator">/</span> {sessionFolderName}</>} <span className="separator">/</span> {session.closedAt ? '已关闭' : session.stoppedAt && ['starting', 'running', 'approval'].includes(session.status) ? '正在停止' : session.status === 'idle' && session.stoppedAt ? '已停止' : session.status === 'approval' && session.approvals.some(isQuestionRequest) ? '等待回答' : session.status === 'approval' && session.approvals.some(isPlanRequest) ? '等待确认计划' : session.cliConnection?.state === 'reconnecting' ? '重连中' : session.cliConnection?.state === 'failed' ? cliConnectionLabel(session.cliConnection) : statusLabels[session.status]}<NativeDesktopStatus session={session} detailsOnly/><SessionDirectoryStatus session={session}/></span></div>
         <div className="row session-toolbar-actions">
           <button className="secondary compact" disabled={historyOnly || isPersonalBinding(session.binding)} title={historyOnly ? '恢复原项目访问后才能向团队寻求帮助' : isPersonalBinding(session.binding) ? '迁入团队项目后可向团队寻求帮助' : '向项目成员寻求帮助'} onClick={() => { setQuestionPanel('session'); openInteraction('questions'); }}><Handshake size={14}/>寻求帮助</button>
           <button aria-label="整理成果" className="primary compact" disabled={!!session.cursorNative || session.purpose === 'prepare' || busy} title={session.cursorNative ? '此 Beta 暂不支持成果整理' : undefined} onClick={() => { if (sessionDraft) { setDraftReturnToList(false); setDraftId(sessionDraft.id); setView('drafts'); } else setPreparingSession(session); }}><Sparkles size={14}/>整理成果{sessionDraft && <span className="session-draft-status">{draftStatus(sessionDraft, state.transfers.find(t => t.id === sessionDraft.submitted))}</span>}</button>
           <SessionMoreMenu key={'more-' + session.id}>
             <div className="session-menu-group">
               <button type="button" onClick={() => setSessionFiles({ id: session.id })}><FolderOpen size={14}/>会话文件</button>
+              {canMoveFolder(session) && <button type="button" onClick={() => setFolderMoveId(session.id)}><FolderInput size={14}/>移动到项目文件夹</button>}
               <button type="button" onClick={() => setReferenceSessionId(session.id)}><FileText size={14}/>AI 参考内容</button>
+              {!historyOnly && !session.closedAt && !session.codexRemote && session.purpose === 'work' && <button type="button" onClick={event => {
+                event.currentTarget.closest('details')?.querySelector('summary')?.focus();
+                setWelinkSessionId(session.id);
+              }}><MessageSquare size={14}/>关联 WeLink 资料</button>}
               <button type="button" onClick={() => void run(async () => setHistory({ id: session.id, text: await api.call<string>('session.history', { id: session.id }) }))}><Upload size={14}/>{isPersonalBinding(session.binding) ? '会话记录' : '轨迹上传'}</button>
             </div>
             {session.provider !== 'claude' && <div className="session-menu-group">
               <NativeDesktopControls session={session} run={run} showStatus={false}/>
-              {!session.cursorNative && !session.closedAt && <button type="button" onClick={() => setToolsSessionId(session.id)}>{session.provider === 'codex' ? 'Codex 设置' : 'Cursor 自定义'}</button>}
+              {session.provider === 'cursor' && !session.cursorNative && !session.closedAt && <button type="button" onClick={() => setToolsSessionId(session.id)}>Cursor 自定义</button>}
             </div>}
             <div className="session-menu-group">
               {session.closedAt ? <><button type="button" onClick={() => void run(async () => { await api.call('session.reopen', { id: session.id }); setClosedHistory(undefined); })}>重新打开会话</button><button type="button" className="danger" onClick={() => setDeletingSession(session)}>删除会话</button></> : <button type="button" onClick={() => requestSessionClose(session)}><X size={14}/>关闭会话</button>}
@@ -769,9 +890,10 @@ function AccountWorkspace({ state, refresh, inputDrafts }: { state: Snapshot; re
       {failedInputs[session.id] && <div className="send-failure" role="alert"><span>{failedInputs[session.id].uncertain ? '' : '消息没有发出：'}{failedInputs[session.id].error} <ErrorLogLink message={failedInputs[session.id].error}/></span>{failedInputs[session.id].uncertain && session.cursorNative && <button className="secondary compact" onClick={() => void run(() => api.call('session.cursorNative.focus', { id: session.id }))}>在 Cursor 桌面版中打开</button>}<button className="text-button" disabled={sendingIds.includes(session.id)} onClick={() => { const failed = failedInputs[session.id]; const draft = localInputs.current[session.id] || currentInput; if ((draft.text.trim() || draft.sourceIds.length || draft.capabilities?.length) && JSON.stringify(draft) !== JSON.stringify(failed.input)) { setNotice('输入框中有新的草稿，请先保存草稿后再恢复上一条消息。'); return; } editInput(session.id, failed.input); setFailedInputs(current => { const next = { ...current }; delete next[session.id]; return next; }); }}>{failedInputs[session.id].uncertain ? `${session.provider === 'cursor' ? 'Cursor 桌面版中' : '此会话中'}没有这条消息，恢复草稿` : '恢复草稿'}</button></div>}{scrolling.away && <button className="scroll-latest" onClick={scrolling.latest}>↓ 回到最新消息</button>}{session.status === 'error' && session.approvals.length > 0 && <button className="secondary" onClick={() => void run(() => api.call('session.connection.restore', { id: session.id }))}>恢复会话连接</button>}{session.approvals.map(a => <RequestCard key={a.id} request={a} disabled={session.status === 'error' || session.status === 'starting'} onAnswer={(option, answers) => void run(() => api.call('session.answer', { id: session.id, requestId: a.id, option, answers }))}/>)}</div>
       {!session.closedAt && <SessionInputDraft drafts={inputDrafts} id={session.id} initial={state.inputs[session.id]}>{(currentInput, inputError) => { const follow = followUpAction(session, state.activeTurns?.[session.id], currentInput, activeSettings.followUpMode); const composer = currentInput.text, selectedSources = currentInput.sourceIds, selectedCapabilities = currentInput.capabilities || []; return <div className="composer-wrap"><DirectoryMoveNotice key={'directory-' + session.id} session={session} api={api} changed={refresh}/>{selectedCapabilities.length > 0 && <div className="capability-chips" aria-label="下一条消息使用的能力"><span>下一条消息</span>{selectedCapabilities.map(item => <button key={item.id} title="点击移除" onClick={() => setSelectedCapabilities(selectedCapabilities.filter(value => value.id !== item.id))}><Puzzle size={11}/>{item.name}<X size={11}/></button>)}</div>}{!session.cursorNative && <ActivityRecommendations key={'activity-' + session.id} ref={activityPanel} session={session} jobs={state.activity?.jobs || []} changed={refresh} view={viewActivityResult}
           sourcesAdded={ids => { const input = localInputs.current[session.id] || state.inputs[session.id] || currentInput; editInput(session.id, { sourceIds: [...new Set([...input.sourceIds, ...ids])] }); }}
-          send={async () => { if (selectedSession.current !== session.id) return; const input = localInputs.current[session.id] || state.inputs[session.id] || currentInput; if (input.text.trim()) await sendInput(session.id, input); }}/>}<PendingQueueMessage pending={pendingMessages[session.id]}/><SessionInputQueue key={'queue-' + session.id} session={session} activeTurnId={state.activeTurns?.[session.id]} api={api} changed={refresh} locked={!!autoLock || sendingIds.includes(session.id)} lockDraft={lock => lockQueueDraft(session.id, lock)} draft={currentInput} replace={input => editInput(session.id, input)} followUpMode={activeSettings.followUpMode} sideChat={session.provider === 'codex' ? itemId => openQueueSideChat(session, itemId) : undefined}/><SessionSyncFrame key={'sync-' + session.id} session={session} api={api} changed={refresh} locked={!!autoLock || sendingIds.includes(session.id)} references={{ sourceIds: selectedSources, select: setSelectedSources, detach: detachPendingSource, detaching: !!detachingSourceId }}><div className="composer"><ComposerResizeHandle height={composerHeight} resize={resizeComposer}/><MarkdownEditor aria-label="任务输入" readOnly={swappingQueueDrafts.current.has(session.id)} style={{ height: composerHeight }} disabled={!!autoLock} placeholder={autoLock ? `正在与${autoLock.name}自动对话，不能手动发送` : currentInput.editingQueueItemId ? '编辑排队消息…' : follow === 'steer' ? '补充本轮要求…' : follow === 'queue' ? '输入下一条消息，回车加入队列…' : "描述你的任务…"} value={composer} onChange={e => setComposer(e.target.value)} onBlur={() => { void flushInput(session.id).catch(() => {}); }} onKeyDown={e => { if (autoLock) return; if (e.key === 'Escape' && currentInput.editingQueueItemId && !e.nativeEvent.isComposing) { e.preventDefault(); e.stopPropagation(); void finishQueueEdit(session.id, currentInput, true); return; } if (e.key === 'ArrowUp' && !composer && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && !e.nativeEvent.isComposing) { const previous = session.messages.findLast(message => message.role === 'user'); if (previous) { e.preventDefault(); setComposer(sessionMessageText(session, previous)); } return; } if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) { e.preventDefault(); if (!e.repeat) void send(e.ctrlKey || e.metaKey); } }}/><div className="composer-bottom"><ComposerCapabilities key={'capabilities-' + session.id} openSettings={() => setToolsSessionId(session.id)} session={session} selected={selectedCapabilities} change={setSelectedCapabilities} text={composer} changeText={setComposer} changed={refresh}
+          send={async () => { if (selectedSession.current !== session.id) return; const input = localInputs.current[session.id] || state.inputs[session.id] || currentInput; if (input.text.trim()) await sendInput(session.id, input); }}/>}<PendingQueueMessage pending={pendingMessages[session.id]}/><SessionInputQueue key={'queue-' + session.id} session={session} activeTurnId={state.activeTurns?.[session.id]} api={api} changed={refresh} locked={!!autoLock || sendingIds.includes(session.id)} lockDraft={lock => lockQueueDraft(session.id, lock)} draft={currentInput} replace={input => editInput(session.id, input)} followUpMode={activeSettings.followUpMode} sideChat={session.provider === 'codex' ? itemId => openQueueSideChat(session, itemId) : undefined}/><SessionSyncFrame key={'sync-' + session.id} session={session} api={api} changed={refresh} beforeCreate={() => flushInput(session.id)} locked={!!autoLock || sendingIds.includes(session.id)} references={{ sourceIds: selectedSources, select: setSelectedSources, detach: detachPendingSource, detachWeLink: sources => detachPendingSource(sources[0], true), detaching: !!detachingSourceId }}><div className="composer"><ComposerResizeHandle height={composerHeight} resize={resizeComposer}/><MarkdownEditor aria-label="任务输入" readOnly={swappingQueueDrafts.current.has(session.id)} style={{ height: composerHeight }} disabled={!!autoLock} placeholder={autoLock ? `正在与${autoLock.name}自动对话，不能手动发送` : currentInput.editingQueueItemId ? '编辑排队消息…' : follow === 'steer' ? '补充本轮要求…' : follow === 'queue' ? '输入下一条消息，回车加入队列…' : "描述你的任务…"} value={composer} onChange={e => setComposer(e.target.value)} onBlur={() => { void flushInput(session.id).catch(() => {}); }} onKeyDown={e => { if (autoLock) return; if (e.key === 'Escape' && currentInput.editingQueueItemId && !e.nativeEvent.isComposing) { e.preventDefault(); e.stopPropagation(); void finishQueueEdit(session.id, currentInput, true); return; } if (e.key === 'ArrowUp' && !composer && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && !e.nativeEvent.isComposing) { const previous = session.messages.findLast(message => message.role === 'user'); if (previous) { e.preventDefault(); setComposer(sessionMessageText(session, previous)); } return; } if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) { e.preventDefault(); if (!e.repeat) void send(e.ctrlKey || e.metaKey); } }}/><div className="composer-bottom"><ComposerCapabilities key={'capabilities-' + session.id} openSettings={() => setToolsSessionId(session.id)} session={session} selected={selectedCapabilities} change={setSelectedCapabilities} text={composer} changeText={setComposer} changed={refresh}
+          compact={session.provider === 'codex' && session.purpose === 'work' && !session.codexRemote && !autoLock && !currentInput.editingQueueItemId ? () => void compactInput(session.id, composer) : undefined}
           attach={() => void run(async () => { const files = await api.call<any[]>('session.attachLocal', { id: session.id }); editInput(session.id, { sourceIds: [...new Set([...(localInputs.current[session.id]?.sourceIds || selectedSources), ...files.map(f => f.id)])] }); })}
-          handoff={sessionHandoffBetaEnabled ? () => setHandoffPickerId(session.id) : undefined}/>{session.provider === 'claude' && session.binding && <button className="text-button" title="每轮自动补充项目内各会话最近 5 条日志，详细摘要按需读取" onClick={() => setJournalId(session.id)}>项目会话日志</button>}{session.provider !== 'claude' && !session.cursorNative && <ComposerMode key={'mode-' + session.id} session={session}/>}<ComposerSettings key={session.id} session={session} networkEnabled={activeEgress?.enabled} authCheckedAt={activeAuth[session.provider].checkedAt} openConnection={() => setNetworkSessionId(session.id)}/><div className="spacer"/><ComposerActions session={session} activeTurnId={state.activeTurns?.[session.id]} text={composer} followUpMode={activeSettings.followUpMode} nextTurnOnly={currentInput.nextTurnOnly} busy={sendingIds.includes(session.id)} locked={!!autoLock} send={() => { if (!autoLock) void send(); }} stop={() => void run(() => api.call('session.stop', { id: session.id }))} resume={() => { if (!autoLock) void sendInput(session.id, { text: '请继续', sourceIds: [], answers: {} }); }}/></div></div></SessionSyncFrame>{inputError && <div className="inline-error" role="alert">{inputError} <button className="text-button" onClick={() => void flushInput(session.id).catch(() => {})}>保存输入草稿</button><ErrorLogLink message={inputError}/></div>}{sendingIds.includes(session.id) && <div className="composer-submit-status" role="status"><span className="status-pulse"/>{swappingQueueDrafts.current.has(session.id) ? "正在更新草稿…" : session.stoppedAt ? "正在结束已停止的发送…" : "正在发送…"}</div>}</div>; }}</SessionInputDraft>}</> : personal ? <div className="personal-empty" aria-label="空白工作台"><MessageSquare size={26}/><p>暂无会话</p></div> : <div className="welcome"><span className="eyebrow">YOUR WORK, CONNECTED.</span><h1>个人探索，<br/><em>团队共享。</em></h1><button className="primary large" disabled={!project || currentProjectDirectory === undefined} onClick={() => setNewOpen(true)}><Plus size={18}/>新建工作会话</button><div className="welcome-cards">{state.providers.map(p => <div key={p.provider}><span className={'provider-icon ' + p.provider}>{providerGlyph(p.provider)}</span><b>{providerLabel(p.provider)}</b><span className={p.available ? 'green small' : 'muted small'}>{p.available ? '已检测到 CLI' : '待配置 CLI'}</span></div>)}</div><button className="text-button" onClick={() => setSettingsOpen(true)}>打开 agent管理 <ChevronRight size={14}/></button></div>)}
+          handoff={sessionHandoffBetaEnabled ? () => setHandoffPickerId(session.id) : undefined}/>{session.provider === 'claude' && session.binding && <button className="text-button" title="查看项目内各会话最近 5 条日志，详细摘要按需读取" onClick={() => setJournalId(session.id)}>项目会话日志</button>}{session.provider !== 'claude' && !session.cursorNative && <ComposerMode key={'mode-' + session.id} session={session}/>}<ComposerSettings key={session.id} session={session} networkEnabled={activeEgress?.enabled} authCheckedAt={activeAuth[session.provider].checkedAt} openConnection={() => setNetworkSessionId(session.id)}/><div className="spacer"/><ComposerActions session={session} activeTurnId={state.activeTurns?.[session.id]} text={composer} followUpMode={activeSettings.followUpMode} nextTurnOnly={currentInput.nextTurnOnly} busy={sendingIds.includes(session.id)} locked={!!autoLock} send={() => { if (!autoLock) void send(); }} stop={() => void run(() => api.call('session.stop', { id: session.id }))} resume={() => { if (!autoLock) void sendInput(session.id, { text: '请继续', sourceIds: [], answers: {} }); }}/></div></div></SessionSyncFrame>{inputError && <div className="inline-error" role="alert">{inputError} <button className="text-button" onClick={() => void flushInput(session.id).catch(() => {})}>保存输入草稿</button><ErrorLogLink message={inputError}/></div>}{sendingIds.includes(session.id) && <div className="composer-submit-status" role="status"><span className="status-pulse"/>{swappingQueueDrafts.current.has(session.id) ? "正在更新草稿…" : session.stoppedAt ? "正在结束已停止的发送…" : "正在发送…"}</div>}</div>; }}</SessionInputDraft>}</> : personal ? <div className="personal-empty" aria-label="空白工作台"><MessageSquare size={26}/><p>暂无会话</p></div> : <div className="welcome"><span className="eyebrow">YOUR WORK, CONNECTED.</span><h1>个人探索，<br/><em>团队共享。</em></h1><button className="primary large" disabled={!project || currentProjectDirectory === undefined} onClick={() => openNewSession()}><Plus size={18}/>新建工作会话</button><div className="welcome-cards">{state.providers.map(p => <div key={p.provider}><span className={'provider-icon ' + p.provider}>{providerGlyph(p.provider)}</span><b>{providerLabel(p.provider)}</b><span className={p.available ? 'green small' : 'muted small'}>{p.available ? '已检测到 CLI' : '待配置 CLI'}</span></div>)}</div><button className="text-button" onClick={() => setSettingsOpen(true)}>打开 agent管理 <ChevronRight size={14}/></button></div>)}
     {view === 'scheduled' && <ScheduledTasksPage api={api} snapshot={state} projects={projects} selectedProjectId={projectId} chooseProject={setProjectId} focusRun={scheduledFocus} openSession={value => { void refresh().then(() => selectSession(value)); }}/>}
     {view === 'drafts' && <div className="workspace-page draft-page">{draft ? <DraftEditor key={draft.id} projects={projects} draft={draft} transfers={state.transfers.filter(t => draft.artifacts?.some(item => item.submitted === t.id) || t.id === draft.submitted)} sourceSession={state.sessions.find(s => s.id === draft.sessionId)} sourceTitle={draft.sourceSessionTitle || state.sessions.find(s => s.id === draft.sessionId)?.title} session={state.sessions.find(s => s.id === draft.prepareSessionId)} run={run} notice={setNotice} returnToList={draftReturnToList} reorganized={next => { setDraftId(next.id); void refresh(); }} viewShared={viewShared} viewConclusion={(targetProjectId, conclusionId) => { setProjectId(targetProjectId); setConclusionFocus({ projectId: targetProjectId, id: conclusionId }); setResultsScope('personal'); setView('results'); }} close={() => { if (draftReturnToList) { setDraftId(''); return; } if (draft.conclusionMergeProjectId) { setProjectId(draft.conclusionMergeProjectId); openResults('personal'); return; } if (draft.mergeProjectId) { setProjectId(draft.mergeProjectId); openResults('team'); return; } const source = state.sessions.find(s => s.id === draft.sessionId); if (source) { if (source.closedAt) { if (source.binding) setProjectId(source.binding.project.id); if (isPersonalBinding(source.binding)) setPersonalGroup(source.personalGroupId || ''); setClosedHistory({ sessionId: source.id }); setView('sessions'); } else selectSession(source); } else setView('sessions'); }}/> : <><div className="page-title draft-page-title"><div><span className="eyebrow">LOCAL PREPARATION</span><h1>成果整理</h1><p className="muted small">查看整理草稿，审阅后再选择保存到个人成果库或提交团队。</p></div><span className="muted small">共 {state.drafts.length} 项</span></div>{state.drafts.length ? <DraftTaskList remove={setDeletingDraft} removeMany={async ids => { const result = await api.call<DraftDeleteResult>('draft.deleteMany', { ids }); let refreshed = true; try { await refresh(); } catch { refreshed = false; setNotice(`已删除 ${result.deletedIds.length} 条整理记录，但列表暂未刷新。请重新打开成果整理核对；不要重复删除，未完成项目仍保留。`); } if (refreshed && !result.failures.length) setNotice(`已删除 ${result.deletedIds.length} 条整理记录，已保存成果和增量进度保留`); return result; }} drafts={state.drafts} sessions={state.sessions} transfers={state.transfers} open={selected => { setDraftReturnToList(true); setDraftId(selected.id); }}/> : <div className="page-empty"><FileArchive size={38}/><h2>还没有整理任务</h2><p>从工作会话中点击“整理成果”。</p><button className="secondary" onClick={() => setView('sessions')}>返回工作会话</button></div>}</>}</div>}
     {view === 'transfers' && <div className="workspace-page"><div className="page-title"><div><span className="eyebrow">TRANSFER CENTER</span><h1>传输记录</h1></div></div><div className="row"><span className="muted small">上传缓存：{bytes(state.transfers.filter(t => t.kind !== 'download' && !t.cacheCleared).reduce((n, t) => n + t.total, 0))}</span><button className="secondary compact" onClick={() => void run(async () => { const result = await api.call<{ count: number; bytes: number }>('cache.clean'); setNotice(`已清理 ${result.count} 个成功上传的缓存，释放 ${bytes(result.bytes)}；会话和草稿仍保留`); })}>清理成功上传缓存</button></div>{!state.transfers.length && <div className="page-empty"><Upload size={38}/><h2>没有传输任务</h2></div>}<TransferRecords transfers={state.transfers} retry={id => void run(() => api.call('transfer.retry', { id }))}/></div>}
@@ -800,19 +922,49 @@ function AccountWorkspace({ state, refresh, inputDrafts }: { state: Snapshot; re
     {settingsOpen && (
       <SettingsModal toolSessions={state.sessions.filter(s => s.purpose === "work" && !s.closedAt && s.binding?.project.id === project?.id)} openTools={provider => { const target = state.sessions.find(s => s.id === session?.id && s.provider === provider && !s.closedAt) || state.sessions.find(s => s.provider === provider && s.purpose === "work" && !s.closedAt && s.binding?.project.id === project?.id); if (target) { setSettingsOpen(false); setToolsSessionId(target.id); } }} settings={activeSettings} providers={activeProviders} auth={activeAuth} close={() => setSettingsOpen(false)}/>
     )}
-    {organizing && <SessionOrganization session={state.sessions.find(s => s.id === organizing.id) || organizing} groups={personalGroups} call={api.call} changed={refresh} close={() => setOrganizing(undefined)} move={selection => { setOrganizing(undefined); setMoving(selection); }}/>}
-    {moving && <PersonalMoveDialog selection={{ ...moving, count: state.sessions.filter(s => s.purpose === 'work' && movingFamily.has(s.id)).length }} projects={moveProjects} connected={!!connection?.connected} connect={() => { setMoving(undefined); openCentralPanel(); }} call={api.call} close={() => setMoving(undefined)} moved={finishSessionMove}/>}
+    {activeOrganizedSession && <SessionOrganization session={activeOrganizedSession} groups={personalGroups} call={api.call} changed={refresh}
+      folderName={projectFolderLabel(folders, folderForSession(activeOrganizedSession))}
+      moveFolder={canMoveFolder(activeOrganizedSession) ? () => { setOrganizing(undefined); setFolderMoveId(activeOrganizedSession.id); } : undefined}
+      close={() => setOrganizing(undefined)} move={selection => { setOrganizing(undefined); setMoving(selection); }}/>}
+    {moving && <PersonalMoveDialog selection={{ ...moving, count: state.sessions.filter(s => s.purpose === 'work' && movingFamily.has(s.id)).length }}
+      projects={moveProjects} destination={moveDestination} folderEligible={state.sessions.filter(item => item.purpose === 'work' && movingFamily.has(item.id)).every(canUseProjectFolder)}
+      beforeMove={async () => {
+        const draftsToSave = state.sessions.filter(item => !item.closedAt && movingFamily.has(item.id) && Object.hasOwn(localInputs.current, item.id));
+        await Promise.all(draftsToSave.map(item => flushInput(item.id)));
+      }} call={api.call}
+      close={() => setMoving(undefined)} moved={finishSessionMove}/>}
+    {project && supportsProjectFolders && folderDialog?.contextKey === projectContextKey && <ProjectFolderDialog
+      key={projectContextKey + ':' + (folderDialog.id || '') + ':' + (folderDialog.parentId || '')} projectId={project.id}
+      folder={editingFolder} parent={parentFolder} inheritedPath={projectFolderDirectory(folders, parentFolder?.id, currentProjectDirectory).path}
+      call={api.call} close={() => setFolderDialog(undefined)} saved={folder => {
+        setFolderDialog(undefined); chooseFolder(folder);
+        void refresh().catch(() => setNotice('文件夹已保存。列表暂未刷新，请重新打开项目查看。'));
+      }}/>}
+    {project && folderMoveSession && canMoveFolder(folderMoveSession) && <ProjectSessionFolderDialog key={folderMoveSession.id}
+      projectId={project.id} session={folderMoveSession} folders={folders} currentFolderId={folderForSession(folderMoveSession)}
+      projectPath={currentProjectDirectory} call={api.call} close={() => setFolderMoveId('')} moved={() => {
+        setFolderMoveId(''); setNotice('会话归属已更新，工作目录在下一次从工作台发送时应用。');
+        void refresh().catch(() => setNotice('会话已移动。列表暂未刷新，请重新打开项目查看。'));
+      }}/>}
     {passwordOpen && <PasswordModal close={() => setPasswordOpen(false)} saved={() => { setPasswordOpen(false); setNotice('密码已修改，下次登录请使用新密码'); }}/>}
     {betaOpen && <BetaFeaturesModal features={betaFeatures} close={() => setBetaOpen(false)} changed={refresh}/>}
 
     {sessionFiles && <SessionFilesDialog key={sessionFiles.id + sessionFiles.path} sessionId={sessionFiles.id} initialPath={sessionFiles.path} cwd={state.sessions.find(item => item.id === sessionFiles.id)?.cwd} close={() => setSessionFiles(undefined)}/>}
     {networkSession && <SessionNetworkModal key={networkSession.id} session={networkSession} auth={isPersonalBinding(networkSession.binding) && state.personal ? state.personal.auth[networkSession.provider] : state.auth[networkSession.provider]} egress={activeEgress} activeTaskCount={networkActiveTasks} busy={networkBusy} busyChanged={setNetworkBusy} close={() => { if (!networkBusy) setNetworkSessionId(''); }}/>}
-    {directorySetupProjectId === projectId && projectId !== PERSONAL_PROJECT_ID && !historyOnly && project && directoryProfile && projectContextKey && projectDirectory(activeSettings, directoryProfile, project.id) === undefined && !settingsProject && !connectOpen && !settingsOpen && !betaOpen && !newOpen && !state.projectCreation && !onboarding && !handoff && !history && !closedHistory && <ProjectDirectoryDialog key={projectContextKey} projectId={project.id} projectName={project.name} contextKey={projectContextKey} saved={async () => { setDirectorySetupProjectId(''); await rawApi.call('project.directory.prompt.dismiss', { projectId: project.id, contextKey: projectContextKey }).catch(() => {}); await refresh(); }} skip={() => { setDirectorySetupProjectId(''); void rawApi.call('project.directory.prompt.dismiss', { projectId: project.id, contextKey: projectContextKey, skip: true }).catch(() => {}); }}/>}
-    {newOpen && <NewSessionModal key={projectContextKey + personalGroup} personalGroupId={personal ? personalGroup === '*' ? undefined : personalGroup || undefined : undefined} cursorDesktopBeta={cursorDesktopBetaEnabled} directory={currentProjectDirectory || ''} auth={activeAuth} egress={activeEgress} activeTaskCount={networkActiveTasks} projectId={projectId} assignment={startingAssignment} close={() => { setNewOpen(false); setStartingAssignment(undefined); }} run={run} created={s => { setClosedHistory(undefined); setSessionId(s.id); setView('sessions'); setNewOpen(false); setStartingAssignment(undefined); void refresh(); void refreshAssignments(); }}/>}
-    {nativeProvider && projectId && <NativeSessionPicker cursorDesktopBeta={cursorDesktopBetaEnabled} directory={currentProjectDirectory || ''} key={nativeProvider} provider={nativeProvider} projectId={projectId} close={() => setNativeProvider('')} linked={sessions => { const session = sessions[0]; if (!session) return; setNativeProvider(''); setClosedHistory(undefined); if (session.binding && projects.some(item => item.id === session.binding!.project.id)) setProjectId(session.binding.project.id); setSessionId(session.id); setView('sessions'); setNotice(sessions.length > 1 ? `已导入 ${sessions.length} 条会话` : '已导入这条会话'); void refresh(); }}/>}
+    {directorySetupProjectId === projectId && projectId !== PERSONAL_PROJECT_ID && !historyOnly && project && directoryProfile && projectContextKey && projectDirectory(activeSettings, directoryProfile, project.id) === undefined && !settingsProject && !connectOpen && !settingsOpen && !betaOpen && !newOpen && !folderDialog && !folderMoveSession && !state.projectCreation && !onboarding && !handoff && !history && !closedHistory && <ProjectDirectoryDialog key={projectContextKey} projectId={project.id} projectName={project.name} contextKey={projectContextKey} saved={async () => { setDirectorySetupProjectId(''); await rawApi.call('project.directory.prompt.dismiss', { projectId: project.id, contextKey: projectContextKey }).catch(() => {}); await refresh(); }} skip={() => { setDirectorySetupProjectId(''); void rawApi.call('project.directory.prompt.dismiss', { projectId: project.id, contextKey: projectContextKey, skip: true }).catch(() => {}); }}/>}
+    {newOpen && <NewSessionModal key={projectContextKey + ':' + personalGroup + ':' + (creationFolder?.id || '')}
+      personalGroupId={projectId === PERSONAL_PROJECT_ID && personalGroup !== '*' ? personalGroup || undefined : undefined} projectFolder={creationFolder}
+      cursorDesktopBeta={cursorDesktopBetaEnabled} directory={(creationFolder ? projectFolderDirectory(folders, creationFolder.id, currentProjectDirectory).path : currentProjectDirectory) || ''}
+      auth={activeAuth} egress={activeEgress} activeTaskCount={networkActiveTasks} projectId={projectId} assignment={startingAssignment}
+      close={() => { setNewOpen(false); setNewSessionFolder(undefined); setStartingAssignment(undefined); }}
+      run={run} created={s => { setFolderSelection(undefined); setClosedHistory(undefined); setSessionId(s.id); setView('sessions'); setNewOpen(false); setNewSessionFolder(undefined); setStartingAssignment(undefined); void refresh(); void refreshAssignments(); }}/>}
+    {nativeProvider && projectId && <NativeSessionPicker cursorDesktopBeta={cursorDesktopBetaEnabled} directory={currentProjectDirectory || ''} key={nativeProvider} provider={nativeProvider} projectId={projectId} close={() => setNativeProvider('')} linked={sessions => { const session = sessions[0]; if (!session) return; setFolderSelection(undefined); setNativeProvider(''); setClosedHistory(undefined); if (session.binding && projects.some(item => item.id === session.binding!.project.id)) setProjectId(session.binding.project.id); setSessionId(session.id); setView('sessions'); setNotice(sessions.length > 1 ? `已导入 ${sessions.length} 条会话` : '已导入这条会话'); void refresh(); }}/>}
     {conclusionMatch && <ConclusionMatchModal matches={conclusionMatch.matches} close={() => setConclusionMatch(undefined)}
       skip={async () => { const pending = conclusionMatch; setConclusionMatch(undefined); await sendInput(pending.sessionId, { text: pending.text, sourceIds: pending.sourceIds, answers: {}, capabilities: pending.capabilities }); }}
       confirm={async ids => { const pending = conclusionMatch, sourceIds = [...pending.sourceIds]; for (const conclusionId of ids) { const source = await api.call<SourceFile>('session.attachConclusion', { id: pending.sessionId, conclusionId, expectedVersion: pending.matches.find(match => match.conclusion.id === conclusionId)?.conclusion.version }); sourceIds.push(source.id); } const sent = { text: pending.text, sourceIds: [...new Set(sourceIds)], answers: {}, capabilities: pending.capabilities }; editInput(pending.sessionId, sent); setConclusionMatch(undefined); await sendInput(pending.sessionId, sent); }}/>}
+    {welinkSession && <WeLinkPicker key={welinkSession.id} sessionId={welinkSession.id} sessionTitle={welinkSession.title} api={rawApi}
+      linked={linkedWeLinkSources(welinkSession, (localInputs.current[welinkSession.id] || state.inputs[welinkSession.id])?.sourceIds || [])}
+      onClose={() => setWelinkSessionId('')} onCommit={selections => attachWeLink(welinkSession.id, selections)}/>}
     {referenceSession && <Modal title="AI 参考内容" close={() => setReferenceSessionId('')}>
       <div className="modal-body">
         <p className="muted small">已带入的资料会保留在当前对话中，无需再次选择。阶段摘要和日志由后台自动维护。</p>
@@ -898,7 +1050,7 @@ function ConnectModal({ reauthenticate = false, createProject = false, inline = 
 function SettingsModal({ toolSessions, openTools, settings, providers, auth, close }: { toolSessions: AgentSession[]; openTools: (provider: Provider) => void; settings: Settings; providers: Snapshot['providers']; auth: Snapshot['auth']; close: () => void }) {
   return <Modal title="agent管理" close={close} wide><AgentSettings toolSessions={toolSessions} openTools={openTools} settings={settings} providers={providers} auth={auth} api={api}/></Modal>;
 }
-function NewSessionModal({ personalGroupId, cursorDesktopBeta = false, directory, auth, egress, activeTaskCount, projectId, assignment, close, run, created }: { personalGroupId?: string; cursorDesktopBeta?: boolean; egress?: Snapshot['egress']; activeTaskCount: number; assignment?: ProjectAssignment; directory: string; auth: Snapshot['auth']; projectId: string; close: () => void; run: Run; created: (s: AgentSession) => void }) {
+function NewSessionModal({ personalGroupId, projectFolder, cursorDesktopBeta = false, directory, auth, egress, activeTaskCount, projectId, assignment, close, run, created }: { personalGroupId?: string; projectFolder?: ProjectFolder; cursorDesktopBeta?: boolean; egress?: Snapshot['egress']; activeTaskCount: number; assignment?: ProjectAssignment; directory: string; auth: Snapshot['auth']; projectId: string; close: () => void; run: Run; created: (s: AgentSession) => void }) {
   const [permissionMode, setPermissionMode] = useState<PermissionMode>('inherit');
   const [networkRoute, setNetworkRoute] = useState<SessionNetworkRoute>(egress?.enabled ? 'management' : 'direct');
   const [includeBrief, setIncludeBrief] = useState(true);
@@ -915,7 +1067,8 @@ function NewSessionModal({ personalGroupId, cursorDesktopBeta = false, directory
     return () => { active = false; };
   }, [chosenDirectory]);
   const [selected, setSelected] = useState<Provider>('codex'), [busy, setBusy] = useState(false), [model, setModel] = useState('');
-  const [desktopSync, setDesktopSync] = useState(true);
+  const [reasoningEffort, setReasoningEffort] = useState<string>();
+  const [desktopSync, setDesktopSync] = useState(false);
   const desktopSyncSelected = selected === 'codex' && desktopSync && networkRoute === 'direct';
   const authCwd = chosenDirectory || researchCwd;
   const checked = networkCheck?.provider === selected && networkCheck.cwd === authCwd && networkCheck.networkRoute === networkRoute ? networkCheck.result : undefined;
@@ -924,18 +1077,19 @@ function NewSessionModal({ personalGroupId, cursorDesktopBeta = false, directory
   const blockedReason = newSessionBlockedReason({ projectId, networkPending, networkBusy, busy, managementRoute: networkRoute === 'management', provider: selected, cwd: authCwd, checked: checked && { provider: selected, cwd: authCwd, auth: checked.auth }, latestAuth });
   useEffect(() => { if (selected === 'cursor' && permissionMode === 'auto') setPermissionMode('inherit'); }, [selected, permissionMode]);
   useEffect(() => setModel(''), [selected, authCwd]);
-  return <Modal title="新建工作会话" close={close} wide><div className="modal-body">{assignment && <div className="callout"><div><b>开始任务：{assignment.title}</b><small>将带入任务说明和 {assignment.references.length} 条关联成果。创建后可检查输入草稿，再发送给 AI。</small></div></div>}
-    <div className="provider-picker">{(['codex', 'cursor', 'claude'] as Provider[]).map(p => <button aria-label={providerLabel(p)} disabled={networkBusy && networkPending} className={selected === p ? 'selected' : ''} key={p} onClick={() => setSelected(p)}><span className={'provider-icon ' + p}>{providerGlyph(p)}</span>{providerLabel(p)}{selected === p && <Check size={15}/>}</button>)}</div>
+  useEffect(() => setReasoningEffort(undefined), [selected, authCwd, networkRoute]);
+  return <Modal title={projectFolder ? "新建 Codex 会话" : "新建工作会话"} close={close} wide><div className="modal-body">{assignment && <div className="callout"><div><b>开始任务：{assignment.title}</b><small>将带入任务说明和 {assignment.references.length} 条关联成果。创建后可检查输入草稿，再发送给 AI。</small></div></div>}
+    {projectFolder ? <p className="muted small">文件夹 · {projectFolder.name}</p> : <div className="provider-picker">{(['codex', 'cursor', 'claude'] as Provider[]).map(p => <button aria-label={providerLabel(p)} disabled={networkBusy && networkPending} className={selected === p ? 'selected' : ''} key={p} onClick={() => setSelected(p)}><span className={'provider-icon ' + p}>{providerGlyph(p)}</span>{providerLabel(p)}{selected === p && <Check size={15}/>}</button>)}</div>}
     {selected === 'codex' && <CodexDesktopOption checked={desktopSync} networkRoute={networkRoute} changed={setDesktopSync}/>}
     <div className="new-session-grid"><div>
       {!(selected === 'cursor' && desktopSyncSelected) && <ProviderConnectionSettings key={selected + authCwd} provider={selected} auth={auth[selected]} cwd={authCwd} egress={egress} sessionRoute={networkRoute} routeChanged={route => { setNetworkRoute(route); setNetworkCheck(undefined); setModel(''); }} activeTaskCount={activeTaskCount} busyChanged={setNetworkBusy} pendingChanged={pending => { setNetworkPending(pending); if (pending) setNetworkCheck(undefined); }} showCatalog={false} checked={result => setNetworkCheck({ provider: selected, cwd: authCwd, networkRoute, result })}/>}
-      {projectId === PERSONAL_PROJECT_ID && <label className="field">本地工作目录<div className="row"><input aria-label="本地工作目录" value={localDirectory} placeholder="留空则使用独立工作目录" onChange={event => setLocalDirectory(event.target.value)}/><button className="secondary" onClick={() => void run(async () => { const value = await api.call<string>('choose.directory'); if (value) setLocalDirectory(value); })}>选择目录</button></div></label>}<p className="muted small break">工作目录：{chosenDirectory || '本次会话自动使用独立目录'}{projectId === PERSONAL_PROJECT_ID ? '。会话创建后可添加本地文件作为参考。' : '。可点击左侧项目旁的设置按钮修改代码目录。'}</p>
+      {projectId === PERSONAL_PROJECT_ID && <label className="field">本地工作目录<div className="row"><input aria-label="本地工作目录" value={localDirectory} placeholder="留空则使用独立工作目录" onChange={event => setLocalDirectory(event.target.value)}/><button className="secondary" onClick={() => void run(async () => { const value = await api.call<string>('choose.directory'); if (value) setLocalDirectory(value); })}>选择目录</button></div></label>}<p className="muted small break">工作目录：{chosenDirectory || '本次会话自动使用独立目录'}{projectId === PERSONAL_PROJECT_ID ? '。会话创建后可添加本地文件作为参考。' : projectFolder ? '。目录来自项目文件夹设置。' : '。可点击左侧项目旁的设置按钮修改代码目录。'}</p>
       {workspaceError && <div className="inline-error" role="alert">{workspaceError}</div>}
       {projectId !== PERSONAL_PROJECT_ID && <label className="check-row"><input type="checkbox" checked={includeBrief} onChange={e => setIncludeBrief(e.target.checked)}/>默认引用项目资料（已完善时）</label>}
       {selected === 'cursor' && cursorDesktopBeta && <p className="muted small">如需 Cursor 桌面版联动，请从会话区的 Cursor 接入入口选择“桌面版会话”。这里创建独立的 Cursor CLI 会话。</p>}
-    </div>{!(selected === 'cursor' && desktopSyncSelected) && <ModelPicker key={selected + authCwd + networkRoute} provider={selected} cwd={authCwd} networkRoute={networkRoute} ready={!!authCwd && !networkBusy && !networkPending && !!canUseProvider(selectedAuth)} initialCatalog={checked?.catalog} model={model} changed={setModel}/>}</div>
+    </div>{!(selected === 'cursor' && desktopSyncSelected) && <ModelPicker key={selected + authCwd + networkRoute} provider={selected} cwd={authCwd} networkRoute={networkRoute} ready={!!authCwd && !networkBusy && !networkPending && !!canUseProvider(selectedAuth)} initialCatalog={checked?.catalog} model={model} changed={setModel} reasoningEffort={reasoningEffort} reasoningEffortChanged={setReasoningEffort}/>}</div>
     {!(selected === 'cursor' && desktopSyncSelected) && <PermissionPicker key={selected + authCwd} provider={selected} cwd={authCwd} networkRoute={networkRoute} mode={permissionMode} changed={setPermissionMode}/>}
-  </div><footer>{blockedReason && <span id="new-session-blocker" className="new-session-blocker" role="status">{blockedReason}</span>}<button className="secondary" onClick={close}>取消</button><button className="primary" disabled={!!blockedReason} aria-describedby={blockedReason ? 'new-session-blocker' : undefined} onClick={() => void run(async () => { setBusy(true); try { const s = await api.call<AgentSession>(assignment ? 'assignment.start' : 'session.create', { provider: selected, cwd: authCwd, model: model || undefined, permissionMode, includeBrief, projectId, personalGroupId, networkRoute, desktopSync: desktopSyncSelected, ...(assignment ? { taskId: assignment.id, revision: assignment.revision } : {}) }); created(s); } finally { setBusy(false); } })}>创建会话</button></footer></Modal>;
+  </div><footer>{blockedReason && <span id="new-session-blocker" className="new-session-blocker" role="status">{blockedReason}</span>}<button className="secondary" onClick={close}>取消</button><button className="primary" disabled={!!blockedReason} aria-describedby={blockedReason ? 'new-session-blocker' : undefined} onClick={() => void run(async () => { setBusy(true); try { const s = await api.call<AgentSession>(assignment ? 'assignment.start' : 'session.create', { provider: selected, cwd: authCwd, model: model || undefined, reasoningEffort, permissionMode, includeBrief, projectId, personalGroupId, projectFolderId: projectFolder?.id, networkRoute, desktopSync: desktopSyncSelected, ...(assignment ? { taskId: assignment.id, revision: assignment.revision } : {}) }); created(s); } finally { setBusy(false); } })}>创建会话</button></footer></Modal>;
 }
 function AgentNotesPanel({ handoff, close }: { handoff: { id: string; text: string }; close: () => void }) {
   const key = useRef('handoff:' + handoff.id + ':' + crypto.randomUUID());
@@ -950,6 +1104,21 @@ installFontSizeShortcuts();
 createRoot(document.getElementById('root')!).render(<App/>);
 
 interface SessionHandoffOption { id: string; title: string; createdAt: string; closedAt?: string; updatedAt: string; sha256: string; text: string; error?: string }
+function linkedWeLinkSources(session: AgentSession, selectedIds: string[]) {
+  const groups = new Map<string, WeLinkLinkedSource>();
+  const selected = new Set(selectedIds);
+  for (const source of session.sources) {
+    const origin = source.welink;
+    if (!origin || !selected.has(source.id) || source.hiddenFromComposer || source.supersededBy) continue;
+    const key = weLinkConversationKey(origin.conversation);
+    const group = groups.get(key) || { conversation: origin.conversation, messages: [], files: [] };
+    if (origin.kind === 'file') group.files.push(origin.file);
+    else group.messages.push(...origin.messageIds.map(id => ({ id })));
+    groups.set(key, group);
+  }
+  return [...groups.values()];
+}
+
 function SessionHandoffPicker({ targetId, close, attached }: { targetId: string; close: () => void; attached: (source: SourceFile) => void }) {
   const [items, setItems] = useState<SessionHandoffOption[]>([]), [selectedId, setSelectedId] = useState(''), [loading, setLoading] = useState(true), [busy, setBusy] = useState(false), [error, setError] = useState('');
   const load = async () => { setLoading(true); setError(''); try { const next = await api.call<SessionHandoffOption[]>('handoff.list', { id: targetId }); setItems(next); setSelectedId(id => next.some(item => item.id === id) ? id : next[0]?.id || ''); } catch (e: any) { setError(uiErrorMessage(e)); } finally { setLoading(false); } };
@@ -963,5 +1132,5 @@ function ProjectJournalDialog({ id, close }: { id: string; close: () => void }) 
   const [error, setError] = useState(''), [loading, setLoading] = useState(false);
   const load = async () => { setLoading(true); setError(''); try { setValue(await api.call('journal.project', { id })); } catch (error: any) { setError(uiErrorMessage(error)); } finally { setLoading(false); } };
   useEffect(() => { void load(); }, [id]);
-  return <Modal title="项目会话日志" close={close} wide><div className="modal-body"><p className="muted">每个未关闭的会话保留最近 5 轮。每轮结束后后台更新；首次发送带入全量，之后只补充变化。模型可按需读取摘要副本。</p>{error && <p className="inline-error">{error} <ErrorLogLink message={error}/></p>}{value ? <Markdown text={value.text}/> : <p>正在读取…</p>}</div><footer><button className="secondary" disabled={loading} onClick={() => void load()}>刷新日志</button><button className="primary" onClick={close}>关闭</button></footer></Modal>;
+  return <Modal title="项目会话日志" close={close} wide><div className="modal-body"><p className="muted">每个未关闭的会话保留最近 5 轮。自动上下文只提供同一项目其他会话的变化；未分项目通过此处手动查看。详细摘要按需读取。</p>{error && <p className="inline-error">{error} <ErrorLogLink message={error}/></p>}{value ? <Markdown text={value.text}/> : <p>正在读取…</p>}</div><footer><button className="secondary" disabled={loading} onClick={() => void load()}>刷新日志</button><button className="primary" onClick={close}>关闭</button></footer></Modal>;
 }

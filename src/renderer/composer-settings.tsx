@@ -8,10 +8,9 @@ import { permissionEffects, permissionLabels, sessionPermissionDescription, sess
 import { CursorNativeSettingsControls } from './cursor-native-settings';
 import { uiErrorMessage } from '../shared/user-failure';
 import { PermissionSummary } from './permissions';
+import { reasoningEffortLabel as effortLabel } from '../shared/reasoning-effort';
 
 type Choice = { kind: 'model' | 'permission'; value: string };
-const effortLabels: Record<string, string> = { none: '关闭', false: '关闭', true: '开启', minimal: '最少', low: '低', medium: '中', high: '高', xhigh: '超高', max: '最大', ultra: '极高' };
-const effortLabel = (id?: string, name?: string) => id ? effortLabels[id] || name || id : '';
 function replacementEffort(session: AgentSession, model?: ModelOption) {
   if (session.provider !== 'codex' || !session.reasoningEffort || !model?.reasoningEfforts) return undefined;
   if (model.reasoningEfforts.some(item => item.id === session.reasoningEffort)) return undefined;

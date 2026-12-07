@@ -35,7 +35,7 @@ function Fixture() {
         <button onClick={() => setInbox(current => ({ ...current, enabled: false }))}>停止后台分析</button>
       </div>
     </main>
-    <ProjectInteractionPanel projectName="算法竞赛优化" active={active} select={select} close={() => select('')} inbox={inbox} call={call} reload={async () => {}} questionCount={1}
+    <ProjectInteractionPanel projectName="算法竞赛优化" active={active} select={select} close={() => select('')} recommendationsEnabled inbox={inbox} call={call} reload={async () => {}} questionCount={1}
       questions={<div style={{ padding: 20 }}><h3>寻求帮助</h3><p style={{ marginTop: 14 }}>请协助确认两组实验是否可直接比较。</p><textarea aria-label="求助草稿" placeholder="补充问题…"/></div>}
       subsessions={<p style={{ padding: 20 }}>子会话内容</p>} sideChats={<p style={{ padding: 20 }}>侧边提问内容</p>}/>
   </div>;

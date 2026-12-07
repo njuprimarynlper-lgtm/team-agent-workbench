@@ -67,6 +67,7 @@ export function userFailure(error: unknown, context: FailureContext = {}): UserF
   const prefix = context.operation ? context.operation.replace(/[。；：\s]+$/, '') + '：' : '';
   const connectingCentral = /^(?:personal:)?(?:remote\.connect|connect)$/.test(context.phase || '');
   if (legacySharedReadTimeout(message, context)) return result('OPERATION_TIMEOUT', noResponse(context), 'refresh-state');
+  if (/^(?:本机未检测到|尚未安装) Codex 桌面版(?:[。，]|$)/.test(message)) return result('CODEX_DESKTOP_NOT_FOUND', '本机未检测到 Codex 桌面版，无法使用桌面同步。请打开输入框上方的同步标签，关闭“与 Codex 桌面版同步”后重新发送。');
   if (/CLI\s*路径无效|未找到.*CLI|尚未安装.*CLI|CLI.*程序路径.*无效/i.test(message)) return result('CLI_PATH_INVALID', `找不到本机${context.provider ? ' ' + providerName(context.provider) : ' AI'} 程序。请到“agent管理”重新检测或选择程序位置。`, 'open-settings');
   if (/CLI (?:进程已退出|连接已关闭)|process.*(?:exit|terminated)|terminated unexpectedly/i.test(message)) return result('CLI_CONNECTION_CLOSED', `${providerName(context.provider)} 的本机连接已断开，暂时收不到后续回复。先查看这轮已有回复，再恢复会话连接。`, 'check-reply');
   if (/本地.*(?:无法读取|读取失败|格式损坏)|本机.*(?:资料|记录).*(?:无法读取|读取失败)/.test(message)) return result('LOCAL_DATA_UNREADABLE', '读不到这台电脑上的会话记录。请保留原文件，把日志交给维护人员排查。', 'contact-admin');

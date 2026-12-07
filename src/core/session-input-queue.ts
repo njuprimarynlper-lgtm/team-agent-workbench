@@ -7,8 +7,8 @@ interface QueueHost {
   changed(): void;
   setDraft?(id: string, value: SessionInput): void;
   blocked(session: AgentSession): boolean;
-  send(id: string, input: SessionInput, submitted: () => void): Promise<boolean>;
-  steer(id: string, turnId: string, input: SessionInput): Promise<boolean>;
+  send(id: string, input: SessionInput, submitted: () => void, item: QueuedSessionInput): Promise<boolean>;
+  steer(id: string, turnId: string, input: SessionInput, item: QueuedSessionInput): Promise<boolean>;
 }
 
 // A local, per-session FIFO. The provider remains the owner of execution context.
@@ -19,8 +19,8 @@ export class SessionInputQueue {
   private edit<T>(fn: () => Promise<T>): Promise<T> {
     const next = this.edits.catch(() => {}).then(fn); this.edits = next; return next;
   }
-  async enqueue(id: string, input: SessionInput, steerTurnId?: string) {
-    const item = await this.add(id, input, steerTurnId);
+  async enqueue(id: string, input: SessionInput, steerTurnId?: string, usageOwner?: string) {
+    const item = await this.add(id, input, steerTurnId, usageOwner);
     if (steerTurnId) {
       try { await this.steer(id, item.id, steerTurnId); }
       catch (error) {
@@ -33,7 +33,7 @@ export class SessionInputQueue {
     }
     return true;
   }
-  private add(id: string, input: SessionInput, steerTurnId?: string) {
+  private add(id: string, input: SessionInput, steerTurnId?: string, usageOwner?: string) {
     return this.edit(async () => {
       const session = this.host.session(id);
       if (session.closedAt || session.cursorNative || session.purpose !== 'work') throw new Error('此会话不能加入待发送消息');
@@ -41,7 +41,7 @@ export class SessionInputQueue {
       if (input.sourceIds.some(id => !session.sources.some(source => source.id === id))) throw new Error('引用不属于当前会话');
       if (!session.inputQueue?.items.length) session.inputQueue = { ...session.inputQueue, items: [], paused: !!session.stoppedAt || session.status === 'error' };
       const queue = session.inputQueue!;
-      const item: QueuedSessionInput = { id: randomUUID(), input: structuredClone(input), state: 'queued', steerTurnId };
+      const item: QueuedSessionInput = { id: randomUUID(), input: structuredClone(input), state: 'queued', steerTurnId, usageOwner: usageOwner || null };
       queue.items.push(item);
       try { await this.host.save(); } catch (error) { queue.items = queue.items.filter(value => value !== item); throw error; }
       this.host.changed(); return item;
@@ -184,7 +184,7 @@ export class SessionInputQueue {
       try {
         await this.host.save();
         if (session.contextCompacting) { item.state = 'queued'; delete item.steerTurnId; await this.host.save(); return true; }
-        if (!await this.host.steer(id, turnId, item.input)) throw new Error('引导未送达，消息已保留');
+        if (!await this.host.steer(id, turnId, item.input, item)) throw new Error('引导未送达，消息已保留');
         queue!.items = queue!.items.filter(value => value !== item);
         // Once accepted, never put it back and accidentally execute it twice.
         await this.host.save();
@@ -218,7 +218,7 @@ export class SessionInputQueue {
         const started = await this.host.send(id, item.input, () => {
           item.submitted = true; this.host.changed();
           void this.host.save().catch(() => {});
-        });
+        }, item);
         if (!started && !(item.submitted && (session.stoppedAt || session.closedAt))) throw new Error(session.error || '消息未能发送，请检查后继续');
         queue.items = queue.items.filter(value => value !== item);
         await this.host.save();

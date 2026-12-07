@@ -5,7 +5,7 @@ import { usePopupDismiss } from './popup-dismiss';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowLeft, Blocks, BookOpen, Check, ChevronRight, FileText, Paperclip, Plus, RefreshCw, Search, Sparkles, Wrench, X } from 'lucide-react';
 import type { AgentCapabilityCatalog, AgentCapabilityOption, AgentCapabilitySelection, AgentSession } from '../shared/types';
-import { composerTrigger, removeComposerTrigger, type ComposerTrigger } from './composer-command';
+import { composerTrigger, isCompactCommand, removeComposerTrigger, type ComposerTrigger } from './composer-command';
 import { McpPanel } from './mcp-panel';
 import { SessionMaterials } from './session-materials';
 import './composer-tools.css';
@@ -13,10 +13,10 @@ import './composer-tools.css';
 export interface ComposerToolProps {
   session: AgentSession; selected: AgentCapabilitySelection[]; change: (items: AgentCapabilitySelection[]) => void;
   text?: string; changeText?: (text: string) => void; attach?: () => void; handoff?: () => void; changed?: () => Promise<void>;
-  openSettings?: () => void;
+  openSettings?: () => void; compact?: () => void;
 }
 type Menu = 'add' | 'command' | 'skill' | 'plugin';
-export function CodexComposerTools({ session, selected, change, text = '', changeText, attach, handoff, changed, openSettings }: ComposerToolProps) {
+export function CodexComposerTools({ session, selected, change, text = '', changeText, attach, handoff, changed, openSettings, compact }: ComposerToolProps) {
   const [menu, setMenu] = useState<Menu>(), [trigger, setTrigger] = useState<ComposerTrigger>(), [query, setQuery] = useState(''), [active, setActive] = useState(0);
   const [catalog, setCatalog] = useState<AgentCapabilityCatalog>(), [loading, setLoading] = useState(false), [error, setError] = useState('');
   const [mcp, setMcp] = useState(false), [materials, setMaterials] = useState(false);
@@ -32,7 +32,8 @@ export function CodexComposerTools({ session, selected, change, text = '', chang
   // Cursor discovers Skills by starting an ACP session. Built-in commands and
   // the plus menu must stay local, including while typing /p -> /plan.
   const localCommand = session.provider === 'cursor' && menu === 'command' && (!trigger?.query || ['skills', 'mcp', 'plan', 'agent', 'ask'].some(name => name.startsWith(trigger.query)));
-  const catalogKind = !menu || menu === 'add' || localCommand ? undefined : menu === 'command' ? 'skill' : menu;
+  const compactTrigger = !!compact && trigger?.kind === 'command' && text.trim().toLowerCase() === '/' + trigger.query && 'compact'.startsWith(trigger.query);
+  const catalogKind = !menu || menu === 'add' || localCommand || compactTrigger && !!trigger?.query ? undefined : menu === 'command' ? 'skill' : menu;
   useEffect(() => {
     setError('');
     if (catalogKind) void refresh(catalogKind); else setLoading(false);
@@ -69,6 +70,7 @@ export function CodexComposerTools({ session, selected, change, text = '', chang
   const commands: { id: string; label: string; help: string; kind?: 'skill' | 'mcp' | 'plugin'; mode?: 'default' | 'plan' | 'ask'; item?: AgentCapabilityOption }[] = [
     { id: 'skills', label: 'Skills', help: '选择工作方法', kind: 'skill' as const }, { id: 'mcp', label: 'MCP', help: '查看连接与工具', kind: 'mcp' as const },
     ...(session.provider === 'codex' ? [{ id: 'plugins', label: '插件', help: '引用已安装插件', kind: 'plugin' as const }] : []),
+    ...(compactTrigger ? [{ id: 'compact', label: '压缩上下文', help: '仅在会话空闲时执行，不会重发消息' }] : []),
     ...(trigger ? [{ id: 'plan', label: 'Plan', help: '切换规划模式', mode: 'plan' as const }, { id: 'agent', label: 'Agent', help: '切换执行模式', mode: 'default' as const }, ...(session.provider === 'cursor' ? [{ id: 'ask', label: 'Ask', help: '回答问题', mode: 'ask' as const }] : [])] : []),
     ...(trigger ? (catalog?.skills || []).filter(item => item.enabled).map(item => ({ id: item.invocation, label: item.name, help: item.description, item })) : []),
   ].filter(item => item.id.toLowerCase().includes(query.toLowerCase()));
@@ -83,6 +85,7 @@ export function CodexComposerTools({ session, selected, change, text = '', chang
   const count = menu === 'add' ? additions.length : menu === 'command' ? commands.length : options.length;
   const chooseCommand = async (item: typeof commands[number]) => {
     if (item.item) { pick(item.item); return; }
+    if (item.id === 'compact') { close(); compact?.(); return; }
     if (item.mode) {
       try { await window.workbench.call('session.mode', { id: session.id, mode: item.mode === 'plan' && session.provider === 'codex' && session.mode === 'plan' ? 'default' : item.mode }); consume(); close(); }
       catch (error) { setError(uiErrorMessage(error, { domain: 'cli', operation: '切换对话模式', provider: session.provider })); }
@@ -95,6 +98,7 @@ export function CodexComposerTools({ session, selected, change, text = '', chang
       if (event.isComposing || event.keyCode === 229) return;
       if (event.key === 'Escape' && mcp) { event.preventDefault(); event.stopImmediatePropagation(); setMcp(false); close(); return; }
       // Recognized slash commands are handled locally, never sent as a model task.
+      if (event.key === 'Enter' && !event.shiftKey && compact && isCompactCommand(textarea.value)) { event.preventDefault(); event.stopImmediatePropagation(); if (!event.repeat) void chooseCommand({ id: 'compact', label: '', help: '' }); return; }
       const exact = session.provider !== 'claude' && /^\s*\/(skills|mcp|plugins|plan|agent|ask)\s*$/i.exec(textarea.value);
       if (event.key === 'Enter' && !event.shiftKey && exact && ['plan', 'agent', 'ask'].includes(exact[1].toLowerCase())) { event.preventDefault(); event.stopImmediatePropagation(); if (!event.repeat) void chooseCommand({ id: exact[1], label: '', help: '', mode: exact[1].toLowerCase() === 'plan' ? 'plan' : exact[1].toLowerCase() === 'ask' ? 'ask' : 'default' }); return; }
       if (event.key === 'Enter' && !event.shiftKey && exact) { event.preventDefault(); event.stopImmediatePropagation(); if (!event.repeat) command(exact[1].toLowerCase() === 'skills' ? 'skill' : exact[1].toLowerCase() === 'plugins' ? 'plugin' : 'mcp'); return; }

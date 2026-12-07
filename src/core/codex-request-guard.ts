@@ -8,7 +8,7 @@ import type { AgentRpc } from './rpc';
 import { guardHeaders, guardRequest, guardNetworkEnvironment, guardProbe } from './codex-guard-transport';
 import { GuardNetworkError } from './codex-guard-trust';
 import type { GuardNetworkProblem } from '../shared/guard-network';
-import { guardHash, guardHistory, redactedHistoricalSummaryItem, replaceGuardHistory, summaryRequest, type GuardHistoryLevel, type ResponseBody } from './codex-guard-history';
+import { guardHash, guardHistory, localHistoryCandidates, redactedHistoricalSummaryItem, replaceGuardHistory, summaryRequest, type GuardHistoryLevel, type ResponseBody } from './codex-guard-history';
 import { compactToolReceipts, saveCompactReceipts, type CompactWorkspace } from './codex-tool-receipts';
 
 /** Exclusive limit for every outgoing HTTP body, including summary requests. */
@@ -27,7 +27,6 @@ export interface GuardOptions { upstream: string; compression: boolean; env?: No
 export interface GuardStats { forwarded: number; summaries: number; summaryInputTokens: number; summaryOutputTokens: number; cacheHits: number; rejected: number; maxUploadBytes: number; }
 export interface GuardRequestSize { threadId: string; inputBytes: number; uploadBytes?: number; budget: number; rejected?: string; }
 export interface GuardNetworkRetry { threadId: string; attempt: number; retryLimit: number; problem: GuardNetworkProblem; }
-export type GuardUploadCheck = (request: GuardRequestSize, decodedBody: Buffer) => Promise<void> | undefined;
 
 async function readBody(source: AsyncIterable<Uint8Array>, limit: number) {
   const chunks: Buffer[] = []; let bytes = 0;
@@ -106,7 +105,7 @@ export class CodexRequestGuard {
   private queues = new Map<string, Promise<unknown>>();
   private requestObservers = new Set<(request: GuardRequestSize) => void>();
   private retryObservers = new Set<(retry: GuardNetworkRetry) => void>();
-  private uploadChecks = new Map<GuardUploadCheck, ((threadId: string) => CompactWorkspace | undefined) | undefined>();
+  private workspaces = new Set<(threadId: string) => CompactWorkspace | undefined>();
   private readonly secret: string;
   private closed = false;
   private closeJob?: Promise<void>;
@@ -140,7 +139,7 @@ export class CodexRequestGuard {
     if (this.closeJob) return this.closeJob;
     this.closed = true; for (const controller of this.controllers) controller.abort();
     for (const socket of this.sockets) socket.destroy();
-    this.cache = []; this.requestObservers.clear(); this.retryObservers.clear(); this.uploadChecks.clear();
+    this.cache = []; this.requestObservers.clear(); this.retryObservers.clear(); this.workspaces.clear();
     return this.closeJob = new Promise<void>(resolve => this.server.close(() => resolve()));
   }
   observeRequests(listener: (request: GuardRequestSize) => void) {
@@ -151,9 +150,9 @@ export class CodexRequestGuard {
     this.retryObservers.add(listener);
     return () => { this.retryObservers.delete(listener); };
   }
-  beforeUpload(check: GuardUploadCheck, workspace?: (threadId: string) => CompactWorkspace | undefined) {
-    this.uploadChecks.set(check, workspace);
-    return () => { this.uploadChecks.delete(check); };
+  registerWorkspace(lookup: (threadId: string) => CompactWorkspace | undefined) {
+    this.workspaces.add(lookup);
+    return () => { this.workspaces.delete(lookup); };
   }
   async probe() {
     if (this.closed) throw new Error('连接检测已关闭');
@@ -272,6 +271,13 @@ export class CodexRequestGuard {
     if (ready) { this.cache = this.cache.filter(entry => entry.scope !== scope); return ready; }
     let body: ResponseBody, raw: Buffer;
     try { raw = await decoded(bodyBytes, encoding); body = JSON.parse(raw.toString('utf8')); } catch { throw new Error('超限正文不是可安全处理的 JSON，原推理请求未上传'); }
+    if (!options.nativeCompact) {
+      for (const candidate of localHistoryCandidates(body)) {
+        if (signal.aborted || this.closed) throw new Error('请求已取消');
+        const encoded = await encodeGuardBody(Buffer.from(JSON.stringify(candidate)), undefined, this.options.compression, this.budget);
+        if (encoded) return encoded;
+      }
+    }
     const keyBase = { scope, config: { ...body, input: undefined }, target: target.href,
       retainedResults: options.retainedResults ? [...options.retainedResults] : undefined };
     let summariesLeft = maxSummaries, diagnostics = '', fallback: Encoded | undefined;
@@ -408,8 +414,8 @@ export class CodexRequestGuard {
     return prepared;
   }
   private compactWorkspace(threadId: string) {
-    for (const lookup of this.uploadChecks.values()) {
-      const workspace = lookup?.(threadId);
+    for (const lookup of this.workspaces) {
+      const workspace = lookup(threadId);
       if (workspace) return workspace;
     }
   }
@@ -434,23 +440,9 @@ export class CodexRequestGuard {
       try { compact ||= JSON.parse(String(req.headers['x-codex-turn-metadata'] || '{}')).request_kind === 'compaction'; } catch { /* Not native compaction metadata. */ }
       const scope = guardHash([req.headers.authorization, req.headers['chatgpt-account-id'], session || 'unknown']);
       const encoding = String(req.headers['content-encoding'] || '') || undefined;
-      let measured: GuardRequestSize | undefined;
-      if (!compact && suffix === '/responses' && typeof session === 'string') {
-        const raw = await decoded(body, encoding);
-        const lossless = await encodeGuardBody(body, encoding, this.options.compression, this.budget);
-        measured = { threadId: session, inputBytes: raw.length, uploadBytes: lossless?.bytes.length, budget: this.budget };
-        if (!lossless || lossless.bytes.length >= Math.floor(this.budget * 0.8)) {
-          for (const check of this.uploadChecks.keys()) {
-            const pause = check(measured, raw);
-            if (!pause) continue;
-            // Native compact supersedes the pending inference and closes its
-            // HTTP stream. Leave the scope lock free for maintenance.
-            await pause;
-            if (controller.signal.aborted || res.destroyed) return;
-            throw new Error('原请求已暂停，不能上传压缩前的上下文');
-          }
-        }
-      }
+      const measured: GuardRequestSize | undefined = !compact && suffix === '/responses' && typeof session === 'string'
+        ? { threadId: session, inputBytes: (await decoded(body, encoding)).length, budget: this.budget }
+        : undefined;
       await this.serial(scope, async () => {
         // Compact is initiated by the native thread so its result is persisted by
         // Codex. Its input needs the same size protection; helper summaries still
@@ -473,7 +465,7 @@ export class CodexRequestGuard {
         const upstream = await this.send(target, headers, prepared, controller.signal, req.method, 120000, typeof session === 'string' ? session : undefined);
         this.stats.forwarded++;
         if (measured && upstream.statusCode === 200)
-          for (const observe of this.requestObservers) observe(measured);
+          for (const observe of this.requestObservers) observe({ ...measured, uploadBytes: prepared.bytes.length });
         const outgoing = guardHeaders(upstream.headers);
         if (upstream.headers['content-length']) outgoing['content-length'] = upstream.headers['content-length'];
         res.writeHead(upstream.statusCode || 502, outgoing);

@@ -2,7 +2,7 @@ import type { AgentSession, Message, SourceFile } from './types';
 import { isPathReference } from './session-context';
 import { withoutLocalResultApiNotice } from './local-result-context';
 import { humanReadableWritingGuide } from './result-reading';
-import { projectJournalMigration, projectJournalPrefix, projectJournalProjectPrefix } from './project-journal';
+import { projectJournalDeltaPrefix, projectJournalMigration, projectJournalPrefix, projectJournalProjectPrefix } from './project-journal';
 
 // Frozen text is needed to recognize instructions already stored in older sessions.
 const previousWritingGuide = `可读性要求：面向没有读过原会话的项目成员，用与材料一致的语言写完整、自然的句子，中文材料默认用中文。
@@ -165,29 +165,56 @@ export function recoverSessionContext(s: AgentSession, text: string) {
 // Journal contents change every turn; recognize the fixed prelude and this
 // recipient's exact index path, never a bare heading or another session's log.
 function withoutProjectJournal(s: AgentSession, text: string) {
-  const candidates = (['首次全量', '增量更新'] as const).map(mode => {
-    const prefix = projectJournalPrefix(mode);
-    return { prefix, index: text.lastIndexOf(prefix) };
-  }).sort((a, b) => b.index - a.index);
+  const candidates = [projectJournalPrefix('首次全量'), projectJournalPrefix('增量更新'), projectJournalDeltaPrefix]
+    .map(prefix => ({ prefix, index: text.lastIndexOf(prefix) }))
+    .sort((a, b) => b.index - a.index);
   for (const { prefix, index } of candidates) {
     if (index < 0) continue;
+    const compact = prefix === projectJournalDeltaPrefix;
     const remaining = text.slice(index + prefix.length), end = remaining.indexOf('\n');
     if (end < 0) continue;
-    const normalize = (value: string) => value.replace(/\\/g, '/').replace(/\/$/, '');
-    const expected = `${normalize(s.cwd)}/.workbench/sessions/${s.id}/project-journal/index.md`;
+    const normalize = (value: string) => value.replace(/\\/g, '/');
+    const expected = `${normalize(s.cwd).replace(/\/$/, '')}/.workbench/sessions/${s.id}/project-journal/index.md`;
+    if (normalize(remaining.slice(0, end)) !== expected) continue;
     const lines = remaining.slice(end + 1).split('\n');
     const project = lines[0];
     if (project.startsWith(projectJournalProjectPrefix) && /^.*（[^（）]+）。$/.test(project)) lines.shift();
-    if (lines[0] === projectJournalMigration) lines.shift();
-    const generatedLines = lines.every(line => !line
-      || /^移除会话及其日志：[a-f0-9-]{36}$/.test(line)
-      || /^### .+ \| (codex|cursor|claude) \| [a-f0-9-]{36}$/.test(line)
-      || line.startsWith('摘要只读副本：') || line.startsWith('摘要更新：')
-      || /^- \S+ \[[^\]\r\n]+\] .+$/.test(line)
-      || line === '暂无新增记录。' || line.startsWith('淘汰旧日志条目：'));
-    if (normalize(remaining.slice(0, end)) === expected && generatedLines) return text.slice(0, index);
+    const migrated = lines[0] === projectJournalMigration;
+    if (migrated) lines.shift();
+    if (generatedJournalLines(lines, compact) || !compact && migrated && lines.every(line => !line)) return text.slice(0, index);
   }
   return text;
+}
+
+function generatedJournalLines(lines: string[], compact: boolean) {
+  const uuid = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
+  const compactSession = new RegExp(`^会话：${uuid}$`);
+  const removedSession = new RegExp(`^移除会话及其日志：${uuid}$`);
+  const fullSession = new RegExp(`^### .+ \\| (codex|cursor|claude) \\| ${uuid}$`);
+  const entry = /^- \S+ \[[^\]\r\n]+\] .+$/;
+  const expired = /^淘汰旧日志条目：[^、\r\n]+(?:、[^、\r\n]+)*$/;
+  let cursor = 0, recognized = false, startedBlocks = false;
+  while (cursor < lines.length) {
+    const heading = lines[cursor++];
+    if (!heading) continue;
+    if (!startedBlocks && removedSession.test(heading)) { recognized = true; continue; }
+    const full = fullSession.test(heading);
+    if (!full && !(compact && compactSession.test(heading))) return false;
+    startedBlocks = true;
+    if (full) {
+      if (!/^摘要只读副本：[^\r\n]+$/.test(lines[cursor] || '')) return false;
+      cursor++;
+      if (/^摘要更新：\S+$/.test(lines[cursor] || '')) cursor++;
+    }
+    const start = cursor;
+    if (lines[cursor] === '摘要已更新。' || full && lines[cursor] === '暂无新增记录。'
+      || !full && lines[cursor] === '会话信息已更新。') cursor++;
+    else while (entry.test(lines[cursor] || '')) cursor++;
+    if (cursor === start) return false;
+    if (expired.test(lines[cursor] || '')) cursor++;
+    recognized = true;
+  }
+  return recognized;
 }
 
 export function sessionMessageText(s: AgentSession, message: Message) {

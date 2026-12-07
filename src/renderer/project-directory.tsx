@@ -7,6 +7,7 @@ import type { GroupCommand } from '../shared/team-groups';
 import { ProjectBriefSettings } from './project-brief-editor';
 import { TeamGroupDialog } from './team-groups';
 import { RsiProjectSettings } from './rsi-project-settings';
+import { PROJECT_AI_RECOMMENDATIONS_ENABLED } from '../shared/rsi';
 import { SyncConflictCard } from './account-sync';
 import type { Snapshot } from '../shared/types';
 import { uiErrorMessage, userFailure } from '../shared/user-failure';
@@ -51,6 +52,9 @@ export function ProjectDirectoryForm({ projectId, projectName, contextKey, direc
 
 export function SessionDirectoryStatus({ session }: { session: AgentSession }) {
   if (!session.directoryMove) return null;
+  if (session.directoryMove.kind === 'project-folder') return <span className={session.directoryMove.error ? 'inline-error small' : 'muted small'} role="status"
+    title={`当前目录：${session.cwd}
+下次在工作台发送时使用：${session.directoryMove.to}`}>{session.directoryMove.error ? ' · 目录未切换' : ' · 下次发送切换目录'}</span>;
   return <span className={session.directoryMove.error ? 'inline-error small' : 'muted small'} role="status" title={`当前：${session.cwd}\n目标：${session.directoryMove.to}\n${session.directoryMove.error || '当前任务结束后自动切换'}\n可在“管理会话归属”中查看。`}>{session.directoryMove.error ? ' · 目录迁移待处理' : ' · 目录待切换'}</span>;
 }
 
@@ -69,7 +73,7 @@ export function ProjectSettingsDialog({ project, admin, contextKey, directory, m
     <div className="project-settings-tabs" role="tablist" aria-label="项目设置分类">
       <button role="tab" id="project-settings-project-tab" aria-selected={tab === 'project'} aria-controls="project-settings-project-panel" onClick={() => setTab('project')}>项目资料</button>
       {central && <button role="tab" id="project-settings-central-tab" aria-selected={tab === 'central'} aria-controls="project-settings-central-panel" onClick={() => setTab('central')}>中央节点</button>}
-      {!syncState?.historyOnly && <button role="tab" id="project-settings-ai-tab" aria-selected={tab === 'recommendations'} aria-controls="project-settings-ai-panel" onClick={() => { setRecommendationsOpened(true); setTab('recommendations'); }}>AI推荐</button>}
+      {PROJECT_AI_RECOMMENDATIONS_ENABLED && !syncState?.historyOnly && <button role="tab" id="project-settings-ai-tab" aria-selected={tab === 'recommendations'} aria-controls="project-settings-ai-panel" onClick={() => { setRecommendationsOpened(true); setTab('recommendations'); }}>AI推荐</button>}
       {members && <button role="tab" id="project-settings-members-tab" aria-selected={tab === 'members'} aria-controls="project-settings-members-panel" onClick={() => { setMembersOpened(true); setTab('members'); }}>成员与权限</button>}
     </div>
     <div className="project-settings-pane" id="project-settings-project-panel" role="tabpanel" aria-labelledby={members ? 'project-settings-project-tab' : undefined} hidden={tab !== 'project'}>
@@ -78,7 +82,7 @@ export function ProjectSettingsDialog({ project, admin, contextKey, directory, m
       <ProjectBriefSettings project={project} admin={admin} cancel={close} saveLabel="保存项目设置" saved={briefSaved} localSettings={<ProjectDirectoryForm projectId={project.id} projectName={project.name} contextKey={contextKey} directory={directory} saved={directorySaved} embedded/>}/>
     </div>
     {central && <div className="project-settings-pane" id="project-settings-central-panel" role="tabpanel" aria-labelledby="project-settings-central-tab" hidden={tab !== 'central'}>{central}</div>}
-    <div className="project-settings-pane" id="project-settings-ai-panel" role="tabpanel" aria-labelledby="project-settings-ai-tab" hidden={tab !== 'recommendations'}>{!syncState?.historyOnly && recommendationsOpened && <RsiProjectSettings projectId={project.id}/>}</div>
+    {PROJECT_AI_RECOMMENDATIONS_ENABLED && !syncState?.historyOnly && <div className="project-settings-pane" id="project-settings-ai-panel" role="tabpanel" aria-labelledby="project-settings-ai-tab" hidden={tab !== 'recommendations'}>{recommendationsOpened && <RsiProjectSettings projectId={project.id}/>}</div>}
     {members && <div className="project-settings-pane" id="project-settings-members-panel" role="tabpanel" aria-labelledby="project-settings-members-tab" hidden={tab !== 'members'}>
       <p className="project-members-scope">管理「{project.name}」的成员与角色。</p>
       {!members.connected && <p className="muted small">当前显示本地缓存；连接中央节点后更新成员与权限。</p>}{membersOpened && <TeamGroupDialog key={members.accessKey} embedded groupId={members.groupId} call={members.call} close={close} changed={members.changed}/>}

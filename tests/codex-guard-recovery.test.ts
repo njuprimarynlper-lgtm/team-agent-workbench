@@ -4,7 +4,6 @@ import http from 'node:http';
 import { zstdCompressSync, zstdDecompressSync } from 'node:zlib';
 import { EventEmitter } from 'node:events';
 import { AgentRuntime } from '../src/core/agents';
-import { CodexRequestGuard } from '../src/core/codex-request-guard';
 import { SessionInputQueue } from '../src/core/session-input-queue';
 import type { AgentRpc } from '../src/core/rpc';
 import type { AgentSession } from '../src/shared/types';
@@ -24,18 +23,22 @@ async function post(url: string, value: unknown, zstd = false, signal?: AbortSig
   });
 }
 
+// An indivisible output schema exercises local refusal independently of how far
+// ordinary conversation history can be shortened for delivery.
+const fixedResponseFormat = { format: { type: 'json_schema', name: 'result', schema: { type: 'string', enum: ['F'.repeat(1_000_000)] } } };
 type Scenario = 'recover' | 'mid-turn-zstd' | 'mid-turn-near-budget' | 'near-budget' | 'shrinking' | 'compact-refused' | 'retry-refused' | 'missing-input' | 'changed-input' | 'partial-tool' | 'unsupported' | 'ambiguous';
 class Native extends EventEmitter implements AgentRpc {
   calls: { method: string; params: any }[] = []; errors: unknown[] = []; records: any[] = [];
   base = ''; turns = 0; compactCount = 0; failureSeen = false; compactItemDone = false; closed = false;
+  refuseMaintenance = false;
   inference?: AbortController;
   terminal = deferred(); compactStart = deferred(); compactEnd = deferred(); firstAck = deferred(); holdAck = false;
-  // Unknown native state must stay protected; dropping it would conceal the bug.
   history: any[] = [message('developer', 'KEEP_DEVELOPER'), message('user', 'OLD_USER'),
     { type: 'reasoning', encrypted_content: 'r'.repeat(700_000), vendor_state: 'DO_NOT_DROP_UNKNOWN_STATE' }, message('assistant', 'old result')];
   constructor(private upstream: string, readonly scenario: Scenario) {
     super();
     if (scenario === 'mid-turn-zstd' || scenario === 'mid-turn-near-budget') this.history = [];
+    if (scenario === 'shrinking') this.history[2] = { type: 'reasoning', content: null, summary: [], encrypted_content: 'r'.repeat(700_000) };
   }
   event(method: string, params: any) { if (!this.closed) this.emit('message', { method, params: { threadId: 'native-guard', ...params } }); }
   async request(method: string, params: any = {}, _timeout?: number, written?: () => void): Promise<any> {
@@ -98,7 +101,9 @@ class Native extends EventEmitter implements AgentRpc {
         this.history.push({ type: 'function_call', call_id: 'cmd', name: 'exec_command', arguments: '{"cmd":"once"}' },
           { type: 'function_call_output', call_id: 'cmd', output: 'done' });
       }
-      const payload = { model: 'fixture', instructions: 'KEEP_SYSTEM',
+      const mustRefuse = !['shrinking', 'near-budget', 'mid-turn-zstd', 'mid-turn-near-budget'].includes(this.scenario)
+        && (this.turns === 1 || this.scenario === 'retry-refused');
+      const payload = { model: 'fixture', instructions: 'KEEP_SYSTEM', ...(mustRefuse ? { text: fixedResponseFormat } : {}),
         tools: [{ type: 'function', name: 'inspect', description: 'tool'.repeat(10_000), parameters: {} }], input: this.history };
       if (toolStep && this.scenario === 'mid-turn-zstd') this.history.at(-1).output += 'Z'.repeat(802_134 - Buffer.byteLength(JSON.stringify(payload)));
       if (toolStep && this.scenario === 'mid-turn-near-budget') payload.instructions += 'A'.repeat(800_000 - Buffer.byteLength(JSON.stringify(payload)));
@@ -126,11 +131,9 @@ class Native extends EventEmitter implements AgentRpc {
     if (this.closed || turn.status === 'interrupted') return;
     try {
       const response = await post(this.base + '/responses/compact', { model: 'fixture',
-        instructions: this.scenario === 'compact-refused' ? 'KEEP_COMPACT_' + 'i'.repeat(40_000) : 'KEEP_COMPACT', input: this.history });
+        instructions: 'KEEP_COMPACT', ...(this.scenario === 'compact-refused' || this.refuseMaintenance ? { text: fixedResponseFormat } : {}), input: this.history });
       if (this.closed || turn.status === 'interrupted') return;
       if (this.scenario !== 'retry-refused') this.history = response.output;
-      if (this.scenario === 'shrinking' && this.compactCount === 1)
-        this.history.push({ type: 'reasoning', encrypted_content: 'p'.repeat(540_000) });
       turn.items.push(item); this.event('item/completed', { turnId: turn.id, item }); this.compactItemDone = true;
       await this.compactEnd.promise;
       if (this.closed || turn.status === 'interrupted') return;
@@ -181,43 +184,55 @@ test('zstd tool output over 80% stays in the same turn when its wire body fits',
   assert.equal(session.contextCompacting, undefined); assert.equal(session.messages.some(m => m.role === 'system'), false);
 }));
 
-test('a single mid-turn request reaching 800k pauses before upload, compacts once, and resumes the saved input', () => fixture('mid-turn-near-budget', async ({ rpc, runtime, session, uploads, latest, done }) => {
+test('both tool steps upload in the original turn before native compaction starts at 800k', () => fixture('mid-turn-near-budget', async ({ rpc, runtime, session, uploads, latest, done }) => {
   await runtime.prompt(latest); await until(() => rpc.compactCount === 1);
-  assert.equal(uploads.filter(upload => upload.url === '/v1/responses').length, 1);
-  assert.equal(uploads[0].bytes, 799_999);
-  assert.equal(rpc.records[0].status, 'interrupted');
+  assert.deepEqual(uploads.map(upload => upload.bytes), [799_999, 800_000]);
+  assert.equal(rpc.records[0].status, 'completed');
   rpc.compactStart.resolve(); rpc.compactEnd.resolve(); await until(() => done() === 1);
   assert.equal(session.status, 'idle', session.error || 'expected automatic continuation');
-  assert.equal(rpc.turns, 2); assert.equal(rpc.compactCount, 1);
+  assert.equal(rpc.turns, 1); assert.equal(rpc.compactCount, 1);
   assert.equal(uploads.filter(upload => upload.url === '/v1/responses').length, 2);
   assert.equal(rpc.records.flatMap(turn => turn.items).filter(item => item.id === 'cmd').length, 1);
   assert.equal(session.messages.filter(item => item.role === 'user').length, 1);
 }));
 
-test('a near-budget request pauses before upload and compaction blocks the FIFO', () => fixture('near-budget', async ({ rpc, runtime, session, queue, uploads, latest, done }) => {
+test('a near-budget answer arrives before maintenance, which serializes the next queued turn', () => fixture('near-budget', async ({ rpc, runtime, session, queue, uploads, latest, done }) => {
   await runtime.prompt(latest); await until(() => rpc.compactCount === 1);
-  assert.equal(uploads.length, 0);
-  assert.equal(rpc.records[0].status, 'interrupted'); assert.equal(session.contextCompacting, true);
+  assert.equal(uploads.length, 1); assert.equal(uploads[0].url, '/v1/responses');
+  assert.equal(rpc.records[0].status, 'completed'); assert.equal(session.contextCompacting, true);
   await queue.enqueue(session.id, { text: 'NEXT', sourceIds: [], answers: {} }); await queue.pump(session.id);
   assert.equal(rpc.turns, 1); assert.equal(done(), 0);
   rpc.compactStart.resolve(); await until(() => rpc.compactItemDone); await queue.pump(session.id); assert.equal(rpc.turns, 1);
   rpc.compactEnd.resolve(); await until(() => done() === 1); await queue.pump(session.id); await until(() => done() === 2);
-  assert.equal(rpc.turns, 3); assert.equal(session.inputQueue?.items.length, 0); assert.equal(rpc.compactCount, 1);
+  assert.equal(rpc.turns, 2); assert.equal(session.inputQueue?.items.length, 0); assert.equal(rpc.compactCount, 1);
 }));
 
-test('an oversized request compacts once and its smaller continuation may upload above 80%', () => fixture('shrinking', async ({ rpc, runtime, session, latest, uploads, done }) => {
+test('an oversized history uploads after local reduction and the original turn finishes before maintenance', () => fixture('shrinking', async ({ rpc, runtime, session, latest, uploads, done }) => {
   rpc.compactStart.resolve(); rpc.compactEnd.resolve();
   await runtime.prompt(latest); await until(() => done() === 1);
   assert.equal(session.status, 'idle', session.error || 'expected automatic continuation');
-  assert.equal(rpc.compactCount, 1); assert.equal(rpc.turns, 2);
-  assert.equal(uploads.filter(upload => !upload.url.endsWith('/compact')).length, 1);
+  assert.equal(rpc.compactCount, 1); assert.equal(rpc.turns, 1);
+  assert.deepEqual(uploads.map(upload => upload.url), ['/v1/responses', '/v1/responses/compact']);
   assert.equal(session.messages.filter(m => m.role === 'user').length, 1);
 }));
 
-test('native compact supersedes the held upload even before turn/start acknowledgement; queued turn stays last', () => fixture('recover', async ({ rpc, runtime, session, queue, uploads, latest, done, events }) => {
+test('refused post-turn compaction preserves the delivered answer and permits the next prompt', () => fixture('near-budget', async ({ rpc, runtime, session, latest, uploads, done }) => {
+  rpc.refuseMaintenance = true;
+  rpc.compactStart.resolve(); rpc.compactEnd.resolve();
+  await runtime.prompt(latest); await until(() => done() === 1);
+  assert.equal(rpc.records[0].status, 'completed');
+  assert.equal(rpc.compactCount, 1);
+  assert.equal(session.status, 'idle', session.error || 'the delivered turn should finish');
+  assert.equal(uploads.length, 1);
+  await runtime.prompt('NEXT'); await until(() => done() === 2);
+  assert.equal(rpc.turns, 2); assert.equal(rpc.compactCount, 1);
+  assert.deepEqual(uploads.map(upload => upload.url), ['/v1/responses', '/v1/responses']);
+}));
+
+test('a confirmed local refusal can recover on the original thread before turn/start acknowledgement', () => fixture('recover', async ({ rpc, runtime, session, queue, uploads, latest, done, events }) => {
   rpc.holdAck = true;
-  const sending = runtime.prompt(latest); await until(() => rpc.compactCount === 1);
-  assert.equal(rpc.failureSeen, false); assert.equal(uploads.length, 0); assert.equal(done(), 0);
+  const sending = runtime.prompt(latest); await until(() => rpc.failureSeen);
+  assert.equal(rpc.compactCount, 0); assert.equal(uploads.length, 0); assert.equal(done(), 0);
   await queue.enqueue(session.id, { text: 'NEXT', sourceIds: [], answers: {} }); await queue.pump(session.id); assert.equal(rpc.turns, 1);
   rpc.terminal.resolve(); await until(() => rpc.compactCount === 1);
   await assert.rejects(runtime.prompt('DO_NOT_INTERLEAVE'), /仍在运行/);
@@ -238,40 +253,37 @@ test('native compact supersedes the held upload even before turn/start acknowled
   assert.equal(session.messages.filter(item => item.role === 'user').length, 1); assert.equal(session.turnTimings?.length, 1);
   await queue.pump(session.id); await until(() => done() === 2);
   assert.equal(rpc.turns, 3); assert.equal(session.inputQueue?.items.length, 0); assert.equal(rpc.compactCount, 1);
-  assert.equal(events.filter(e => e.reason === 'pre-upload-overflow' && e.status === 'completed').length, 1);
+  assert.equal(events.filter(e => e.reason === 'local-rejection' && e.status === 'completed').length, 1);
 }));
 
 for (const scenario of ['compact-refused', 'retry-refused', 'missing-input', 'changed-input', 'partial-tool', 'unsupported', 'ambiguous'] as const)
   test(`local refusal recovery remains bounded and preserves the pending FIFO: ${scenario}`, () => fixture(scenario, async ({ rpc, runtime, session, queue, uploads, latest, done }) => {
     await queue.enqueue(session.id, { text: 'NEXT_MUST_WAIT', sourceIds: [], answers: {} });
-    await runtime.prompt(latest); await until(() => rpc.compactCount === 1);
-    rpc.terminal.resolve(); rpc.compactStart.resolve(); rpc.compactEnd.resolve();
+    await runtime.prompt(latest); await until(() => rpc.failureSeen);
+    assert.equal(rpc.compactCount, 0); rpc.terminal.resolve(); rpc.compactStart.resolve(); rpc.compactEnd.resolve();
     await until(() => session.status === 'error'); await queue.pump(session.id);
-    assert.equal(rpc.turns, scenario === 'retry-refused' ? 2 : 1); assert(rpc.compactCount <= 1); assert.equal(done(), 1);
+    assert.equal(rpc.turns, scenario === 'retry-refused' ? 2 : 1); assert.equal(rpc.compactCount, ['missing-input', 'partial-tool'].includes(scenario) ? 0 : 1); assert.equal(done(), 1);
     assert.equal(session.messages.filter(item => item.role === 'user').length, 1);
     assert.equal(session.inputQueue?.items.length, 1); assert.equal(session.inputQueue?.paused, true);
     assert.match(session.error!, /输入已保留/);
     if (scenario === 'compact-refused') { assert.match(session.error!, /原生 compact 请求.*未上传/); assert.equal(uploads.length, 0); }
-    if (scenario === 'retry-refused') assert.match(session.error!, /compact 后请求仍无法无损压至 1 MB 以下/);
-    if (scenario === 'missing-input') assert.match(session.error!, /无法核对保留输入/);
-    if (scenario === 'partial-tool') assert.match(session.error!, /already-did-work/);
+    if (scenario === 'retry-refused') assert.match(session.error!, /重试仍被大小保护拒发/);
+    if (scenario === 'missing-input') assert.match(session.error!, /无法确认原轮次和保留输入/);
+    if (scenario === 'partial-tool') assert.match(session.error!, /工具操作|无法确认原轮次/);
     if (scenario === 'changed-input') assert.match(session.error!, /无法核对保留输入/);
     if (scenario === 'ambiguous') await assert.rejects(runtime.prompt('NO_RETRY'), /尚未确认/);
   }));
 
 for (const stop of ['cancel', 'close'] as const) test(`${stop} during recovery never resumes the input`, () => fixture('recover', async ({ rpc, runtime, session, latest }) => {
-  await runtime.prompt(latest); await until(() => rpc.compactCount === 1);
+  rpc.terminal.resolve(); await runtime.prompt(latest); await until(() => rpc.compactCount === 1);
   await runtime[stop](); rpc.compactStart.resolve(); rpc.compactEnd.resolve(); await new Promise(resolve => setTimeout(resolve, 20));
   assert.equal(rpc.turns, 1); assert.notEqual(session.status, 'running');
 }));
 
-test('a hard size refusal without a terminal event never starts compact or allows another turn', t => {
-  t.mock.method(CodexRequestGuard.prototype, 'beforeUpload', () => () => {});
-  return fixture('recover', async ({ rpc, runtime, session, latest }) => {
+test('a hard size refusal without a terminal event never starts compact or allows another turn', () => fixture('recover', async ({ rpc, runtime, session, latest }) => {
   await runtime.prompt(latest); await until(() => rpc.failureSeen);
   await until(() => session.status === 'error');
   assert.equal(rpc.compactCount, 0); assert.match(session.error!, /尚未确认本轮结束.*原生 compact 未启动/);
   await assert.rejects(runtime.prompt('DO_NOT_DUPLICATE'), /上一轮已结束/);
   assert.equal(rpc.turns, 1);
-  });
-});
+}));

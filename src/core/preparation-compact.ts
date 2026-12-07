@@ -21,8 +21,9 @@ function includesOtherSessionJournal(content: unknown, sessionId: string) {
   if (!Array.isArray(content)) return false;
   return content.some(part => {
     const text = part?.text;
-    if (typeof text !== 'string' || !text.includes('[项目会话日志 · ') || !text.includes('摘要只读副本：')) return false;
-    const ids = [...text.matchAll(/^### .+ \| (?:codex|cursor|claude) \| ([^\r\n]+)$/gm)];
+    if (typeof text !== 'string' || !text.includes('[项目会话日志 · ')
+      || !text.includes('摘要只读副本：') && !text.includes('会话：')) return false;
+    const ids = [...text.matchAll(/^(?:### .+ \| (?:codex|cursor|claude) \| |会话：)([^\r\n]+)$/gm)];
     return !ids.length || ids.some(match => match[1].trim() !== sessionId);
   });
 }

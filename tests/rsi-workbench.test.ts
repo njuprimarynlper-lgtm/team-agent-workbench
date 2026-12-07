@@ -82,7 +82,19 @@ test('other project/session histories and unknown accounts do not enter the curr
   assert(!JSON.stringify(await workbench.rsi.view(offlineProjectId)).includes('ALICE_PROJECT_A'));
   profile.projects = []; await assert.rejects(workbench.rsi.collect(offlineProjectId), /项目/);
 }));
-test('default-on shadow analysis stays asynchronous without changing the conversation or fabricating feedback', async () => fixture(async (workbench, root) => {
+test('the workbench skips automatic project recommendations even when past settings enabled them', async t => fixture(async workbench => {
+  await workbench.rsi.configureShadow(offlineProjectId, { enabled: true });
+  await workbench.rsi.pause();
+  const activate = t.mock.method(workbench.rsi, 'activate', async () => {});
+  const recover = t.mock.method(workbench.rsi, 'unappliedReferences', async () => []);
+  await workbench.setActivityProject('test-window', offlineProjectId);
+  await workbench['restoreRecommendationReferences']();
+  assert.equal(activate.mock.callCount(), 0);
+  assert.equal(recover.mock.callCount(), 0);
+  assert.equal((await workbench.rsi.settings(offlineProjectId)).config.enabled, true);
+}));
+
+test('explicitly started shadow analysis stays asynchronous without changing the conversation or fabricating feedback', async () => fixture(async (workbench, root) => {
   const session = await workbench.createSession('codex', root, offlineProjectId, 'work');
   session.resolvedModel = 'fixture-model'; // CLI has resolved the inherited default for the completed turn.
   assert.equal((await workbench.rsi.view(offlineProjectId)).config.enabled, true);

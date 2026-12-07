@@ -189,10 +189,10 @@ export function ConclusionLibrary({ project, username = '', projects = [], sessi
     const shareDisabled = disabled || uploadState.status === 'running' || uploadState.status === 'queued';
     return <>
       {!value.archived && <button className="secondary compact" disabled={disabled} onClick={() => { open(value); setEditing(true); }}>编辑</button>}
-      {project.id !== PERSONAL_PROJECT_ID && !value.archived && syncPending && <button className="secondary compact" disabled={shareDisabled} onClick={() => void publish(value)}>{uploadState.status === 'running' ? '正在同步…' : uploadState.status === 'queued' ? '等待同步' : '同步修改到团队'}</button>}
       {value.archived && (value.supersededBy ? <span className="muted small">已由新成果替代</span> : <button className="secondary compact" disabled={disabled} onClick={() => void archive(value, false)}><RotateCcw size={14}/>恢复使用</button>)}
       <button className="secondary compact danger" disabled={disabled} onClick={() => { setPendingDelete([value]); setDeleteError(''); }}><Trash2 size={14}/>删除成果</button>
       <ResultMoreMenu disabled={disabled}>
+        {project.id !== PERSONAL_PROJECT_ID && !value.archived && syncPending && <button className="secondary compact" disabled={shareDisabled} onClick={() => void publish(value)}>{uploadState.status === 'running' ? '正在同步…' : uploadState.status === 'queued' ? '等待同步' : '同步修改到团队'}</button>}
         {!value.archived && <button className="secondary compact" disabled={disabled} onClick={() => void move([value])}>更改个人目录</button>}
         {!value.archived && resultCategory(value) === 'todo' && <button className="secondary compact" disabled={disabled} onClick={() => void updateMetadata(value, value.category || 'todo', ['completed', 'cancelled'].includes(value.resultStatus || '') ? 'pending' : 'completed')}>{['completed', 'cancelled'].includes(value.resultStatus || '') ? '重新打开' : '标记完成'}</button>}
         {!value.archived && resultCategory(value) === 'project_goal' && value.resultStatus !== 'confirmed' && <button className="secondary compact" disabled={disabled} onClick={() => void updateMetadata(value, value.category || 'project_goal', 'confirmed')}>确认目标</button>}

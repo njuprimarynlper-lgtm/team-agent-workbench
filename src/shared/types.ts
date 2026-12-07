@@ -21,19 +21,19 @@ export interface ContentSeenState { files?: import('./content-files-state').Cont
 export type BetaFeature = 'sessionHandoff' | 'subsessions' | 'cursorDesktopSync';
 export interface BetaFeatureSettings { sessionHandoff?: boolean; subsessions?: boolean; cursorDesktopSync?: boolean }
 export type FollowUpMode = 'queue' | 'steer';
-export interface Settings { followUpMode?: FollowUpMode; resultDirectories?: import('./result-directories').PersonalResultDirectory[]; codexRequestGuard?: boolean; codexCaCertificate?: string; personalGroups?: import('./personal-workspace').PersonalGroup[]; betaFeatures?: Record<string, BetaFeatureSettings>; egress?: UserEgressSettings; workspaceSnapshot?: WorkspaceSnapshot; projectDirectories?: Record<string, string>; autoUploadMinutes?: number; sidebarProjectHeight?: number; sidebarPanes?: { workgroups?: number; files?: number; sessions?: number }; defaultServer?: { host: string; port: number }; trustedServerIdentities?: Record<string, string>; contentSeen?: Record<string, Record<string, number | ContentSeenState>>; contentUpdates?: ContentUpdate[]; dismissedContentUpdateIds?: string[]; contentAliases?: Record<string, string>; connections: ConnectionProfile[]; providerPaths: Record<Provider, string>; lastWorkspace: string; localWorkspace?: string; verifiedLocalWorkspace?: string }
+export interface Settings { followUpMode?: FollowUpMode; resultDirectories?: import('./result-directories').PersonalResultDirectory[]; codexRequestGuard?: boolean; codexCaCertificate?: string; personalGroups?: import('./personal-workspace').PersonalGroup[]; betaFeatures?: Record<string, BetaFeatureSettings>; egress?: UserEgressSettings; workspaceSnapshot?: WorkspaceSnapshot; projectDirectories?: Record<string, string>; projectFolders?: Record<string, import('./project-folders').ProjectFolder[]>; autoUploadMinutes?: number; sidebarProjectHeight?: number; sidebarPanes?: { workgroups?: number; files?: number; sessions?: number }; defaultServer?: { host: string; port: number }; trustedServerIdentities?: Record<string, string>; contentSeen?: Record<string, Record<string, number | ContentSeenState>>; contentUpdates?: ContentUpdate[]; dismissedContentUpdateIds?: string[]; contentAliases?: Record<string, string>; connections: ConnectionProfile[]; providerPaths: Record<Provider, string>; lastWorkspace: string; localWorkspace?: string; verifiedLocalWorkspace?: string }
 export type AgentCapabilityKind = 'skill' | 'plugin';
 export interface AgentCapabilitySelection { id: string; kind: AgentCapabilityKind; name: string }
 export interface AgentCapabilityOption extends AgentCapabilitySelection { description: string; invocation: string; path?: string; source?: string; enabled: boolean; unavailableReason?: string }
 export interface AgentCapabilityCatalog { provider: Provider; skills: AgentCapabilityOption[]; plugins: AgentCapabilityOption[]; checkedAt: string; skillError?: string; pluginError?: string }
 export interface SessionInput { editingQueueItemId?: string; nextTurnOnly?: boolean; text: string; sourceIds: string[]; answers: Record<string, string>; capabilities?: AgentCapabilitySelection[] }
-export interface QueuedSessionInput { id: string; input: SessionInput; state: 'queued' | 'sending'; submitted?: boolean; steerTurnId?: string; failure?: { message: string; uncertain?: boolean } }
+export interface QueuedSessionInput { id: string; input: SessionInput; state: 'queued' | 'sending'; submitted?: boolean; steerTurnId?: string; usageOwner?: string | null; failure?: { message: string; uncertain?: boolean } }
 export interface WorkspaceAccess { path: string; canonicalPath: string; canCreateProject: boolean; role?: import('./team-groups').GroupRole; creator?: string; groupName?: string; groupLabel?: string; accessError?: string; isEmpty?: boolean }
 export interface RemoteEntry { name: string; path: string; kind: 'directory' | 'file' | 'link'; size: number; modified: number }
 export interface FilePreview { name: string; path: string; type: 'text' | 'image' | 'binary'; content: string; truncated: boolean; size: number }
 // For referenceMode=path, sha256 is a stable path receipt, not a content hash.
 // Omitted mode keeps the existing frozen-source behavior and content verification.
-export interface SourceFile { referenceMode?: 'path'; hiddenFromComposer?: boolean; resultLink?: import('./session-results').SessionResultLink; supersededBy?: string; userAttachment?: boolean; resultUnavailable?: boolean; id: string; name: string; localPath: string; sourcePath: string; sha256: string; size: number; fetchedAt: string; contentRef?: { projectId: string; id: string; revision: number } }
+export interface SourceFile { referenceMode?: 'path'; hiddenFromComposer?: boolean; resultLink?: import('./session-results').SessionResultLink; supersededBy?: string; userAttachment?: boolean; resultUnavailable?: boolean; id: string; name: string; localPath: string; sourcePath: string; sha256: string; size: number; fetchedAt: string; contentRef?: { projectId: string; id: string; revision: number }; welink?: import('./welink').WeLinkOrigin }
 export interface SessionFile { path: string; name: string; size: number; modifiedAt: string }
 export interface MessageContext { directoryRevision?: string; questionRunId?: string; questionFill?: boolean; nativeId: string; accepted: boolean; workRecord: boolean; sourceHashes: Record<string, string>; capabilities?: AgentCapabilitySelection[]; projectJournal?: import('./project-journal').JournalReceipt }
 export interface Message { id: string; nativeItemId?: string; nativeTurnId?: string; role: 'user' | 'assistant' | 'tool' | 'system'; phase?: 'commentary' | 'final_answer'; text: string; userText?: string; context?: MessageContext; steering?: boolean; createdAt: string; kind?: 'plan' | 'planSteps'; steps?: import('./session-mode').PlanStep[]; nativeDetails?: { thinking?: unknown; allThinkingBlocks?: unknown; toolCall?: unknown; toolResults?: unknown; artifacts?: Array<{ content: string; blobId: string }>; error?: unknown } }
@@ -60,6 +60,10 @@ export interface AgentSession { traceIncomplete?: boolean;
   };
   codexRemote?: { hostId: string; hostName: string; cwd: string; nativePath: string; home: string };
   codexDesktop?: boolean;
+  codexSyncIssue?: import('./codex-sync').CodexSyncIssue;
+  codexSyncReplacementId?: string;
+  codexSyncSourceId?: string;
+  codexHistoryCheckpoint?: { threadId: string; completedTurnIds: string[] };
   codexSyncRequest?: { requestedAt: string; error?: string };
   nativeSourceId?: string;
   codexPrivateFork?: boolean;
@@ -74,9 +78,10 @@ export interface AgentSession { traceIncomplete?: boolean;
   mode?: import('./session-mode').SessionMode; proposedPlan?: import('./session-mode').ProposedPlan;
   id: string; title: string; provider: Provider; model?: string; resolvedModel?: string; reasoningEffort?: string; closedAt?: string; nativeId?: string; nativePath?: string; nativeLive?: boolean; codexStorage?: 'workbench'; codexNeedsRegistration?: boolean;
   personalGroupId?: string; relayAccount?: string;
+  projectFolderId?: string;
   projectMigration?: { at: string; fromProjectId: string };
   directoryMode?: 'project' | 'fixed';
-  directoryMove?: { id: string; from: string; to: string; error?: string; retryAt?: number };
+  directoryMove?: { id: string; from: string; to: string; kind?: 'project-folder'; error?: string; retryAt?: number };
   directoryChange?: { id: string; from: string; to: string; conflicts: string[] };
   cwd: string; purpose: 'work' | 'prepare' | 'background'; networkRoute?: SessionNetworkRoute; parentId?: string; fork?: SubsessionFork; reports?: SubsessionReport[]; createdAt: string;
   handoffState?: import('./activity-assistant').HandoffState;
@@ -99,6 +104,8 @@ export interface DraftArtifact { classificationVersion?: number; resultStatus?: 
 export type PreparationScope = 'full' | 'incremental';
 export interface PreparationSnapshot { compact?: { at: string; nativeHash?: string }; capturedAt: string; messageCount: number; totalMessageCount?: number; lastMessageId?: string; lastMessageLength?: number; conversationHash: string; scope?: PreparationScope; baseDraftId?: string; baseLastMessageId?: string; baseCapturedAt?: string }
 export interface PreparationCheckpoint { draftId: string; snapshot: PreparationSnapshot }
+export interface Draft { preparationMode?: 'side-question' }
+export interface PreparationSnapshot { baseLastMessageLength?: number }
 export interface ContentMergeSource { category?: ContributionCategory; resultStatus?: import('./result-model').ResultStatus; id: string; revision: number; title: string; author: string; updatedAt: string }
 export interface ContentMergeAnalysis { overview: string; consensus: string[]; conflicts: { topic: string; positions: { sourceIds: string[]; statement: string }[]; resolution?: string; requiresDecision: boolean }[]; evidence: { claim: string; sourceIds: string[] }[]; scope?: string; unresolved: string[] }
 export interface ContentUpdateAction { kind: 'saved_conclusion' | 'attached_session' | 'detached_session' | 'kept_conclusion' | 'deleted_conclusion' | 'acknowledged' | 'archived'; at: string; targetId?: string; targetTitle?: string; sourceRevision?: number; sourceTitle?: string; correctedFromTitle?: string }

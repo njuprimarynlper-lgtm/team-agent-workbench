@@ -89,3 +89,21 @@ test('a request arriving while its owner is disconnected is delivered after that
   await new Promise<void>(resolve => queueMicrotask(() => resolve()));
   assert.equal(next.received.filter(message => message.id !== undefined).length, 1);
 });
+
+test('workbench compact and a desktop turn cannot supersede one another in the shared backend', () => {
+  const f = fixture();
+  f.add('work', 'team_agent_workbench_session'); f.add('desktop');
+  const compact = { id: 2, method: 'thread/compact/start', params: { threadId: 'thread' } };
+  const desktopTurn = { id: 3, method: 'turn/start', params: { threadId: 'thread' } };
+  const priorEnd = { method: 'turn/completed', params: { threadId: 'thread', turn: { id: 'turn' } } };
+  f.start('desktop');
+  assert.equal(f.router.client('work', compact), true);
+  f.router.server('desktop', priorEnd);
+  assert.equal(f.router.client('work', compact), false);
+  f.router.server('work', { id: 2, result: {} });
+  f.router.server('work', priorEnd);
+  assert.equal(f.router.client('desktop', desktopTurn), true);
+  f.router.server('desktop', { method: 'turn/started', params: { threadId: 'thread', turn: { id: 'compact' } } });
+  f.router.server('desktop', { method: 'turn/completed', params: { threadId: 'thread', turn: { id: 'compact' } } });
+  assert.equal(f.router.client('desktop', desktopTurn), false);
+});

@@ -7,24 +7,28 @@ import type { AdminOperation, AdminProfile, AdminSnapshot, StorageScanRequest, S
 import { storageScanSchema } from './types';
 import { systemUsername } from '../core/account-login';
 import type { MemberDelta } from './member-protocol';
+import { installServerDependencies, offlineNeeded, offlineProbeCommand } from './offline-server';
+import { usagePeriodSchema, type MemberUsageSummary, type UsagePeriod } from '../shared/member-usage';
 
 // Only a fixed, packaged program is executed. Request data (including passwords)
 // travels over encrypted stdin and never becomes command arguments.
 export class AdminConnection {
   private client?: Client; private sudoPassword = ''; private rawReady = false;
   snapshot: AdminSnapshot = { connected: false, verified: false, busy: false };
-  constructor(private scriptPath: string, private changed: () => void) {}
+  constructor(private scriptPath: string, private changed: () => void, private offlineBundle?: string) {}
   disconnect() { this.client?.end(); this.client = undefined; this.sudoPassword = ''; this.rawReady = false; this.snapshot = { profile: this.snapshot.profile, connected: false, verified: false, busy: false }; this.changed(); }
   private async loadCode(includeWorker = true) {
     // Rebuilds can replace the packaged scripts while SSH stays connected.
     // Read the current files for each request so an update cannot reinstall a cached worker.
     const directory = path.dirname(this.scriptPath);
-    const [acl, groupCode, content, admin] = await Promise.all([
+    const [acl, groupCode, usage, content, admin] = await Promise.all([
       fs.readFile(path.join(directory, 'acl_support.py')), fs.readFile(path.join(directory, 'group_ops.py')),
+      fs.readFile(path.join(directory, 'usage.py')),
       includeWorker ? fs.readFile(path.join(directory, 'content.py')) : Promise.resolve(Buffer.alloc(0)), fs.readFile(this.scriptPath),
     ]);
-    const worker = includeWorker ? deflateSync(Buffer.concat([acl, Buffer.from('\n'), groupCode, Buffer.from('\n'), content])).toString('base64') : '';
-    return deflateSync(Buffer.concat([acl, Buffer.from('\n'), groupCode, Buffer.from('\n'), Buffer.from("CONTENT_WORKER_ZLIB_BASE64 = '" + worker + "'\n"), admin])).toString('base64');
+    const shared = Buffer.concat([acl, Buffer.from('\n'), groupCode, Buffer.from('\n'), usage, Buffer.from('\n')]);
+    const worker = includeWorker ? deflateSync(Buffer.concat([shared, content])).toString('base64') : '';
+    return deflateSync(Buffer.concat([shared, Buffer.from("CONTENT_WORKER_ZLIB_BASE64 = '" + worker + "'\n"), admin])).toString('base64');
   }
   async connect(profile: AdminProfile, password: string, sudoPassword: string, trust: (key: string) => Promise<boolean>, login = profile.username): Promise<AdminProfile> {
     this.disconnect();
@@ -51,10 +55,11 @@ export class AdminConnection {
       this.snapshot.profile = { ...profile, fingerprint }; this.rawReady = true;
       // id -u is fixed and runs under the authenticated SSH account.
       const uid = await this.simple('id -u');
-      const probe = await this.execute({ op: 'probe' }, uid.trim() !== '0');
+      this.useSudo = uid.trim() !== '0';
+      if (!profile.teamId && this.offlineBundle) await this.prepareOfflineDependencies(client, this.offlineBundle);
+      const probe = await this.execute({ op: 'probe' }, this.useSudo);
       if (!probe.administrator) throw new Error('服务器未验证管理员权限');
       this.snapshot = { ...this.snapshot, connected: true, verified: true, role: 'administrator', actor: probe.actor, missingCommands: probe.missingCommands, setupIssues: probe.setupIssues, setupNotes: probe.setupNotes, aclBackend: probe.aclBackend, serviceManager: probe.serviceManager };
-      this.useSudo = uid.trim() !== '0';
       this.snapshot.state = await this.execute({ op: 'status' }, this.useSudo);
       if (profile.teamId && profile.teamId !== this.snapshot.state?.teamId) throw new Error('[MEMBER_TEAM] 团队身份已变化，请核对中央节点');
       if (this.snapshot.state?.teamId) this.snapshot.profile!.teamId = this.snapshot.state.teamId;
@@ -69,6 +74,21 @@ export class AdminConnection {
     }
   }
   private useSudo = true;
+  private async prepareOfflineDependencies(client: Client, bundle: string) {
+    const script = await fs.readFile(path.join(bundle, 'install-offline-linux.sh'), 'utf8').catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+      return undefined;
+    });
+    if (!script) return;
+    if (this.client !== client) throw new Error('服务器连接已改变，请重新连接');
+    const installer = script.replace(/\r\n/g, '\n');
+    const probe = await this.simple(offlineProbeCommand(installer));
+    if (!probe.split(/\r?\n/).includes(offlineNeeded)) return;
+    if (this.client !== client) throw new Error('服务器连接已改变，请重新连接');
+    this.snapshot.preparingEnvironment = true; this.changed();
+    try { await installServerDependencies(client, bundle, installer, this.useSudo ? this.sudoPassword : undefined); }
+    finally { this.snapshot.preparingEnvironment = false; this.changed(); }
+  }
   private simple(command: string) {
     return new Promise<string>((resolve, reject) => {
       let channel: ClientChannel | undefined;
@@ -84,7 +104,7 @@ export class AdminConnection {
   private async execute(payload: object, useSudo: boolean, signal?: AbortSignal, timeoutMs = 90000): Promise<any> {
     if (!this.rawReady || !this.client) return Promise.reject(new Error('请先连接服务器'));
     if (signal?.aborted) return Promise.reject(new Error('已取消空间统计'));
-    const client = this.client, code = await this.loadCode(!('op' in payload) || payload.op !== 'members_sync');
+    const client = this.client, code = await this.loadCode(!('op' in payload) || !['members_sync', 'usage_summary'].includes(String(payload.op)));
     if (!this.rawReady || this.client !== client) throw new Error('服务器连接已改变，请重新连接');
     if (signal?.aborted) throw new Error('已取消空间统计');
     // Only a small fixed loader goes in the SSH exec request. The packaged
@@ -166,6 +186,11 @@ export class AdminConnection {
     if (!this.snapshot.verified || this.snapshot.role !== 'administrator') throw new Error('只有总管理员可以查看共享空间统计');
     if (!this.snapshot.state?.initialized) throw new Error('请先初始化团队空间');
     return await this.execute({ op: 'storage_usage', ...request }, this.useSudo, signal, 5 * 60 * 1000) as StorageUsageReport;
+  }
+  async memberUsage(period: UsagePeriod): Promise<MemberUsageSummary> {
+    if (!this.snapshot.verified || this.snapshot.role !== 'administrator') throw new Error('只有总管理员可以查看使用统计');
+    if (!this.snapshot.state?.initialized) throw new Error('请先初始化团队空间');
+    return this.execute({ op: 'usage_summary', period: usagePeriodSchema.parse(period) }, this.useSudo);
   }
   async projectCatalog() {
     if (!this.snapshot.verified || this.snapshot.role !== 'administrator') throw new Error('只有总管理员可以清理项目');

@@ -5,11 +5,16 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import { randomUUID } from 'node:crypto';
 import { LocalAdminConnection } from '../src/admin/local-connection';
 import { LocalFileConnection } from '../src/core/local-files';
 import { memberProfile } from './fixtures/member-profile';
 import { readRegistry, diskPath, writeRegistry, passwordHash, registryLock } from '../src/core/local-space';
 import { Workbench } from '../src/core/workbench';
+import { usageDay } from '../src/shared/member-usage';
+import { PERSONAL_PROJECT_ID } from '../src/shared/personal-workspace';
+// @ts-expect-error Shared fixture.
+import { authLauncher } from './fixtures/auth-launcher.mjs';
 
 test('parallel local project writes reserve one lock and tolerate repeated release and reacquisition', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'wb-registry-lock-'));
@@ -49,6 +54,197 @@ async function setup() {
   const clean = async () => { admin.disconnect(); if (!base.startsWith(path.join(os.tmpdir(), 'workbench-local-'))) throw new Error('unsafe cleanup'); await fs.rm(base, { recursive: true, force: true, maxRetries: 4 }); };
   return { base, root, admin, profile, config, connect, clean };
 }
+
+test('usage totals deduplicate accounts across devices, ignore stale reports, and count steering separately', async () => {
+  const x = await setup();
+  try {
+    const alice = await x.connect('alice'), bob = await x.connect('bob');
+    await alice.changePassword('member-test-password', 'alice-usage-password');
+    await bob.changePassword('member-test-password', 'bob-usage-password');
+    const day = usageDay(), firstDevice = randomUUID(), secondDevice = randomUUID();
+    const report = (deviceId: string, tasks: number, steers: number) => ({ deviceId, days: [{ day, tasks, steers }] });
+    await alice.submitUsage(report(firstDevice, 2, 1));
+    await alice.submitUsage(report(firstDevice, 2, 1));
+    await alice.submitUsage(report(secondDevice, 3, 0));
+    await alice.submitUsage(report(firstDevice, 1, 0));
+    await bob.submitUsage(report(firstDevice, 0, 1));
+    const summary = await x.admin.memberUsage('today');
+    assert.equal(summary.dailyActive, 2);
+    assert.equal(summary.weeklyActive, 2);
+    assert.equal(summary.totalTasks, 5);
+    assert.deepEqual(summary.members.map(row => [row.username, row.tasks, row.steers]), [['alice', 5, 1], ['bob', 0, 1], ['carol', 0, 0]]);
+    alice.disconnect();
+    await assert.rejects(alice.submitUsage(report(firstDevice, 5, 1)), /请先连接/);
+  } finally { await x.clean(); }
+});
+
+test('a workbench task sent offline appears in central statistics after reconnecting', async () => {
+  const x = await setup(), wb = new Workbench(path.join(x.base, 'user-usage'), () => {}, () => {});
+  try {
+    const member = await x.connect('alice'), password = 'alice-workbench-password';
+    await member.changePassword('member-test-password', password);
+    const fixture = await authLauncher(path.join(x.base, 'cli'), { status: 'ready', turn: 'success' });
+    await wb.store.init();
+    await wb.configureWorkspace(x.config('alice'), password, x.base, async () => false);
+    wb.store.settings.providerPaths.codex = fixture.launcher;
+    const project = await syncedProject(wb, '使用统计测试');
+    const session = await wb.createSession('codex', x.base, project.id);
+    wb.remote.disconnect();
+    assert.ok(await wb.send(session.id, '在离线时发送的任务'));
+    assert.equal((await x.admin.memberUsage('today')).totalTasks, 0);
+
+    await wb.configureWorkspace(x.config('alice'), password, x.base, async () => false);
+    const deadline = Date.now() + 5000;
+    for (;;) {
+      const summary = await x.admin.memberUsage('today');
+      if (summary.totalTasks) {
+        assert.equal(summary.totalTasks, 1);
+        assert.equal(summary.dailyActive, 1);
+        assert.equal(summary.members.find(row => row.username === 'alice')?.tasks, 1);
+        break;
+      }
+      assert.ok(Date.now() < deadline, 'usage was not uploaded after reconnection');
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+  } finally { await wb.close(); await x.clean(); }
+});
+
+function personalUsageWorkbench(root: string) {
+  return new Workbench(path.join(root, 'personal-usage'), () => {}, () => {}, undefined, undefined, undefined, undefined, undefined, true);
+}
+
+async function waitForUsage(admin: LocalAdminConnection, total: number) {
+  const deadline = Date.now() + 8_000;
+  while (Date.now() < deadline) {
+    const summary = await admin.memberUsage('today');
+    if (summary.totalTasks >= total) return summary;
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  assert.fail('使用统计未在测试期限内补报');
+}
+
+test('personal and team projects contribute to the same verified member usage', async () => {
+  const x = await setup();
+  const team = new Workbench(path.join(x.base, 'team-usage'), () => {}, () => {});
+  const personal = personalUsageWorkbench(x.base);
+  try {
+    const member = await x.connect('alice');
+    const password = 'alice-combined-usage-password';
+    await member.changePassword('member-test-password', password);
+    const cli = await authLauncher(path.join(x.base, 'combined-usage-cli'), { status: 'ready', turn: 'success' });
+    await personal.store.init();
+    await personal.restoreLocalWorkspace();
+    personal.store.settings.providerPaths.codex = cli.launcher;
+    await team.store.init();
+    team.includePersonalUsage(personal);
+    await team.configureWorkspace(x.config('alice'), password, x.base, async () => false);
+    team.store.settings.providerPaths.codex = cli.launcher;
+    const owner = team.memberUsageOwner();
+    assert.ok(owner);
+
+    for (const name of ['用量项目一', '用量项目二']) {
+      const project = await syncedProject(team, name);
+      const session = await team.createSession('codex', x.base, project.id);
+      assert.ok(await team.send(session.id, '发送团队任务'));
+    }
+    const session = await personal.createSession('codex', x.base, PERSONAL_PROJECT_ID);
+    assert.ok(await personal.withUsageAccount(owner, () => personal.send(session.id, '发送未分项目的任务')));
+
+    team.remote.disconnect();
+    await team.configureWorkspace(x.config('alice'), password, x.base, async () => false);
+    const summary = await waitForUsage(x.admin, 3);
+    assert.equal(summary.totalTasks, 3);
+    assert.equal(summary.dailyActive, 1);
+    assert.deepEqual(summary.members.map(({ username, tasks }) => [username, tasks]), [['alice', 3], ['bob', 0], ['carol', 0]]);
+  } finally { await personal.close(); await team.close(); await x.clean(); }
+});
+
+test('offline personal queue keeps its submitting account across restart and another window', async () => {
+  const x = await setup();
+  const alice = new Workbench(path.join(x.base, 'alice-usage'), () => {}, () => {});
+  const bob = new Workbench(path.join(x.base, 'bob-usage'), () => {}, () => {});
+  let personal = personalUsageWorkbench(x.base);
+  try {
+    const alicePassword = 'alice-offline-usage-password', bobPassword = 'bob-offline-usage-password';
+    await (await x.connect('alice')).changePassword('member-test-password', alicePassword);
+    await (await x.connect('bob')).changePassword('member-test-password', bobPassword);
+    const cli = await authLauncher(path.join(x.base, 'offline-usage-cli'), { status: 'ready', turn: 'success' });
+    await alice.store.init();
+    await bob.store.init();
+    await personal.store.init();
+    await personal.restoreLocalWorkspace();
+    personal.store.settings.providerPaths.codex = cli.launcher;
+    await alice.configureWorkspace(x.config('alice'), alicePassword, x.base, async () => false);
+    const aliceOwner = alice.memberUsageOwner();
+    assert.ok(aliceOwner);
+    alice.remote.disconnect();
+    assert.equal(alice.memberUsageOwner(), aliceOwner);
+    const queuedSession = await personal.createSession('codex', x.base, PERSONAL_PROJECT_ID);
+    const input = { text: '离线时排队的任务', sourceIds: [], answers: {} };
+    assert.ok(await personal.withUsageAccount(aliceOwner, () => personal.enqueueInput(queuedSession.id, input)));
+    await personal.close();
+
+    personal = personalUsageWorkbench(x.base);
+    await personal.store.init();
+    await personal.restoreLocalWorkspace();
+    personal.store.settings.providerPaths.codex = cli.launcher;
+    bob.includePersonalUsage(personal);
+    await bob.configureWorkspace(x.config('bob'), bobPassword, x.base, async () => false);
+    const bobOwner = bob.memberUsageOwner();
+    assert.ok(bobOwner && bobOwner !== aliceOwner);
+    assert.equal(personal.session(queuedSession.id).inputQueue?.paused, true);
+    await personal.withUsageAccount(bobOwner, async () => {
+      await personal.inputQueue.pause(queuedSession.id, false);
+      await personal.inputQueue.pump(queuedSession.id);
+    });
+    assert.equal(personal.session(queuedSession.id).inputQueue?.items.length, 0);
+    const bobSession = await personal.createSession('codex', x.base, PERSONAL_PROJECT_ID);
+    assert.ok(await personal.withUsageAccount(bobOwner, () => personal.send(bobSession.id, '另一账号提交的任务')));
+
+    bob.remote.disconnect();
+    await bob.configureWorkspace(x.config('bob'), bobPassword, x.base, async () => false);
+    const before = await waitForUsage(x.admin, 1);
+    assert.equal(before.totalTasks, 1);
+    assert.deepEqual(before.members.map(({ username, tasks }) => [username, tasks]), [['alice', 0], ['bob', 1], ['carol', 0]]);
+    alice.includePersonalUsage(personal);
+    await alice.configureWorkspace(x.config('alice'), alicePassword, x.base, async () => false);
+    const after = await waitForUsage(x.admin, 2);
+    assert.equal(after.totalTasks, 2);
+    assert.deepEqual(after.members.map(({ username, tasks }) => [username, tasks]), [['alice', 1], ['bob', 1], ['carol', 0]]);
+  } finally { await personal.close(); await bob.close(); await alice.close(); await x.clean(); }
+});
+
+test('personal tasks without a known account are adopted once at the first verified login', async () => {
+  const x = await setup();
+  const team = new Workbench(path.join(x.base, 'adopt-usage'), () => {}, () => {});
+  const personal = personalUsageWorkbench(x.base);
+  try {
+    const password = 'alice-adopt-usage-password';
+    await (await x.connect('alice')).changePassword('member-test-password', password);
+    const cli = await authLauncher(path.join(x.base, 'adopt-usage-cli'), { status: 'ready', turn: 'success' });
+    await team.store.init();
+    await personal.store.init();
+    await personal.restoreLocalWorkspace();
+    personal.store.settings.providerPaths.codex = cli.launcher;
+    const session = await personal.createSession('codex', x.base, PERSONAL_PROJECT_ID);
+    assert.equal(team.memberUsageOwner(), undefined);
+    assert.ok(await personal.withUsageAccount(undefined, () => personal.send(session.id, '未登录时提交的本机任务')));
+    assert.equal((await x.admin.memberUsage('today')).totalTasks, 0);
+
+    team.includePersonalUsage(personal);
+    await team.configureWorkspace(x.config('alice'), password, x.base, async () => false);
+    assert.equal((await waitForUsage(x.admin, 1)).members.find(row => row.username === 'alice')?.tasks, 1);
+    assert.ok(await personal.withUsageAccount(team.memberUsageOwner(), async () => {
+      const next = await personal.createSession('codex', x.base, PERSONAL_PROJECT_ID);
+      return personal.send(next.id, '登录后提交的本机任务');
+    }));
+    team.remote.disconnect();
+    await team.configureWorkspace(x.config('alice'), password, x.base, async () => false);
+    const summary = await waitForUsage(x.admin, 2);
+    assert.equal(summary.totalTasks, 2);
+    assert.equal(summary.members.find(row => row.username === 'alice')?.tasks, 2);
+  } finally { await personal.close(); await team.close(); await x.clean(); }
+});
 
 test('group member changes preserve other groups and roles even from a stale admin connection', async () => {
   const x = await setup();

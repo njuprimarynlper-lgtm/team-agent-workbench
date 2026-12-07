@@ -49,9 +49,7 @@ class Native extends EventEmitter implements AgentRpc {
       return { turn: { id } };
     }
     if (method === 'thread/compact/start') {
-      const original = this.records.at(-1);
-      original.status = 'interrupted';
-      this.event('turn/completed', { turn: original });
+      assert.equal(this.records.at(-1)?.status, 'completed', 'maintenance must follow the user turn');
       void this.compact().catch(error => this.errors.push(error)); return {};
     }
     if (method === 'thread/read') return { thread: { id: 'native-a', status: { type: 'idle' }, turns: this.records } };
@@ -69,6 +67,7 @@ class Native extends EventEmitter implements AgentRpc {
     }
     this.history.push(message('assistant', 'final answer'));
     this.event('item/completed', { turnId: id, item: { id: 'answer-' + id, type: 'agentMessage', phase: 'final_answer', text: 'final answer' } });
+    this.records.find(turn => turn.id === id).status = 'completed';
     this.event('turn/completed', { turn: { id, status: 'completed' } });
     this.event('turn/completed', { turn: { id, status: 'completed' } }); // delayed duplicate from original turn
   }
@@ -114,7 +113,10 @@ test('oversized native history is repaired, compacted once between turns, then r
     assert.deepEqual(rpc.errors, []); assert.equal(session.status, 'running'); assert.equal(done, 0);
     await queue.enqueue(session.id, { text: 'NEXT_TURN', sourceIds: [], capabilities: [], answers: {} });
     await queue.pump(session.id); assert.equal(rpc.turns, 1, 'RPC acknowledgement does not release the queue');
-    assert.equal(session.messages.filter(item => item.role === 'assistant').length, 0);
+    const answers = session.messages.filter(item => item.role === 'assistant');
+    assert.deepEqual(answers.map(item => item.text), ['final answer']);
+    assert.equal(uploads.length, 1, 'the original answer used one model request before maintenance');
+    assert.equal(uploads[0].value.instructions, 'KEEP_SYSTEM');
     assert.equal(session.messages.filter(item => item.role === 'tool').length, 0);
     rpc.releaseCompact.resolve();
     await until(() => rpc.compactItemDone || rpc.errors.length > 0);

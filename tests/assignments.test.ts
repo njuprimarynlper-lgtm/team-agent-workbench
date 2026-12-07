@@ -53,8 +53,9 @@ test('assignments enforce live roles, preserve snapshots, and start a reusable p
     await assert.rejects(alice.startAssignment(project.id, task.id, 1, 'codex', root), /负责人/);
     await alice.editSharedContent(project.id, { id: content.id, revision: 1, action: 'delete', curate: true, merge: [] });
     assert.equal((await bob.remote.assignmentList(bobBinding))[0].references[0].content, content.description);
-    const [session, duplicate] = await Promise.all([bob.startAssignment(project.id, task.id, 1, 'codex', root), bob.startAssignment(project.id, task.id, 1, 'codex', root)]);
+    const [session, duplicate] = await Promise.all([bob.startAssignment(project.id, task.id, 1, 'codex', root, undefined, 'inherit', true, undefined, false, 'high'), bob.startAssignment(project.id, task.id, 1, 'codex', root)]);
     assert.equal(session.id, duplicate.id); assert.equal(bob.store.sessions.length, 1);
+    assert.equal(session.reasoningEffort, 'high', 'starting an assignment preserves the creation-time reasoning choice');
     assert.equal((await bob.startAssignment(project.id, task.id, 1, 'codex', root)).id, session.id);
     assert.equal(session.assignment?.sourceIds.length, 2); assert.equal(session.messages.length, 0, 'no model request on start');
     assert.match(bob.store.inputs[session.id].text, /扫描件失败/); assert.equal(bob.conclusions(project.id).length, 1);

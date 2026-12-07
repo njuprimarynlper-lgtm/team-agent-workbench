@@ -11,6 +11,7 @@ import { newAccountPasswordSchema } from '../shared/accounts';
 import { clientWindowTitle } from '../shared/client-version';
 import { preparationCategoriesSchema } from '../shared/result-rules';
 import { resultStatusSchema } from '../shared/result-model';
+import { PROJECT_AI_RECOMMENDATIONS_ENABLED } from '../shared/rsi';
 import { ownDataDirectory } from '../shared/single-instance';
 import { runtimeAssets } from '../shared/runtime-assets';
 import { draftDeleteIdsSchema } from '../shared/draft-delete';
@@ -31,6 +32,10 @@ import { resultDirectoryCommandSchema, resultDirectoryMoveSchema, resultFolderId
 import { serverIdentityKey } from '../shared/server-identity';
 import { Workbench } from '../core/workbench';
 import { traceEvidenceSchema } from '../shared/trace-analysis';
+import { getWeLinkGroupSpace, handleWeLinkAction } from './welink-actions';
+import { WeLinkAuthActions } from './welink-auth-actions';
+import { weLinkAttachSchema } from '../shared/welink';
+import { previewWeLinkReferences } from '../core/welink-references';
 import { CodexDesktopService } from '../core/codex-desktop-service';
 import { mcpServerInputSchema } from '../core/codex-mcp';
 import { SharedFiles } from '../core/shared-files';
@@ -45,6 +50,7 @@ import { historyMarkdown, packageDraft, freezeFile, hashFile } from '../core/art
 import { safeFilename } from '../core/paths';
 import type { WorkbenchEvent, Snapshot } from '../shared/types';
 import { projectBriefSchema } from '../shared/project-brief';
+import { projectFolderIdSchema, projectFolderInputSchema } from '../shared/project-folders';
 import { projectOrganizationSchema } from '../shared/project-organization';
 import { assignmentAllFiles, assignmentCreateSchema, assignmentStatusSchema } from '../shared/assignments';
 import { checkedSessionFile, listSessionFiles, previewSessionFile, previewSessionSource } from '../core/session-files';
@@ -65,6 +71,7 @@ async function saveFrozenAttachment(owner: BrowserWindow, file: { name: string; 
   return true;
 }
 const windows = new Set<BrowserWindow>(), contexts = new Map<BrowserWindow, WindowContext>(), activeSlots = new Set<number>(), closingWindows = new Set<BrowserWindow>();
+const weLinkAuth = new WeLinkAuthActions();
 function liveConnectionContexts() { return [...contexts.entries()].filter(([window, context]) => !switchingWindows.has(window) && !closingWindows.has(window) && context.workbench.remote.connected).map(([, context]) => context); }
 function broadcastConnections() { for (const window of windows) if (!window.isDestroyed()) window.webContents.send('workbench:event', { type: 'state' }); }
 const taskbarSeen = new WeakMap<BrowserWindow, TaskbarAttention>();
@@ -125,7 +132,7 @@ function actionContext(action: string, raw: any, owner: BrowserWindow, preferPer
 async function alignPersonalRelay(team: DataContext, action: string, raw: any) {
   if (action.startsWith('toolbox.trace.')) return;
   // Importing history must not inherit, validate, or switch the model's relay.
-  if (!personalContext || action === 'settings.agent.save' || isNativeSessionRecordAction(action) || action === 'session.codexDesktop.disable' || action === 'session.codexDesktop.cancel') return;
+  if (!personalContext || action.startsWith('welink.') || action === 'settings.agent.save' || isNativeSessionRecordAction(action) || action === 'session.codexDesktop.disable' || action === 'session.codexDesktop.cancel') return;
   const local = personalContext.workbench;
   if (!local.store.settings.egress && team.workbench.store.settings.egress) {
     const settings = structuredClone(team.workbench.store.settings.egress), accessCode = await readProtected(team.egressSecretFile);
@@ -151,6 +158,7 @@ const sessionInput = z.object({ id });
 const capability = z.object({ id: z.string().min(1).max(500), kind: z.enum(['skill', 'plugin']), name: z.string().min(1).max(200) });
 async function chooseFiles(owner: BrowserWindow) { return (await dialog.showOpenDialog(owner, { title: '选择要共享的文件', properties: ['openFile', 'multiSelections'] })).filePaths; }
 async function dispatch(action: string, raw: unknown, owner: BrowserWindow, preferPersonal = false): Promise<unknown> {
+  if (!PROJECT_AI_RECOMMENDATIONS_ENABLED && action.startsWith('rsi.')) throw new Error('此操作暂不可用');
   const active = contexts.get(owner);
   const context = actionContext(action, raw, owner, preferPersonal); if (!context) throw new Error('当前窗口的独立工作台尚未就绪');
   const { workbench, egress, broadcast, notice } = context;
@@ -193,6 +201,32 @@ async function dispatch(action: string, raw: unknown, owner: BrowserWindow, pref
       await fs.writeFile(filePath, content, 'utf8');
       return true;
     }
+    case 'welink.searchConversations':
+    case 'welink.listMessages':
+    case 'welink.getGroupSpace':
+    case 'welink.verifyGroupSpace':
+    case 'welink.bindGroupSpace':
+    case 'welink.listOnebox':
+      return handleWeLinkAction(action, raw, workbench);
+    case 'welink.attach': {
+      const { id, sources } = weLinkAttachSchema.parse(raw);
+      return workbench.attachWeLink(id, sources, async groupId => (await getWeLinkGroupSpace(workbench, groupId))?.spaceId);
+    }
+    case 'welink.preview': {
+      const { id: sessionId, sourceIds } = z.object({ id, sourceIds: z.array(z.uuid()).min(1) }).parse(raw);
+      const available = new Map(workbench.welinkSession(sessionId).sources.map(source => [source.id, source]));
+      const selected = [...new Set(sourceIds)].map(sourceId => {
+        const source = available.get(sourceId);
+        if (!source?.welink) throw new Error('WeLink 资料不属于当前会话，或已移除');
+        return source;
+      });
+      return previewWeLinkReferences(selected);
+    }
+    case 'welink.detach': {
+      const params = z.object({ id, sourceId: z.uuid() }).parse(raw);
+      workbench.welinkSession(params.id);
+      return workbench.detachPendingSource(params.id, params.sourceId, true);
+    }
     case 'workspace.select': {
       const p = z.object({ personal: z.boolean(), projectId: z.string().optional() }).parse(raw);
       return routeAccount(async () => {
@@ -209,7 +243,7 @@ async function dispatch(action: string, raw: unknown, owner: BrowserWindow, pref
     case 'local.group.delete': return workbench.dissolvePersonalGroup(z.object({ id }).parse(raw).id);
     case 'local.session.group': { const p = z.object({ id, groupId: id.optional() }).parse(raw); return workbench.assignPersonalGroup(p.id, p.groupId); }
     case 'local.move': {
-      const p = z.object({ projectId: z.string().min(1), sessionId: id.optional(), groupId: id.optional() }).parse(raw);
+      const p = z.object({ projectId: z.string().min(1), sessionId: id.optional(), groupId: id.optional(), folderId: projectFolderIdSchema.optional() }).parse(raw);
       const local = personalContext!.workbench;
       const source = p.groupId || local.store.sessions.some(session => session.id === p.sessionId) ? local : workbench;
       return source === local && !local.projectSync.projects().some(project => project.id === p.projectId)
@@ -277,7 +311,7 @@ async function dispatch(action: string, raw: unknown, owner: BrowserWindow, pref
     case 'settings.save': {
       const next: import('../shared/types').Settings = settingsSchema.parse(raw);
       // Settings forms must not overwrite newer local inbox/alias changes with a stale snapshot.
-      for (const key of ['contentSeen', 'contentUpdates', 'contentAliases', 'dismissedContentUpdateIds', 'egress', 'projectDirectories', 'betaFeatures', 'personalGroups'] as const) Object.assign(next, { [key]: workbench.store.settings[key] });
+      for (const key of ['contentSeen', 'contentUpdates', 'contentAliases', 'dismissedContentUpdateIds', 'egress', 'projectDirectories', 'projectFolders', 'betaFeatures', 'personalGroups'] as const) Object.assign(next, { [key]: workbench.store.settings[key] });
       for (const p of ['codex', 'cursor', 'claude'] as const) if (next.providerPaths[p] !== workbench.store.settings.providerPaths[p]) workbench.accounts.invalidate(p);
       next.verifiedLocalWorkspace = workbench.store.settings.verifiedLocalWorkspace; next.workspaceSnapshot = workbench.store.settings.workspaceSnapshot; workbench.store.settings = next; await workbench.store.save(); broadcast(); return true;
     }
@@ -302,6 +336,11 @@ async function dispatch(action: string, raw: unknown, owner: BrowserWindow, pref
     case 'workspace.research': return workbench.researchWorkspace();
     case 'project.directory.save': { const p = z.object({ projectId: z.string().min(1), directory: z.string().max(32768), contextKey: z.string().max(4096) }).parse(raw); return workbench.saveProjectDirectory(p.projectId, p.directory, p.contextKey); }
     case 'project.directory.impact': return workbench.projectDirectoryImpact(z.object({ projectId: z.string().min(1) }).parse(raw).projectId);
+    case 'project.folder.save': return workbench.saveProjectFolder(projectFolderInputSchema.parse(raw));
+    case 'project.folder.move': {
+      const p = z.object({ projectId: z.string().min(1), sessionId: id, folderId: projectFolderIdSchema.optional() }).parse(raw);
+      return workbench.moveSessionToProjectFolder(p.projectId, p.sessionId, p.folderId);
+    }
     case 'session.directory.mode': { const p = z.object({ id, mode: z.enum(['project', 'fixed']) }).parse(raw); return workbench.setSessionDirectoryMode(p.id, p.mode); }
     case 'provider.auth': {
       const p = z.object({ provider, cwd: z.string().optional(), networkRoute: z.enum(['direct', 'management']).optional() }).parse(raw);
@@ -311,6 +350,7 @@ async function dispatch(action: string, raw: unknown, owner: BrowserWindow, pref
     case 'provider.catalog': { const p = z.object({ provider, cwd: text.min(1), networkRoute: z.enum(['direct', 'management']).optional(), forceRefresh: z.boolean().optional() }).parse(raw); return workbench.catalog(p.provider, p.cwd, p.networkRoute, p.forceRefresh); }
     case 'session.capabilities': { const p = z.object({ id, forceRefresh: z.boolean().optional(), kind: z.enum(['skill', 'plugin']).optional() }).parse(raw); return workbench.capabilities(p.id, p.forceRefresh, p.kind); }
     case 'session.modes': return workbench.modes(z.object({ id }).parse(raw).id);
+    case 'session.compact': return workbench.compactSession(z.object({ id }).parse(raw).id);
     case 'session.mode': { const p = z.object({ id, mode: z.enum(['default', 'plan', 'ask']) }).parse(raw); return workbench.changeMode(p.id, p.mode); }
     case 'session.plan.confirmRetry': { const p = planExecuteSchema.parse(raw); return workbench.confirmPlanRetry(p.id, p.messageId); }
     case 'session.plan.execute': { const p = planExecuteSchema.parse(raw); return workbench.executePlan(p.id, p.messageId); }
@@ -375,8 +415,14 @@ async function dispatch(action: string, raw: unknown, owner: BrowserWindow, pref
       await workbench.queue.enqueueDownload(binding, p.path, result.filePath); notice('文件已加入下载队列，可在传输记录查看结果'); return true;
     }
     case 'remote.upload': { const p = z.object({ projectId: z.string(), folder: text }).parse(raw); const binding = workbench.remote.binding(p.projectId); const files = await chooseFiles(owner); if (!files.length) return 0; await workbench.uploadFiles(binding, p.folder, files); return files.length; }
-    case 'session.create': { const p = z.object({ provider, cwd: text, projectId: z.string().optional(), model: z.string().min(1).max(256).regex(/^[^\x00-\x1f]+$/).optional(), permissionMode: z.enum(['inherit', 'review', 'auto', 'full']).optional(), includeBrief: z.boolean().default(true), networkRoute: z.enum(['direct', 'management']).optional(), desktopSync: z.boolean().default(false) }).parse(raw); if ((p.networkRoute || (workbench.store.settings.egress?.enabled ? 'management' : 'direct')) === 'management') await workbench.requireAuth(p.provider, p.cwd.trim() || await workbench.researchWorkspace(), 'management'); const groupId = z.object({ personalGroupId: id.optional() }).parse(raw).personalGroupId;
-      const session = await workbench.createSession(p.provider, p.cwd, p.projectId, 'work', undefined, p.model, p.permissionMode, p.includeBrief, p.networkRoute, p.desktopSync, groupId);
+    case 'session.create': {
+      const p = z.object({ provider, cwd: text, projectId: z.string().optional(), projectFolderId: projectFolderIdSchema.optional(), personalGroupId: id.optional(), model: z.string().min(1).max(256).regex(/^[^\x00-\x1f]+$/).optional(), reasoningEffort: z.string().regex(/^[A-Za-z0-9_-]{1,32}$/).optional(), permissionMode: z.enum(['inherit', 'review', 'auto', 'full']).optional(), includeBrief: z.boolean().default(true), networkRoute: z.enum(['direct', 'management']).optional(), desktopSync: z.boolean().default(false) }).parse(raw);
+      if (p.projectFolderId && (!p.projectId || p.provider !== 'codex')) throw new Error('请选择文件夹所属的项目并使用 Codex 创建会话');
+      if ((p.networkRoute || (workbench.store.settings.egress?.enabled ? 'management' : 'direct')) === 'management') {
+        const directory = p.projectFolderId ? await workbench.getProjectFolderDirectory(p.projectId!, p.projectFolderId) : p.cwd.trim();
+        await workbench.requireAuth(p.provider, directory || await workbench.researchWorkspace(), 'management');
+      }
+      const session = await workbench.createSession(p.provider, p.cwd, p.projectId, 'work', undefined, p.model, p.permissionMode, p.includeBrief, p.networkRoute, p.desktopSync, p.personalGroupId, false, undefined, p.projectFolderId, p.reasoningEffort);
       if (workbench.personal) { if (session.networkRoute === 'management' && workbench.store.settings.egress?.viaSharedServer && active?.workbench.remote.profile) session.relayAccount = accountIdentity(active.workbench.remote.profile); await workbench.store.save(); }
       return session; }
     case 'session.native.list': return workbench.listNativeSessions(z.object({ provider: z.enum(['codex', 'cursor']) }).parse(raw).provider);
@@ -395,6 +441,8 @@ async function dispatch(action: string, raw: unknown, owner: BrowserWindow, pref
     }
     case 'session.cursorNative.queue': { const p=z.object({id,action:z.enum(['cancel','resume','reconcile','confirm','withdraw']),requestId:z.string().uuid().optional(),nativeMessageId:z.string().uuid().optional()}).parse(raw);return workbench.cursorQueueAction(p.id,p.action,p.requestId,p.nativeMessageId); }
     case 'session.codexDesktop.sync': return workbench.syncCodexDesktop(sessionInput.parse(raw).id);
+    case 'session.codexDesktop.createSync': return workbench.createCodexSyncSession(sessionInput.parse(raw).id);
+    case 'session.codexDesktop.check': return workbench.checkCodexSync(sessionInput.parse(raw).id);
     case 'session.codexDesktop.cancel': return workbench.cancelCodexSync(sessionInput.parse(raw).id);
     case 'session.codexDesktop.disable': return workbench.disableCodexDesktop(sessionInput.parse(raw).id);
     case 'sidechat.create': { const p = z.object({ parentId: id, selectedText: z.string().max(128 * 1024).default('') }).parse(raw); return workbench.createSideChat(p.parentId, p.selectedText); }
@@ -511,7 +559,7 @@ async function dispatch(action: string, raw: unknown, owner: BrowserWindow, pref
       return true;
     }
     case 'assignment.status': { const p = z.object({ projectId: z.string(), change: assignmentStatusSchema }).parse(raw); return workbench.updateAssignment(p.projectId, p.change); }
-    case 'assignment.start': { const p = z.object({ projectId: z.string(), taskId: id, revision: z.number().int().positive(), provider, cwd: text, model: z.string().min(1).max(256).optional(), permissionMode: z.enum(['inherit', 'review', 'auto', 'full']).optional(), includeBrief: z.boolean().default(true), networkRoute: z.enum(['direct', 'management']).optional(), desktopSync: z.boolean().default(false) }).parse(raw); if ((p.networkRoute || (workbench.store.settings.egress?.enabled ? 'management' : 'direct')) === 'management') await workbench.requireAuth(p.provider, p.cwd.trim() || await workbench.researchWorkspace(), 'management'); return workbench.startAssignment(p.projectId, p.taskId, p.revision, p.provider, p.cwd, p.model, p.permissionMode, p.includeBrief, p.networkRoute, p.desktopSync); }
+    case 'assignment.start': { const p = z.object({ projectId: z.string(), taskId: id, revision: z.number().int().positive(), provider, cwd: text, model: z.string().min(1).max(256).optional(), reasoningEffort: z.string().regex(/^[A-Za-z0-9_-]{1,32}$/).optional(), permissionMode: z.enum(['inherit', 'review', 'auto', 'full']).optional(), includeBrief: z.boolean().default(true), networkRoute: z.enum(['direct', 'management']).optional(), desktopSync: z.boolean().default(false) }).parse(raw); if ((p.networkRoute || (workbench.store.settings.egress?.enabled ? 'management' : 'direct')) === 'management') await workbench.requireAuth(p.provider, p.cwd.trim() || await workbench.researchWorkspace(), 'management'); return workbench.startAssignment(p.projectId, p.taskId, p.revision, p.provider, p.cwd, p.model, p.permissionMode, p.includeBrief, p.networkRoute, p.desktopSync, p.reasoningEffort); }
     case 'conclusion.match': { const p = z.object({ projectId: z.string(), query: text.min(1) }).parse(raw); return workbench.matchConclusions(p.projectId, p.query); }
     case 'conclusion.create': { const p = z.object({ folderId: resultFolderIdSchema.optional(), projectId: z.string(), title: z.string().trim().min(1).max(200), content: text.min(1), category: contributionCategorySchema.optional(), resultStatus: resultStatusSchema.optional(), resultOwner: z.string().max(160).optional(), fileIds: z.array(id).max(30).optional() }).parse(raw); return workbench.createConclusion(p.projectId, p.title, p.content, p.category, p.resultStatus, p.resultOwner, p.fileIds, p.folderId); }
     case 'conclusion.files.stage': return workbench.stageConclusionFiles(await chooseFiles(owner));
@@ -823,6 +871,7 @@ async function loginWindow(window: BrowserWindow, profile: import('../shared/typ
       await atomicJson(windowStateFile(previous.slot), { profile: target.workbench.remote.profile || result, sidebarProjectHeight: previous.sidebarProjectHeight, sidebarPanes: previous.sidebarPanes, selectedProjectId: localProjectId || selection.projectId });
       try { await previous.release(); }
       catch (error) { await atomicJson(windowStateFile(previous.slot), { profile: previous.workbench.store.settings.workspaceSnapshot?.profile, sidebarProjectHeight: previous.sidebarProjectHeight, sidebarPanes: previous.sidebarPanes, selectedProjectId: previous.selectedProjectId }); throw error; }
+      weLinkAuth.release(destination);
       contexts.set(destination, { ...target, projectLinkTarget: localProjectId, projectDirectorySetupTarget: firstAccountLink ? selection.projectId : undefined, projectCreation: createProject ? { id: randomUUID(), ...createProject } : undefined, slot: previous.slot, selectedProjectId: localProjectId || selection.projectId, sidebarProjectHeight: previous.sidebarProjectHeight, sidebarPanes: previous.sidebarPanes, release: acquired.release }); acquired = undefined;
       const signedIn = target.workbench.remote.profile || result;
       if (signedIn.mode !== 'local' && signedIn.host) await rememberServerEndpoint(signedIn.host, signedIn.port);
@@ -941,6 +990,7 @@ async function createDataContext(root: string, personal = false): Promise<DataCo
   },
     (session, value) => { if (session.networkRoute === 'management') egress?.reportCliStatus(session.provider, session.id, value, session.binding?.username || ''); },new CodexDesktopService({workerFile:path.join(__dirname,runtimeAssets,'codex-desktop-worker.cjs')}), undefined, personal, emitSessionDelta);
   try {
+    if (!personal && personalContext) workbench.includePersonalUsage(personalContext.workbench);
     await workbench.init();
     workbench.store.settings.trustedServerIdentities = serverIdentities.snapshot();
     const egressSecretFile = path.join(root, 'egress-access.bin'), settings = workbench.store.settings.egress, accessCode = await readProtected(egressSecretFile);
@@ -978,6 +1028,7 @@ async function createWindow(preferredSlot?: number, fresh = false, reuse?: { pro
     void requestWindowClose(window);
   });
   window.on('closed', () => {
+    weLinkAuth.release(window);
     for (const current of contexts.values()) current.workbench.activity.removeWindow(String(window.id));
     personalWindows.delete(window);
     windows.delete(window); const context = contexts.get(window); contexts.delete(window);
@@ -985,6 +1036,10 @@ async function createWindow(preferredSlot?: number, fresh = false, reuse?: { pro
     broadcastConnections();
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  window.webContents.on('render-process-gone', () => weLinkAuth.release(window));
+  window.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+    if (isMainFrame && !isInPlace) weLinkAuth.release(window);
+  });
   window.webContents.on('will-navigate', event => event.preventDefault());
   window.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   await window.loadFile(entry);
@@ -1026,6 +1081,12 @@ if (ownDataDirectory(latestWindow, queueLauncherWindow)) app.whenReady().then(as
     try {
       const requested = z.string().parse(action), preferPersonal = requested.startsWith('personal:'), operation = preferPersonal ? requested.slice(9) : requested, context = contexts.get(owner)!;
       const executing = actionContext(operation, payload, owner, preferPersonal);
+      if (operation.startsWith('welink.auth.')) {
+        if (closingWindows.has(owner) || closing || switchingWindows.has(owner)) throw new Error('当前窗口正在关闭或切换账号，请完成后重试');
+        if (operation !== 'welink.auth.cancel') executing.workbench.assertAccountReady();
+        const value = await weLinkAuth.handle(operation, payload, owner, executing.workbench, context);
+        return { ok: true, value };
+      }
       if (operation.startsWith('logs.')) {
         const selected = executing.workbench.store.sessions.find(item => item.id === payload?.sessionId);
         return { ok: true, value: await handleLogAction(operation, payload, owner, app.getPath('userData'), executing.workbench.store.root,
@@ -1042,7 +1103,9 @@ if (ownDataDirectory(latestWindow, queueLauncherWindow)) app.whenReady().then(as
         const profile = executing.workbench.store.settings.workspaceSnapshot?.profile;
         if (!profile || accountIdentity(profile) !== payload.expectedAccountKey) throw new Error('账号已改变，输入未写入其他账号；请切回原账号重试');
       }
-      const value = await logContext.run({ operationId: finishLog.operationId }, () => executing.workbench.runAccountOperation(operation, () => dispatch(operation, payload, owner, preferPersonal)));
+      const operationId = finishLog.operationId;
+      const value = await executing.workbench.withUsageAccount(context.workbench.memberUsageOwner(),
+        () => logContext.run({ operationId }, () => executing.workbench.runAccountOperation(operation, () => dispatch(operation, payload, owner, preferPersonal))));
       if (!['snapshot', 'remote.connect', 'project.connection.open'].includes(operation) && contexts.get(owner) !== context) throw new Error('账号已改变，未返回上一个账号的操作结果，请刷新后重试');
       finishLog?.();
       return { ok: true, value: publicErrorState(value, operation, applicationLogs, executing.workbench.store.root) };

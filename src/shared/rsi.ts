@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+export const PROJECT_AI_RECOMMENDATIONS_ENABLED = false;
+
 export const rsiExecutionSchema = z.object({
   provider: z.enum(['codex', 'cursor', 'claude']), model: z.string().trim().max(200).default(''),
   reasoningEffort: z.string().max(80).optional(), networkRoute: z.enum(['direct', 'management']).default('direct'),

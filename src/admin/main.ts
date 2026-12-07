@@ -99,7 +99,7 @@ async function initializeWindow(slot: number): Promise<AdminContext> {
     });
   const saveEgress = async () => { await fs.mkdir(directory, { recursive: true }); await fs.writeFile(egressConfigFile, JSON.stringify(egressConfig, null, 2)); await fs.writeFile(egressSecretFile, protect(JSON.stringify(egressSecret)), { mode: 0o600 }); };
   await saveEgress(); if (egressConfig.enabled) await egress.start().catch(() => {});
-  remote = new AdminConnection(path.join(__dirname, 'admin.py'), changed);
+  remote = new AdminConnection(path.join(__dirname, 'admin.py'), changed, path.join(__dirname, runtimeAssets));
   try {
     const profile = boundProfile;
     if (!profile) throw new Error('尚未连接中央节点');
@@ -186,7 +186,7 @@ async function initializeWindow(slot: number): Promise<AdminContext> {
         input.profile.teamId = members!.view().teamId || boundProfile?.teamId || input.profile.teamId;
         reverse.select(input.profile);
         remote.disconnect();
-        remote = input.profile.mode === 'local' ? new LocalAdminConnection(changed) : new AdminConnection(path.join(__dirname, 'admin.py'), changed);
+        remote = input.profile.mode === 'local' ? new LocalAdminConnection(changed) : new AdminConnection(path.join(__dirname, 'admin.py'), changed, path.join(__dirname, runtimeAssets));
         value = await remote.connect(input.profile, input.password, input.sudoPassword, async fingerprint => (await dialog.showMessageBox(window, {
           type: 'question', title: '首次连接中央节点', message: input.profile.host,
           detail: `当前管理员电脑尚未连接过这台服务器。请确认地址无误；确认后，本机会记住服务器身份，后续连接将自动验证。\n\n技术信息：${fingerprint}`,
@@ -197,6 +197,7 @@ async function initializeWindow(slot: number): Promise<AdminContext> {
       } else if (action === 'choose.directory') value = (await dialog.showOpenDialog(window, { properties: ['openDirectory', 'createDirectory'] })).filePaths[0] || '';
       else if (action === 'disconnect') { if (remote.snapshot.busy || reverse.busy) throw new Error('请等待操作完成'); await members!.settle(); storageAbort?.abort(); storageAbort = undefined; reverse.disconnect(); remote.disconnect(); value = true; }
       else if (action === 'operation') { if (reverse.busy) throw new Error('请等待反向隧道设置完成'); value = await members!.operation(adminOperationSchema.parse(payload)); }
+      else if (action === 'usage.summary') value = await remote.memberUsage(payload as import('../shared/member-usage').UsagePeriod);
       else if (action === 'storage.scan') {
         if (storageAbort) throw new Error('共享空间统计正在进行，请等待完成或取消');
         const controller = new AbortController(); storageAbort = controller;

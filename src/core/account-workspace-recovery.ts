@@ -4,6 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { atomicJson } from './store';
 import { loadRsiDocument } from './rsi-journal';
 import { settingsSchema } from './config';
+import { mergeProjectFolders } from '../shared/project-folders';
+import type { Settings } from '../shared/types';
 
 export interface AccountMigration {
   version: number; owner: string; completedAt: string; sources: string[]; counts: number[];
@@ -63,11 +65,16 @@ export async function recoverAccountWindows(destination: string, owner: string, 
     files[name + '.json'] = [...current, ...additions];
     for (const item of [...current, ...candidates]) known[index].add(item.id);
   }
-  const settings = await read<any>(path.join(destination, 'settings.json'), {}), recovered = await read<any>(path.join(staging, 'settings.json'), {});
+  const settings = await read<any>(path.join(destination, 'settings.json'), {}), recovered = await read<Partial<Settings>>(path.join(staging, 'settings.json'), {});
   before['settings.json'] = settings;
   files['settings.json'] = settingsSchema.parse({ ...settings,
     resultDirectories: [...new Map([...(recovered.resultDirectories || []).filter((item: any) => item.accountOwner === owner), ...(settings.resultDirectories || [])].map((item: any) => [item.id, item])).values()],
     projectDirectories: { ...recovered.projectDirectories, ...settings.projectDirectories },
+    projectFolders: {
+      ...settings.projectFolders,
+      ...Object.fromEntries(Object.entries(recovered.projectFolders || {}).map(([key, folders]) =>
+        [key, mergeProjectFolders(folders, settings.projectFolders?.[key])])),
+    },
   });
   const inputs = await read<Record<string, unknown>>(path.join(destination, 'inputs.json'), {}), recoveredInputs = await read<Record<string, unknown>>(path.join(staging, 'inputs.json'), {});
   before['inputs.json'] = inputs;
