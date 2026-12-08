@@ -67,20 +67,47 @@ function bridgeRequest(bridge: CodexDesktopBridge, operation: 'readyz' | 'renew'
 function ready(bridge: CodexDesktopBridge) {
   return bridgeRequest(bridge, 'readyz');
 }
-async function nativeDesktopConnected(bridge: CodexDesktopBridge, pid: number): Promise<boolean | undefined> {
+interface DesktopConnectionSnapshot {
+  connections: { RemotePort: number; OwningProcess: number }[];
+  processes: { ProcessId: number; ParentProcessId: number; ExecutablePath: string | null }[];
+}
+async function readDesktopConnectionSnapshot(): Promise<DesktopConnectionSnapshot | undefined> {
   if (process.platform !== 'win32') return undefined;
-  const port = Number(new URL(bridge.endpoint).port);
-  // /readyz proves that the shared backend is alive, but not that this desktop
-  // connected. Check which process owns the client side of its loopback socket.
-  const command = `try { $clients = @(Get-NetTCPConnection -State Established -ErrorAction Stop | Where-Object { $_.RemoteAddress -eq '127.0.0.1' -and $_.RemotePort -eq ${port} -and $_.OwningProcess -eq ${pid} }); if ($clients.Count -gt 0) { 'connected' } else { 'disconnected' } } catch { 'unknown' }`;
+  const command = `
+    $ErrorActionPreference = 'Stop'
+    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+    $connections = @(Get-NetTCPConnection -State Established | Where-Object RemoteAddress -eq '127.0.0.1' | Select-Object RemotePort, OwningProcess)
+    $processes = @(Get-CimInstance Win32_Process -Filter "Name='ChatGPT.exe'" -ErrorAction SilentlyContinue | Select-Object ProcessId, ParentProcessId, ExecutablePath)
+    @{ connections = $connections; processes = $processes } | ConvertTo-Json -Depth 3 -Compress
+  `;
+  const { stdout } = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], { windowsHide: true, timeout: 6000 });
+  return JSON.parse(stdout);
+}
+async function nativeDesktopConnected(bridge: CodexDesktopBridge, pid: number, readSnapshot = readDesktopConnectionSnapshot): Promise<boolean | undefined> {
   try {
-    const { stdout } = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], { windowsHide: true, timeout: 4000 });
-    return stdout.trim() === 'connected' ? true : stdout.trim() === 'disconnected' ? false : undefined;
+    const snapshot = await readSnapshot();
+    if (!snapshot) return undefined;
+    const port = Number(new URL(bridge.endpoint).port);
+    const owners = new Set(snapshot.connections.filter(socket => socket.RemotePort === port).map(socket => socket.OwningProcess));
+    if (owners.has(pid)) return true;
+    const executable = snapshot.processes.find(process => process.ProcessId === pid)?.ExecutablePath;
+    if (!owners.size || !executable) return false;
+
+    // Electron can delegate the socket to a utility process from the same installation.
+    const family = new Set([pid]);
+    for (const parentPid of family) {
+      for (const child of snapshot.processes) {
+        if (child.ParentProcessId !== parentPid || child.ExecutablePath?.toLowerCase() !== executable.toLowerCase()) continue;
+        if (owners.has(child.ProcessId)) return true;
+        family.add(child.ProcessId);
+      }
+    }
+    return false;
   } catch { return undefined; }
 }
 const jobs = new Map<string,Promise<CodexDesktopBridge>>();
 const desktopJobs = new Map<string,Promise<void>>();
-type Options = { sourceHome?: string; parent?: string; workerFile?: string; diagnosticLogs?: CodexDesktopDiagnosticLogs; privateDirectory?: (parent:string) => Promise<string>; discover?: () => Promise<CodexDesktopTarget>; running?: () => Promise<boolean>; launchWorker?: (file:string,env:NodeJS.ProcessEnv) => Promise<void>; launchDesktop?: (target:CodexDesktopTarget,args:string[],env:NodeJS.ProcessEnv) => Promise<number|void>; desktopConnected?: (bridge:CodexDesktopBridge,pid:number) => Promise<boolean|undefined>; desktopConnectionTimeoutMs?: number };
+type Options = { sourceHome?: string; parent?: string; workerFile?: string; diagnosticLogs?: CodexDesktopDiagnosticLogs; privateDirectory?: (parent:string) => Promise<string>; discover?: () => Promise<CodexDesktopTarget>; running?: () => Promise<boolean>; launchWorker?: (file:string,env:NodeJS.ProcessEnv) => Promise<void>; launchDesktop?: (target:CodexDesktopTarget,args:string[],env:NodeJS.ProcessEnv) => Promise<number|void>; desktopConnected?: (bridge:CodexDesktopBridge,pid:number) => Promise<boolean|undefined>; readDesktopConnectionSnapshot?: typeof readDesktopConnectionSnapshot; desktopConnectionTimeoutMs?: number };
 
 /** Lazy, per-personal-profile service. Ordinary Workbench startup never calls ensure(). */
 export class CodexDesktopService implements CodexDesktopIntegration {
@@ -101,7 +128,8 @@ export class CodexDesktopService implements CodexDesktopIntegration {
     return bridge;
   }
   private desktopConnected(bridge: CodexDesktopBridge, pid: number) {
-    return (this.options.desktopConnected || nativeDesktopConnected)(bridge, pid);
+    if (this.options.desktopConnected) return this.options.desktopConnected(bridge, pid);
+    return nativeDesktopConnected(bridge, pid, this.options.readDesktopConnectionSnapshot);
   }
   private async waitForDesktop(bridge: CodexDesktopBridge, launchedPid: number, attachedPid?: number) {
     const deadline = Date.now() + (this.options.desktopConnectionTimeoutMs ?? 12000);

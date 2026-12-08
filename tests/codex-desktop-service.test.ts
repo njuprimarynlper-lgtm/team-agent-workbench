@@ -100,6 +100,47 @@ test('native open bypasses inherited proxies for the loopback bridge without cha
     await assert.rejects(service.storage({provider:'codex',purpose:'work',codexDesktop:true,networkRoute:'management'} as AgentSession,'ignored',{}),/本机网络/);assert.equal(f.counts().starts,1);
   }finally{await f.close();}
 });
+test('desktop open and reuse recognize loopback sockets owned by the launched desktop or its same-executable descendants', async () => {
+  const f = await fixture();
+  const rootPid = process.pid;
+  const childPid = rootPid + 1, grandchildPid = rootPid + 2;
+  const otherInstancePid = rootPid + 3, otherExecutablePid = rootPid + 4;
+  const executable = 'C:/Codex/ChatGPT.exe';
+  const processes = [
+    { ProcessId: grandchildPid, ParentProcessId: childPid, ExecutablePath: executable },
+    { ProcessId: otherInstancePid, ParentProcessId: 0, ExecutablePath: executable },
+    { ProcessId: childPid, ParentProcessId: rootPid, ExecutablePath: executable },
+    { ProcessId: otherExecutablePid, ParentProcessId: rootPid, ExecutablePath: 'C:/Other/ChatGPT.exe' },
+    { ProcessId: rootPid, ParentProcessId: 0, ExecutablePath: executable },
+  ];
+  const port = Number(new URL(f.endpoint).port);
+  let connections = [{ RemotePort: port, OwningProcess: childPid }];
+  let running = false;
+  const service = new CodexDesktopService({
+    ...f.options, desktopConnected: undefined, desktopConnectionTimeoutMs: 20,
+    readDesktopConnectionSnapshot: async () => ({ processes, connections }),
+    running: async () => running,
+    launchDesktop: async () => { running = true; return rootPid; },
+  });
+  const session = { provider: 'codex', codexDesktop: true, networkRoute: 'direct', nativeId: randomUUID() } as AgentSession;
+  try {
+    await service.open(session, 'ignored', {});
+    for (const [description, owner, remotePort, expected] of [
+      ['main process', rootPid, port, true],
+      ['child', childPid, port, true],
+      ['grandchild', grandchildPid, port, true],
+      ['independent instance of the same executable', otherInstancePid, port, false],
+      ['child from another installation', otherExecutablePid, port, false],
+      ['child connected to a different port', childPid, port === 65535 ? 65534 : port + 1, false],
+    ] as const) {
+      connections = [{ OwningProcess: owner, RemotePort: remotePort }];
+      assert.equal(await service.readyToPrepare(), expected, description);
+    }
+    connections = [];
+    assert.equal(await service.readyToPrepare(), false, 'no established connection');
+  } finally { await f.close(); }
+});
+
 test('a live desktop process without a bridge socket is detected and reopened once',async()=>{
   const f=await fixture();let running=false,connected=true;
   const service=new CodexDesktopService({...f.options,running:async()=>running,desktopConnected:async()=>connected,launchDesktop:async(target,args,env)=>{await f.options.launchDesktop(target,args,env);running=true;connected=true;return process.pid;}});
