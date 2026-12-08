@@ -101,7 +101,7 @@ test('handoff chooses the imported Skill path and rejects a different same-name 
   await assert.rejects(resolveToolboxSkill(skill, catalog([{ ...correct, enabled: false, unavailableReason: '管理员停用' }, different])), /管理员停用/);
   await assert.rejects(resolveToolboxSkill(skill, { ...catalog([]), skillError: '请刷新会话' }), /请刷新会话/);
   await assert.rejects(resolveToolboxSkill(skill, catalog([skillOption('unknown-path')])), /安装路径/);
-  assert.equal((await resolveToolboxSkill(skill, catalog([skillOption('cursor-command')], 'cursor'))).id, 'cursor-command');
+  await assert.rejects(resolveToolboxSkill(skill, catalog([skillOption('cursor-command', { path: imported.file })], 'cursor')), /Codex 或 Claude Code/);
 });
 
 test('handoff refreshes native Skill discovery and gates combined packages on session MCP requirements', async t => {

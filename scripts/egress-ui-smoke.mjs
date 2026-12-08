@@ -2,6 +2,7 @@ import { _electron as electron, expect } from '@playwright/test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { createServer } from 'node:net';
 
 const root = process.cwd();
 const data = path.join(root, '.test-data', 'egress-ui-' + Date.now());
@@ -11,6 +12,16 @@ const env = { ...process.env, WORKBENCH_TEST: '1', WORKBENCH_ADMIN_DATA_DIR: sto
 delete env.ELECTRON_RUN_AS_NODE;
 let app, page;
 const errors = [];
+async function availablePort() {
+  const server = createServer();
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      server.close(error => error ? reject(error) : resolve(port));
+    });
+  });
+}
 try {
   app = await electron.launch({ args: ['dist/admin'], cwd: root, env, timeout: 60000 });
   page = await app.firstWindow();
@@ -24,17 +35,22 @@ try {
   await expect(page.getByRole('tab')).toHaveCount(4);
   await expect(page.getByRole('tabpanel')).toHaveCount(1);
   await expect(page.getByLabel('提供给成员的地址')).not.toHaveValue('');
-  await expect(page.getByLabel('网络出口端口')).toHaveValue('18443');
+  const initial = await page.evaluate(() => window.admin.call('snapshot'));
+  assert.ok(initial.egress.config.listenPort >= 18443 && initial.egress.config.listenPort <= 65535);
+  await expect(page.getByLabel('网络出口端口')).toHaveValue(String(initial.egress.config.listenPort));
   await expect(page.getByLabel('上游代理类型')).toHaveValue('direct');
+  await expect(page.getByLabel('Codex', { exact: true })).toBeChecked();
+  await expect(page.getByLabel('Cursor', { exact: true })).toHaveCount(0);
   await expect(page.getByLabel('Claude Code', { exact: true })).not.toBeChecked();
   await expect(page.getByText('成员可通过出口访问', { exact: true })).toBeVisible();
   await page.getByRole('tab', { name: '连接诊断', exact: true }).click();
-  for (const name of ['测试 Codex', '测试 Cursor', '测试 Claude Code']) await expect(page.getByRole('button', { name, exact: true })).toBeEnabled();
+  for (const name of ['测试 Codex', '测试 Claude Code']) await expect(page.getByRole('button', { name, exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: '测试 Cursor', exact: true })).toHaveCount(0);
   await page.getByRole('tab', { name: '成员接入', exact: true }).click();
   await expect(page.getByRole('button', { name: '复制接入码', exact: true })).toBeVisible();
   await page.getByRole('radio', { name: /经共享服务器/ }).check();
   await expect(page.getByRole('button', { name: '复制接入码', exact: true })).toBeHidden();
-  await expect(page.getByRole('button', { name: '启用反向隧道', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: '启用服务器中转', exact: true })).toBeDisabled();
   await page.getByRole('radio', { name: /直连管理端/ }).check();
   await expect(page.getByRole('button', { name: '更新接入码', exact: true })).toBeHidden();
   await page.locator('.egress-credentials > summary').click();
@@ -47,12 +63,13 @@ try {
   await page.getByLabel('启用管理端出口').check();
   await page.getByLabel('Claude Code', { exact: true }).check();
   await page.getByLabel('提供给成员的地址').fill('127.0.0.1');
-  await page.getByLabel('网络出口端口').fill('18444');
+  const testPort = await availablePort();
+  await page.getByLabel('网络出口端口').fill(String(testPort));
   await expect(page.locator('.egress-title .egress-state')).toContainText('未启用');
   await page.getByRole('tab', { name: '连接诊断', exact: true }).click();
   await expect(page.getByText('有未应用的修改，当前测试仍使用已保存的设置。', { exact: true })).toBeVisible();
   await page.getByRole('tab', { name: '出口设置', exact: true }).click();
-  await expect(page.getByLabel('网络出口端口')).toHaveValue('18444');
+  await expect(page.getByLabel('网络出口端口')).toHaveValue(String(testPort));
   await expect(page.getByLabel('Claude Code', { exact: true })).toBeChecked();
   await page.getByRole('button', { name: '保存并应用', exact: true }).click();
   await expect(page.getByText('网络出口已保存并启动', { exact: true })).toBeVisible();
@@ -60,7 +77,9 @@ try {
   const running = await page.evaluate(() => window.admin.call('snapshot'));
   assert.equal(running.egress.running, true);
   assert.equal(running.egress.config.publicHost, '127.0.0.1');
+  assert.equal(running.egress.config.listenPort, testPort);
   assert.equal(running.egress.config.claude, true);
+  assert.equal(running.egress.config.cursor, first.egress.config.cursor);
   await page.getByRole('tab', { name: '运行监控', exact: true }).click();
   const trend = page.locator('.relay-trend');
   await expect(trend.locator('.relay-trend-y')).toContainText('0 B/s');
@@ -80,7 +99,8 @@ try {
   const stopped = await page.evaluate(() => window.admin.call('snapshot'));
   assert.equal(stopped.egress.running, false);
   await page.getByRole('tab', { name: '连接诊断', exact: true }).click();
-  for (const name of ['测试 Codex', '测试 Cursor', '测试 Claude Code']) await expect(page.getByRole('button', { name, exact: true })).toBeEnabled();
+  for (const name of ['测试 Codex', '测试 Claude Code']) await expect(page.getByRole('button', { name, exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: '测试 Cursor', exact: true })).toHaveCount(0);
   assert.deepEqual(errors, []);
   await page.screenshot({ path: path.join(data, 'network-egress.png') });
   console.log(JSON.stringify({ passed: true, data, cases: ['admin egress is independent of shared-space login', 'certificate and invitation are generated automatically', 'direct upstream is the default', 'relay starts and stops from the graphical page', 'traffic chart has labelled vertical and time axes', 'rotating the invitation restarts the relay and invalidates the previous code', 'connection metadata privacy is explained'] }, null, 2));

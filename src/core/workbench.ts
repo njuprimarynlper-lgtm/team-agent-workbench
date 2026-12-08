@@ -1321,7 +1321,13 @@ export class Workbench {
     if (sessionId && !session) throw new Error('会话不存在，请刷新后重试');
     return checkCodexGuardConnection(await resolveProvider('codex', providerPath ?? this.store.settings.providerPaths.codex), session?.cwd || cwd || this.store.settings.localWorkspace || this.store.root, this.providerEnvironment(networkRoute ?? (session ? session.networkRoute : 'direct'), session), certificateFile ?? this.store.settings.codexCaCertificate ?? '');
   }
-  async detect() { this.providers = await Promise.all((['codex', 'cursor', 'claude'] as Provider[]).map(p => inspectProvider(p, this.store.settings.providerPaths[p]))); this.broadcast(); return this.providers; }
+  async detect(providers: readonly Provider[] = ['codex', 'cursor', 'claude']) {
+    const selected = new Set(providers);
+    const detected = await Promise.all([...selected].map(provider => inspectProvider(provider, this.store.settings.providerPaths[provider])));
+    this.providers = [...this.providers.filter(info => !selected.has(info.provider)), ...detected];
+    this.broadcast();
+    return detected;
+  }
   snapshot(): Snapshot {
     const projectStates = this.projectSync.states();
     const sessions = this.store.sessions.map(session => sessionWithAvailableReferences(session, this.store.conclusions));

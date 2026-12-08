@@ -36,6 +36,10 @@ async function readInput(file: string, extension: string) {
 }
 
 export async function readAnalysisTrace(file: string): Promise<TraceInput> {
+  return (await readAnalysisTraceSource(file)).trace;
+}
+
+export async function readAnalysisTraceSource(file: string) {
   const bytes = await readInput(file, '.json');
   let input: unknown;
   try { input = JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/, '')); }
@@ -61,7 +65,7 @@ export async function readAnalysisTrace(file: string): Promise<TraceInput> {
     used.add(index);
     return { index, text: typeof row === 'string' ? row : JSON.stringify(row) };
   });
-  return { steps, generatedIndices };
+  return { trace: { steps, generatedIndices }, bytes };
 }
 
 function children(node: Node, name: string): Element[] {

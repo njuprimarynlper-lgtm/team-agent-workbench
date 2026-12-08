@@ -1,6 +1,12 @@
 import { attachResultsSchema } from '../shared/session-results';
 import { ToolboxCatalog } from '../core/toolbox-catalog';
 import { useToolboxSkill } from '../core/toolbox-skill';
+import { ToolboxAgent } from '../core/toolbox-agent';
+import { createCodexToolboxDriver } from '../core/toolbox-agent-driver';
+import { createClaudeToolboxDriver } from '../core/toolbox-claude-driver';
+import { resolveProvider } from '../core/providers';
+import { claudeToolboxEfforts, supportsToolboxAgent, toolboxAgentConfigureInput, toolboxAgentFollowupInput, toolboxAgentOptionsInput, toolboxAgentRunInput, toolboxAgentStartInput } from '../shared/toolbox-agent';
+import { visibleAgentProviders } from '../shared/visible-agents';
 import { toolboxCardInput, toolboxImportInput, toolboxMcpAddInput, toolboxMcpDiscoverInput, toolboxMcpRunInput, toolboxRequestInput, toolboxSkillUseInput } from '../shared/toolbox';
 import { installLogging, handleLogAction, logOperation } from './logging';
 import { accountLogScope, logContext } from '../core/logging';
@@ -34,7 +40,7 @@ import { z } from 'zod';
 import { resultDirectoryCommandSchema, resultDirectoryMoveSchema, resultFolderIdSchema, resultFolderSelectionsSchema } from '../shared/result-directories';
 import { serverIdentityKey } from '../shared/server-identity';
 import { Workbench } from '../core/workbench';
-import { traceEvidenceSchema } from '../shared/trace-analysis';
+import { traceBatchLimit, traceEvidenceSchema } from '../shared/trace-analysis';
 import { getWeLinkGroupSpace, handleWeLinkAction } from './welink-actions';
 import { WeLinkAuthActions } from './welink-auth-actions';
 import { weLinkAttachSchema } from '../shared/welink';
@@ -62,7 +68,7 @@ import { EgressClientProxy } from '../core/egress';
 import { decodeEgressInvite, userEgressInputSchema } from '../core/egress-config';
 import { taskbarAttention, taskbarShouldAlert, type TaskbarAttention } from '../shared/taskbar-attention';
 import { planExecuteSchema, planReviseSchema } from '../shared/session-mode';
-type DataContext = { workbench: Workbench; toolbox: ToolboxCatalog; egress: EgressClientProxy; egressSecretFile: string; broadcast: () => void; notice: (message: string, failure?: import('../shared/user-failure').UserFailure) => void };
+type DataContext = { workbench: Workbench; toolbox: ToolboxCatalog; toolboxAgent: ToolboxAgent; egress: EgressClientProxy; egressSecretFile: string; broadcast: () => void; notice: (message: string, failure?: import('../shared/user-failure').UserFailure) => void };
 type SidebarPanes = { workgroups?: number; files?: number; sessions?: number };
 type WindowContext = DataContext & { projectLinkTarget?: string; projectDirectorySetupTarget?: string; projectCreation?: ProjectCreationIntent; selectedProjectId?: string; slot: number; sidebarProjectHeight?: number; sidebarPanes?: SidebarPanes; release: () => Promise<void> };
 async function saveFrozenAttachment(owner: BrowserWindow, file: { name: string; localPath: string; sha256: string; size: number }) {
@@ -90,7 +96,8 @@ if (process.platform === 'win32') app.setAppUserModelId('local.teamagent.user');
 app.setPath('userData', process.env.WORKBENCH_DATA_DIR || path.join(app.getPath('appData'), 'TeamAgentUser'));
 const applicationLogs = installLogging(app.getPath('userData'), 'user');
 const serverIdentities = new ServerIdentityStore(path.join(app.getPath('userData'), 'server-identities.json'));
-const accountWorkspaces = new AccountWorkspacePool<DataContext>(async (profile, seedRoot) => createDataContext(await migrateAccountWorkspace(app.getPath('userData'), profile, seedRoot)), async context => { await context.workbench.close(); await context.egress.stop(); });
+async function closeDataContext(context: DataContext) { await context.toolboxAgent.close(); await context.workbench.close(); await context.egress.stop(); }
+const accountWorkspaces = new AccountWorkspacePool<DataContext>(async (profile, seedRoot) => createDataContext(await migrateAccountWorkspace(app.getPath('userData'), profile, seedRoot)), closeDataContext);
 async function syncServerIdentities(clearKey?: string) {
   const identities = serverIdentities.snapshot();
   await Promise.all([...new Map([...contexts.values()].map(context => [context.workbench, context])).values()].map(async context => {
@@ -188,12 +195,32 @@ async function dispatch(action: string, raw: unknown, owner: BrowserWindow, pref
     }
     case 'toolbox.catalog.refresh': return context.toolbox.refresh(toolboxCardInput.parse(raw).cardId);
     case 'toolbox.catalog.remove': return context.toolbox.remove(toolboxCardInput.parse(raw).cardId);
+    case 'toolbox.agent.options': return context.toolboxAgent.options(toolboxAgentOptionsInput.parse(raw).cardId);
+    case 'toolbox.agent.configure': {
+      const { cardId, choice } = toolboxAgentConfigureInput.parse(raw);
+      return context.toolboxAgent.configure(cardId, choice);
+    }
+    case 'toolbox.agent.pick': {
+      const selected = await dialog.showOpenDialog(owner, { title: '选择本次工具运行的 UTF-8 参考文件', properties: ['openFile', 'multiSelections'],
+        filters: [{ name: '文本资料', extensions: ['txt', 'md', 'csv', 'tsv', 'json', 'jsonl', 'yaml', 'yml', 'log', 'xml', 'ini', 'toml'] }] });
+      return selected.canceled ? [] : context.toolboxAgent.pick(String(owner.id), selected.filePaths);
+    }
+    case 'toolbox.agent.start': return context.toolboxAgent.start(String(owner.id), toolboxAgentStartInput.parse(raw));
+    case 'toolbox.agent.list': return context.toolboxAgent.list();
+    case 'toolbox.agent.get': return context.toolboxAgent.get(toolboxAgentRunInput.parse(raw).id);
+    case 'toolbox.agent.followup': {
+      const { id, text } = toolboxAgentFollowupInput.parse(raw);
+      return context.toolboxAgent.followup(id, text);
+    }
+    case 'toolbox.agent.cancel': return context.toolboxAgent.cancel(toolboxAgentRunInput.parse(raw).id);
+    case 'toolbox.agent.finish': return context.toolboxAgent.finish(toolboxAgentRunInput.parse(raw).id);
     case 'toolbox.mcp.run': return context.toolbox.run(toolboxMcpRunInput.parse(raw));
     case 'toolbox.mcp.cancel': return context.toolbox.cancel(toolboxRequestInput.parse(raw).requestId);
     case 'toolbox.mcp.history': return context.toolbox.history();
     case 'toolbox.skill.use': {
       const p = toolboxSkillUseInput.parse(raw);
       workbench.assertWorkspace();
+      if (!supportsToolboxAgent(workbench.session(p.sessionId).provider)) throw Error('请选择 Codex 或 Claude Code 会话使用工具箱 Skill');
       if (active && context === personalContext) await alignPersonalRelay(active, 'session.send', { id: p.sessionId });
       const { skill, requiredMcp } = await (personalContext || active || context).toolbox.skill(p.cardId, p.entryId);
       const selection = await useToolboxSkill(workbench, p.sessionId, skill, requiredMcp);
@@ -211,15 +238,37 @@ async function dispatch(action: string, raw: unknown, owner: BrowserWindow, pref
     }
     case 'toolbox.trace.list': return workbench.traceAnalysis.list();
     case 'toolbox.trace.get': return workbench.traceAnalysis.get(z.object({ id: z.uuid() }).parse(raw).id);
+    case 'toolbox.trace.pick-many': {
+      const { filePaths } = await dialog.showOpenDialog(owner, {
+        title: '批量选择答题轨迹', properties: ['openFile', 'multiSelections'],
+        filters: [{ name: '答题轨迹', extensions: ['json'] }],
+      });
+      return workbench.traceAnalysis.pickTrajectories(filePaths);
+    }
+    case 'toolbox.trace.batch-start': {
+      const p = z.object({
+        goldId: z.uuid(), entries: z.array(z.object({ trajectoryId: z.uuid(), rowId: z.string().regex(/^\d+:\d+$/) })).min(2).max(traceBatchLimit),
+        outputDirectory: z.string().trim().min(1).optional(),
+      }).parse(raw);
+      return workbench.traceAnalysis.startBatch(p.goldId, p.entries, p.outputDirectory);
+    }
+    case 'toolbox.trace.batch-list': return workbench.traceAnalysis.listBatches();
+    case 'toolbox.trace.batch-get': return workbench.traceAnalysis.getBatch(z.object({ id: z.uuid() }).parse(raw).id);
+    case 'toolbox.trace.batch-cancel': return workbench.traceAnalysis.cancelBatch(z.object({ id: z.uuid() }).parse(raw).id);
+    case 'toolbox.trace.batch-resume': return workbench.traceAnalysis.resumeBatch(z.object({ id: z.uuid() }).parse(raw).id);
     case 'toolbox.trace.start': {
-      const p = z.object({ trajectoryId: z.uuid(), goldId: z.uuid(), rowId: z.string().regex(/^\d+:\d+$/) }).parse(raw);
-      return workbench.traceAnalysis.start(p.trajectoryId, p.goldId, p.rowId);
+      const p = z.object({ trajectoryId: z.uuid(), goldId: z.uuid(), rowId: z.string().regex(/^\d+:\d+$/), outputDirectory: z.string().trim().min(1).optional() }).parse(raw);
+      return workbench.traceAnalysis.start(p.trajectoryId, p.goldId, p.rowId, p.outputDirectory);
     }
     case 'toolbox.trace.retry': return workbench.traceAnalysis.retry(z.object({ id: z.uuid() }).parse(raw).id);
     case 'toolbox.trace.cancel': workbench.traceAnalysis.cancel(z.object({ id: z.uuid() }).parse(raw).id); return true;
     case 'toolbox.trace.evidence': {
       const p = z.object({ id: z.uuid(), reference: traceEvidenceSchema }).parse(raw);
       return workbench.traceAnalysis.evidence(p.id, p.reference);
+    }
+    case 'toolbox.trace.export-package': {
+      const p = z.object({ id: z.uuid(), outputDirectory: z.string().trim().min(1) }).parse(raw);
+      return workbench.traceAnalysis.exportPackage(p.id, p.outputDirectory);
     }
     case 'toolbox.trace.export': {
       const p = z.object({ id: z.uuid(), format: z.enum(['md', 'json']) }).parse(raw);
@@ -362,7 +411,10 @@ async function dispatch(action: string, raw: unknown, owner: BrowserWindow, pref
       });
     }
     case 'beta.set': { const p = z.object({ feature: z.enum(['sessionHandoff', 'subsessions', 'cursorDesktopSync']), enabled: z.boolean() }).parse(raw); return workbench.setBetaFeature(p.feature, p.enabled); }
-    case 'providers.detect': return workbench.detect();
+    case 'providers.detect': {
+      const input = z.object({ providers: z.array(z.enum(visibleAgentProviders)).min(1).max(visibleAgentProviders.length) }).strict().optional().parse(raw);
+      return workbench.detect(input?.providers);
+    }
     case 'account.sync': await workbench.accountSync.sync(); return workbench.accountSync.state;
     case 'account.sync.resolve': { const p = z.object({ key: z.string(), token: z.string(), choice: z.enum(['local', 'remote', 'merged', 'both']), fields: z.array(z.object({ path: z.array(z.string()).max(20), text: text })).max(100).optional() }).parse(raw); await workbench.accountSync.resolve(p.key, p.choice, p.token, p.fields); return workbench.accountSync.state; }
     case 'account.sync.undo': { await workbench.accountSync.undo(z.object({ id: z.string().uuid() }).parse(raw).id); return workbench.accountSync.state; }
@@ -1033,7 +1085,29 @@ async function createDataContext(root: string, personal = false): Promise<DataCo
     const username = workbench.store.settings.connections.at(-1)?.username || workbench.store.settings.workspaceSnapshot?.profile.username || '';
     egress = new EgressClientProxy(settings ? { ...settings, accessCode, username } : undefined, (host, port, signal, expectedServer) => (personal ? personalRelay?.workbench.remote : workbench.remote)?.openEgressTunnel(host, port, signal, expectedServer) || Promise.reject(new Error('请先登录中央节点'))); egress.on('changed', broadcast);
     if (settings?.enabled && accessCode) { await egress.start().catch(() => {}); if (!settings.viaSharedServer || workbench.remote.connected) void egress.probe().catch(() => {}); }
-    return { workbench, toolbox: new ToolboxCatalog(root), egress, egressSecretFile, broadcast, notice };
+    const toolbox = new ToolboxCatalog(root);
+    const claude = createClaudeToolboxDriver({ executable: () => resolveProvider('claude', workbench.store.settings.providerPaths.claude) });
+    const toolboxAgent = new ToolboxAgent(root, {
+      catalog: toolbox,
+      drivers: { claude, codex: createCodexToolboxDriver({ executable: () => resolveProvider('codex', workbench.store.settings.providerPaths.codex),
+        requestGuardEnabled: () => workbench.store.settings.codexRequestGuard ?? true,
+        certificateFile: () => workbench.store.settings.codexCaCertificate || '' }) },
+      models: async selected => {
+        if (selected === 'claude') {
+          await claude.inspect();
+          const catalog = await workbench.catalog(selected, root, 'direct');
+          const reasoningEfforts = claudeToolboxEfforts.map(id => ({ id }));
+          return { ...catalog, models: catalog.models.map(model => ({ ...model, reasoningEfforts })), defaultModel: 'sonnet' };
+        }
+        const catalog = await workbench.catalog('codex', root, 'direct');
+        const verifiedModels = ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-5.4'];
+        const models = catalog.models.filter(model => verifiedModels.includes(model.id));
+        const defaultModel = models.find(model => model.id === catalog.defaultModel)?.id
+          || verifiedModels.find(id => models.some(model => model.id === id));
+        return { models, defaultModel, modelError: catalog.modelError || (!models.length ? '当前 Codex 账号没有可用于独立运行的模型，请到 Agent 管理核对登录和 CLI 版本。' : undefined) };
+      },
+    });
+    return { workbench, toolbox, toolboxAgent, egress, egressSecretFile, broadcast, notice };
   } catch (error) { await workbench.close().catch(() => {}); await egress?.stop().catch(() => {}); throw error; }
 }
 async function createWindow(preferredSlot?: number, fresh = false, reuse?: { profile: import('../shared/types').ConnectionProfile; projectId?: string; projectCreation?: ProjectCreationIntent }) {
@@ -1048,7 +1122,7 @@ async function createWindow(preferredSlot?: number, fresh = false, reuse?: { pro
       if (reuse && !acquired.value.workbench.remote.connected) throw new Error('中央节点连接已断开，请重新连接');
     } else {
       const context = await createDataContext(path.join(app.getPath('userData'), 'window-state', String(slot)));
-      contexts.set(window, { ...context, selectedProjectId, slot, sidebarProjectHeight, sidebarPanes, release: async () => { await context.workbench.close(); await context.egress.stop(); } });
+      contexts.set(window, { ...context, selectedProjectId, slot, sidebarProjectHeight, sidebarPanes, release: () => closeDataContext(context) });
     }
     const context = contexts.get(window)!;
     const localProjects = personalContext?.workbench.projectSync.projects() || [];
@@ -1234,7 +1308,7 @@ async function finishQuit() {
     for (const [, current] of pending) current.workbench.activity.removeWindow(String(window.id));
   }
   for (const [window] of pending) { dismissWindow(window); if (!window.isDestroyed()) window.destroy(); }
-  try { await routeAccount(async () => { for (const [, context] of pending) await context.release(); if (personalContext) { await personalContext.workbench.close(); await personalContext.egress.stop(); } }); }
+  try { await routeAccount(async () => { for (const [, context] of pending) await context.release(); if (personalContext) await closeDataContext(personalContext); }); }
   catch (error) { await reportCloseFailure(error); }
   finally { applicationLogs.record('diagnostic', 'app.stopped'); await applicationLogs.close(); quitting = true; for (const [window] of pending) closingWindows.delete(window); closing = false; app.quit(); }
 }

@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { AgentCapabilityCatalog, AgentCapabilitySelection } from '../shared/types';
 import type { Workbench } from './workbench';
+import { supportsToolboxAgent } from '../shared/toolbox-agent';
 
 const { CORE_SCHEMA, load } = require('js-yaml') as {
   CORE_SCHEMA: unknown; load(text: string, options: { schema: unknown }): unknown;
@@ -67,6 +68,7 @@ export async function readToolboxSkill(directory: string): Promise<ToolboxSkill>
 }
 
 export async function resolveToolboxSkill(skill: ToolboxSkill, catalog: AgentCapabilityCatalog): Promise<AgentCapabilitySelection> {
+  if (!supportsToolboxAgent(catalog.provider)) throw new Error('请选择 Codex 或 Claude Code 会话使用工具箱 Skill');
   if (catalog.skillError) throw new Error(catalog.skillError);
   const candidates = catalog.skills.filter(item => item.kind === 'skill' && item.invocation === skill.name);
   if (!candidates.length) throw new Error(`当前会话未发现 Skill “${skill.name}”。请按该 AI 的方式配置此 Skill 目录后重试。`);
@@ -77,9 +79,7 @@ export async function resolveToolboxSkill(skill: ToolboxSkill, catalog: AgentCap
     return !!discovered && (samePath(discovered, expectedFile) || samePath(discovered, skill.directory));
   }));
   const matches = candidates.filter((_, i) => sameFile[i]);
-  // The Cursor ACP command list exposes an invocation name but no install path.
-  const selection = matches.find(item => item.enabled) || matches[0]
-    || (catalog.provider === 'cursor' && candidates.length === 1 && !candidates[0].path ? candidates[0] : undefined);
+  const selection = matches.find(item => item.enabled) || matches[0];
   if (!selection) throw new Error(`当前会话发现了同名 Skill “${skill.name}”，但安装路径与导入目录不一致。请核对 Skill 配置。`);
   if (!selection.enabled) throw new Error(selection.unavailableReason || `Skill “${skill.name}”已停用，请在当前 AI 的配置中启用后重试。`);
   return { id: selection.id, kind: selection.kind, name: selection.name };

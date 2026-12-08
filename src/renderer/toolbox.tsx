@@ -1,16 +1,18 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { ArrowRight, BadgeCheck, ChevronLeft, CircleAlert, Download, FileJson, FileSpreadsheet, FileText, Route, Workflow, X } from 'lucide-react';
+import { ArrowRight, BadgeCheck, ChevronLeft, CircleAlert, Download, FileJson, FileSpreadsheet, FileText, FolderOpen, Route, Workflow, X } from 'lucide-react';
 import type { WorkbenchAPI } from '../shared/types';
+import { displayAnnotationText as displayText } from '../shared/display-annotations';
 import {
-  legacyTraceStages, traceAssessmentLabels, traceBasisLabels, traceBusinessChain, traceBusinessNodeId, traceChainMermaid, traceExecutionChain, traceExecutionLabels,
-  traceJudgmentLabels, traceNoExecutionErrors, traceReviewLabels, traceStages, traceStatusLabels, traceStitchedChain,
+  legacyTraceStages, traceAssessmentLabels, traceBasisLabels, traceBatchLimit, traceBusinessChain, traceBusinessNodeId, traceChainMermaid, traceExecutionChain, traceExecutionLabels,
+  traceExpectedActionText, traceJudgmentLabels, traceNoExecutionErrors, traceReviewLabels, traceStages, traceStatusLabels, traceStitchedChain, traceVisibleJudgmentItems,
   type TraceBusinessCause, type TraceBusinessLink, type TraceChain, type TraceChains, type TraceEvidence, type TraceEvidenceDetail, type TraceExecutionCause,
-  type TraceFileSelection, type TraceFindingStep, type TraceIssue, type TraceRun, type TraceRunSummary,
+  type TraceBatchPick, type TraceBatchRun, type TraceBatchSummary, type TraceExpectedAction, type TraceFileSelection, type TraceFindingStep, type TraceIssue, type TraceOutputPackage, type TraceRun, type TraceRunSummary,
 } from '../shared/trace-analysis';
 import { uiErrorMessage } from '../shared/user-failure';
 import { ErrorLogLink } from './error-notice';
 import { MermaidDiagram } from './mermaid-diagram';
 import { ToolboxIntegrations, type ToolboxSessionProps } from './toolbox-integrations';
+import { proposeTraceGoldRow, TraceBatchHistory, TraceBatchInputs, TraceBatchProgress, type BatchGold, type BatchTrajectory } from './toolbox-trace-batch';
 import './toolbox.css';
 
 const action = (name: string) => 'toolbox.trace.' + name;
@@ -34,13 +36,20 @@ function EvidenceLinks({ references, sheet, show }: { references: TraceEvidence[
     </button>)}</span>;
 }
 
+function ExpectedAction({ action, ...evidence }: { action: TraceExpectedAction } & EvidenceProps) {
+  return <p className="trace-expected-action">
+    <strong>应执行</strong> {displayText(traceExpectedActionText(action))}
+    <EvidenceLinks references={[{ kind: 'trajectory', index: action.index }]} {...evidence}/>
+  </p>;
+}
+
 function Chain({ title, nodes, branch, ...evidence }: { title: string; nodes: TraceChains['reference']; branch?: number | null } & EvidenceProps) {
   return <section className="trace-chain" aria-label={title}>
     <h3>{branch === undefined ? <BadgeCheck size={15}/> : <Route size={15}/>} {title}</h3>
     <ol>{nodes.map((node, index) => {
       const highlighted = branch !== undefined && branch !== null && node.references.some(reference => reference.kind === 'trajectory' && reference.index === branch);
       return <li key={index} className={highlighted ? 'trace-branch' : undefined}>
-        <strong>{node.text}</strong>
+        <strong>{displayText(node.text)}</strong>
         <div className="trace-node-meta"><span>{traceBasisLabels[node.basis]}</span><EvidenceLinks references={node.references} {...evidence}/></div>
       </li>;
     })}</ol>
@@ -49,15 +58,15 @@ function Chain({ title, nodes, branch, ...evidence }: { title: string; nodes: Tr
 
 function ReviewChecks({ review, ...evidence }: { review: TraceFindingStep<unknown>['review'] } & EvidenceProps) {
   return <ul>{review.checks.map((check, index) => <li key={index}>
-    <strong>{check.target}</strong> <span className="toolbox-muted">· {traceReviewLabels[check.verdict]}</span>
-    <p>{check.reason} <EvidenceLinks references={check.references} {...evidence}/></p>
+    <strong>{displayText(check.target)}</strong> <span className="toolbox-muted">· {traceReviewLabels[check.verdict]}</span>
+    <p>{displayText(check.reason)} <EvidenceLinks references={check.references} {...evidence}/></p>
   </li>)}</ul>;
 }
 
 function IssueDetails({ issue, ...evidence }: { issue: TraceIssue } & EvidenceProps) {
   return <>
-    <p>{issue.observation}</p>
-    {issue.judgment !== 'correct' && <dl><dt>为什么</dt><dd>{issue.reason}</dd><dt>怎么查</dt><dd>{issue.nextCheck}</dd></dl>}
+    <p>{displayText(issue.observation)}</p>
+    {issue.judgment !== 'correct' && <dl><dt>为什么</dt><dd>{displayText(issue.reason ?? '')}</dd><dt>怎么查</dt><dd>{displayText(issue.nextCheck ?? '')}</dd></dl>}
     <EvidenceLinks references={issue.references} {...evidence}/>
   </>;
 }
@@ -101,25 +110,26 @@ function CauseGraph({ chain, decisionNodeIds = [], nodeId, ...evidence }: {
     return () => observer.disconnect();
   }, []);
   return <div className="trace-cause-graph" ref={graph}>
-    <MermaidDiagram source={traceChainMermaid(chain, wrappingWidth)} naturalSize/>
+    <MermaidDiagram source={traceChainMermaid(chain, { wrappingWidth })} naturalSize/>
     <details className="trace-graph-evidence">
       <summary>查看链图节点和证据</summary>
       <ul>{chain.nodes.map((node, index) => <li id={nodeId?.(index)} tabIndex={nodeId ? -1 : undefined} key={node.id}>
         <div className="trace-node-heading">
-          <strong>{node.title}</strong>
+          <strong>{displayText(node.title)}</strong>
           <span className={'toolbox-tag ' + (node.assessment ? assessmentClass[node.assessment] : 'review')}>
             {node.assessment ? traceAssessmentLabels[node.assessment] : '未判定'}
           </span>
           <span className="toolbox-tag">{traceChainNodeLabels[node.kind]}</span>
           {decisionNodeIds.includes(node.id) && <span className="toolbox-tag failed">误判节点</span>}
         </div>
-        {node.detail && <p>{node.detail}</p>}
-        {node.assessment !== 'correct' && node.assessmentReason && <p className="trace-assessment-reason"><strong>判断依据</strong> {node.assessmentReason}</p>}
+        {node.detail && <p>{displayText(node.detail)}</p>}
+        {node.assessment !== 'correct' && node.assessmentReason && <p className="trace-assessment-reason"><strong>判断依据</strong> {displayText(node.assessmentReason)}</p>}
+        {node.rootAction && <ExpectedAction action={node.rootAction} {...evidence}/>}
         <EvidenceLinks references={node.references} {...evidence}/>
       </li>)}</ul>
       <ul aria-label="节点关系">{chain.edges.map((edge, index) => <li key={index}>
-        {chain.nodes.find(node => node.id === edge.from)?.title} → {chain.nodes.find(node => node.id === edge.to)?.title}
-        {edge.label && ' · ' + edge.label}{edge.kind === 'inferred' && ' · 虚线'}
+        {displayText(chain.nodes.find(node => node.id === edge.from)?.title ?? '')} → {displayText(chain.nodes.find(node => node.id === edge.to)?.title ?? '')}
+        {edge.label && ' · ' + displayText(edge.label)}{edge.kind === 'inferred' && ' · 虚线'}
       </li>)}</ul>
     </details>
   </div>;
@@ -163,15 +173,15 @@ function BusinessNodeLinks({ businessLinks, businessItems, execution, nodeId, sh
   if (execution && showExecutionNode) return <ul className="trace-junction-paths" aria-label="执行回溯与业务归因的接点">
     {entries.map(([key, { target, title, source }]) => <li key={key}>
       {source && <>
-        <button type="button" className="text-button" onClick={() => showExecutionNode(source.id)}>{source.title}</button>
+        <button type="button" className="text-button" onClick={() => showExecutionNode(source.id)}>{displayText(source.title)}</button>
         <ArrowRight aria-hidden="true" size={14}/>
       </>}
-      <button type="button" className="text-button" onClick={() => focusFinding(target)}>{title}</button>
+      <button type="button" className="text-button" onClick={() => focusFinding(target)}>{displayText(title)}</button>
     </li>)}
   </ul>;
   return <div className="trace-business-links">
     <strong>回溯自业务节点</strong>
-    {entries.map(([key, { target, title }]) => <button type="button" className="text-button" key={key} onClick={() => focusFinding(target)}>{title}</button>)}
+    {entries.map(([key, { target, title }]) => <button type="button" className="text-button" key={key} onClick={() => focusFinding(target)}>{displayText(title)}</button>)}
   </div>;
 }
 
@@ -181,7 +191,7 @@ function CauseDetails({ item, ...evidence }: { item: TraceBusinessCause | TraceE
       {'category' in item && <span className="toolbox-tag">{traceExecutionLabels[item.category]}</span>}
       <span className={'toolbox-tag' + (item.basis === 'uncertain' ? ' review' : '')}>{traceBasisLabels[item.basis]}</span>
     </div>
-    <p>{item.reason}</p>
+    <p>{displayText(item.reason)}</p>
     <EvidenceLinks references={item.references} {...evidence}/>
   </>;
 }
@@ -202,11 +212,12 @@ function Causes({ items, businessItems, executionResult, nodeId, showJudgment, .
 } & EvidenceProps) {
   return <ul className="trace-finding-list">{items.map((item, index) => {
     const execution = 'category' in item;
-    const chain = execution ? traceExecutionChain(item, businessItems) : traceBusinessChain(item, businessItems, executionResult);
+    const chain = execution ? traceExecutionChain(item, businessItems, executionResult) : traceBusinessChain(item, businessItems, executionResult);
     return <li key={item.id ?? index}>
-      <h3>{item.title}</h3>
+      <h3>{displayText(item.title)}</h3>
       <CauseDetails item={item} {...evidence}/>
-      {execution && <BusinessNodeLinks businessLinks={visibleBusinessLinks(chain, item.businessLinks)} businessItems={businessItems} nodeId={nodeId}/>}
+      {execution && <BusinessNodeLinks businessLinks={visibleBusinessLinks(chain, item.businessLinks)} businessItems={businessItems}
+        execution={executionResult} nodeId={nodeId}/>}
       {!execution && showJudgment && !!item.judgmentItems?.length && <JudgmentLinks indices={item.judgmentItems} title="对应问题" show={showJudgment}/>}
       {chain && <CauseGraph chain={chain} decisionNodeIds={execution ? undefined : item.decisionNodeIds} nodeId={execution ? undefined : nodeIndex => nodeId(index, nodeIndex)} {...evidence}/>}
     </li>;
@@ -248,7 +259,7 @@ function ExecutionGraph({ result, businessItems, businessNodeId, ...evidence }: 
     <ul className="trace-finding-list" aria-label="执行根因">{result.items.map((item, index) => {
       const nodeIndex = chain.nodes.findIndex(node => node.id === item.nodeId);
       return <li key={item.id ?? index}>
-        <h3>{item.title}</h3>
+        <h3>{displayText(item.title)}</h3>
         <CauseDetails item={item} {...evidence}/>
         {nodeIndex >= 0 && <button type="button" className="text-button trace-node-jump" onClick={() => focusFinding(nodeId(nodeIndex))}>定位到链图节点</button>}
       </li>;
@@ -265,15 +276,17 @@ function ThreeStepResults({ run, ...evidence }: { run: TraceRun } & EvidenceProp
   const businessItems = business?.items ?? [];
   const hasJudgmentLinks = businessItems.some(item => item.judgmentItems?.length) || !!business?.outOfScopeJudgmentItems?.length;
   const hasIncorrectAnswer = judgment?.items.some(item => item.judgment === 'incorrect');
+  const visibleJudgments = traceVisibleJudgmentItems(judgment?.items ?? []);
   return <>
     {judgment && <FindingPanel title={traceStages[0].name} result={judgment} {...evidence}>
-      <ul className="trace-finding-list">{judgment.items.map((issue, index) => <li className="trace-problem" key={index} id={judgmentId(index + 1)} tabIndex={-1}>
-        <h3>{hasJudgmentLinks && (index + 1) + '. '}{issue.title}</h3>
-        <span className={'toolbox-tag ' + { incorrect: 'failed', correct: 'completed', uncertain: 'review' }[issue.judgment]}>
-          <CircleAlert size={13}/> {traceJudgmentLabels[issue.judgment]}
-        </span>
-        <IssueDetails issue={issue} {...evidence}/>
-      </li>)}</ul>
+      {visibleJudgments.length === 0 ? <p className="trace-finding-empty">没有判定为错误或暂无法判定的问题。</p> :
+        <ul className="trace-finding-list">{visibleJudgments.map(({ item: issue, number }) => <li className="trace-problem" key={number} id={judgmentId(number)} tabIndex={-1}>
+          <h3>{hasJudgmentLinks && number + '. '}{displayText(issue.title)}</h3>
+          <span className={'toolbox-tag ' + (issue.judgment === 'incorrect' ? 'failed' : 'review')}>
+            <CircleAlert size={13}/> {traceJudgmentLabels[issue.judgment]}
+          </span>
+          <IssueDetails issue={issue} {...evidence}/>
+        </li>)}</ul>}
     </FindingPanel>}
     {(businessItems.some(item => item.chain) || execution?.chain || execution?.items.some(item => item.chain)) && <div className="trace-graph-legend" aria-label="链图图例">
       <span><i aria-hidden="true"/>实线表示有记录支持的先后顺序或联系</span>
@@ -289,7 +302,7 @@ function ThreeStepResults({ run, ...evidence }: { run: TraceRun } & EvidenceProp
     </FindingPanel>}
     {execution && <FindingPanel title={traceStages[2].name} result={execution} {...evidence}>
       {execution.chain ? <ExecutionGraph result={execution} businessItems={businessItems} businessNodeId={nodeId} {...evidence}/> :
-        execution.items.length > 0 && <Causes items={execution.items} businessItems={businessItems} nodeId={nodeId} {...evidence}/>}
+        execution.items.length > 0 && <Causes items={execution.items} businessItems={businessItems} executionResult={execution} nodeId={nodeId} {...evidence}/>}
       {execution.coverage === 'insufficient' && <p className="trace-finding-empty">现有材料不足以完整确认工具或 Skill 的执行情况。</p>}
       {execution.coverage === 'complete' && execution.items.length === 0 && <p className="trace-finding-empty">{traceNoExecutionErrors}</p>}
     </FindingPanel>}
@@ -301,12 +314,12 @@ function LegacyResults({ run, ...evidence }: { run: TraceRun } & EvidenceProps) 
   const chains = run.chainReview?.revision || run.chains;
   const reviews = [{ name: '问题复核', review: run.issueReview }, { name: '归因链复核', review: run.chainReview }];
   return <>
-    {issue && <article className="toolbox-panel trace-problem">
-      <div className="toolbox-actions"><span className={'toolbox-tag ' + { incorrect: 'failed', correct: 'completed', uncertain: 'review' }[issue.judgment]}><CircleAlert size={13}/> {traceJudgmentLabels[issue.judgment]}</span>
+    {issue && issue.judgment !== 'correct' && <article className="toolbox-panel trace-problem">
+      <div className="toolbox-actions"><span className={'toolbox-tag ' + (issue.judgment === 'incorrect' ? 'failed' : 'review')}><CircleAlert size={13}/> {traceJudgmentLabels[issue.judgment]}</span>
         <span className="toolbox-tag">{run.issueReview ? '问题复核 · ' + traceReviewLabels[run.issueReview.verdict] : '待问题复核'}</span>
         {issue.index !== null && <button type="button" className="text-button" onClick={() => evidence.show({ kind: 'trajectory', index: issue.index! })}>index {issue.index}</button>}
       </div>
-      <h2>{issue.title}</h2>
+      <h2>{displayText(issue.title)}</h2>
       <IssueDetails issue={issue} {...evidence}/>
     </article>}
     {chains && <section className="trace-chains" aria-labelledby="trace-chain-title">
@@ -318,7 +331,7 @@ function LegacyResults({ run, ...evidence }: { run: TraceRun } & EvidenceProps) 
         <Chain title="金标归因链" nodes={chains.reference} {...evidence}/>
         <Chain title="原答推理链" nodes={chains.original} branch={chains.index} {...evidence}/>
       </div>
-      <p className="trace-divergence">{chains.divergence}
+      <p className="trace-divergence">{displayText(chains.divergence)}
         {chains.index !== null && <EvidenceLinks references={[{ kind: 'trajectory', index: chains.index }]} {...evidence}/>}
       </p>
     </section>}
@@ -332,14 +345,42 @@ function LegacyResults({ run, ...evidence }: { run: TraceRun } & EvidenceProps) 
   </>;
 }
 
+function TraceOutputDirectory({ value, disabled, onChange, onChoose, children }: {
+  value: string;
+  disabled: boolean;
+  onChange(value: string): void;
+  onChoose(): void;
+  children?: React.ReactNode;
+}) {
+  const label = useId();
+  return <div className="trace-directory">
+    <label htmlFor={label}>输出目录</label>
+    <div className="trace-directory-controls">
+      <input id={label} type="text" value={value} autoComplete="off" spellCheck={false} disabled={disabled}
+        placeholder="粘贴完整目录路径，或选择文件夹" onChange={event => onChange(event.target.value)}/>
+      <button type="button" className="secondary compact" disabled={disabled} onClick={onChoose}><FolderOpen size={14}/> 选择目录</button>
+      {children}
+    </div>
+  </div>;
+}
+
 export function Toolbox({ api, visit, ...sessions }: ToolboxSessionProps & { api: WorkbenchAPI; visit: number }) {
-  const [page, setPage] = useState<'catalog' | 'input' | 'run'>('catalog');
+  const [page, setPage] = useState<'catalog' | 'input' | 'run' | 'batch-input' | 'batch-run'>('catalog');
   const [runs, setRuns] = useState<TraceRunSummary[]>();
   const [runId, setRunId] = useState('');
   const [run, setRun] = useState<TraceRun>();
   const [trajectory, setTrajectory] = useState<Extract<TraceFileSelection, { kind: 'trajectory' }>>();
   const [gold, setGold] = useState<Extract<TraceFileSelection, { kind: 'gold' }>>();
   const [rowId, setRowId] = useState('');
+  const [outputDirectory, setOutputDirectory] = useState('');
+  const [batchId, setBatchId] = useState('');
+  const [batch, setBatch] = useState<TraceBatchRun>();
+  const [recentBatches, setRecentBatches] = useState<TraceBatchSummary[]>();
+  const [batchTrajectories, setBatchTrajectories] = useState<BatchTrajectory[]>([]);
+  const [batchGold, setBatchGold] = useState<BatchGold>();
+  const [batchOverrides, setBatchOverrides] = useState<Record<string, string>>({});
+  const [batchFileErrors, setBatchFileErrors] = useState<TraceBatchPick['errors']>([]);
+  const [exportDirectoryOverride, setExportDirectoryOverride] = useState<string>();
   const [error, setError] = useState('');
   const [readError, setReadError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -367,6 +408,15 @@ export function Toolbox({ api, visit, ...sessions }: ToolboxSessionProps & { api
           if (canceled) return;
           setRun(next);
           if (next.status === 'running') timer = setTimeout(load, 1100);
+        } else if (page === 'batch-run') {
+          const next = await api.call<TraceBatchRun>(action('batch-get'), { id: batchId });
+          if (canceled) return;
+          setBatch(next);
+          if (next.status === 'running') timer = setTimeout(load, 1300);
+        } else if (page === 'batch-input') {
+          const recent = await api.call<TraceBatchSummary[]>(action('batch-list'));
+          if (canceled) return;
+          setRecentBatches(recent);
         } else {
           const recent = await api.call<TraceRunSummary[]>(action('list'));
           if (canceled) return;
@@ -378,7 +428,7 @@ export function Toolbox({ api, visit, ...sessions }: ToolboxSessionProps & { api
     }
     void load();
     return () => { canceled = true; clearTimeout(timer); };
-  }, [api, page, runId, refresh]);
+  }, [api, page, runId, batchId, refresh]);
 
   const perform = async (fn: () => Promise<void>) => {
     if (operation.current) return;
@@ -399,15 +449,74 @@ export function Toolbox({ api, visit, ...sessions }: ToolboxSessionProps & { api
       setRowId(input.rows.length === 1 ? input.rows[0].id : '');
     }
   });
+  const chooseBatchTrajectories = () => perform(async () => {
+    const selection = await api.call<TraceBatchPick>(action('pick-many'));
+    if (!selection.files.length && !selection.errors.length) return;
+    const trajectories = new Map(batchTrajectories.map(file => [file.id, file]));
+    const errors = [...selection.errors];
+    for (const file of selection.files) {
+      if (!trajectories.has(file.id) && trajectories.size >= traceBatchLimit) {
+        errors.push({ name: file.name, message: '这批已达 ' + traceBatchLimit + ' 条，移除不需要的轨迹后可继续添加' });
+      } else {
+        trajectories.set(file.id, file);
+      }
+    }
+    setBatchTrajectories([...trajectories.values()]);
+    setBatchFileErrors(errors);
+  });
+  const chooseBatchGold = () => perform(async () => {
+    const picked = await api.call<TraceFileSelection | null>(action('pick'), { kind: 'gold' });
+    if (picked?.kind !== 'gold') return;
+    setBatchGold(picked);
+    setBatchOverrides({});
+  });
   const openRun = (id: string, current?: TraceRun) => {
     setRunId(id);
     setRun(current);
+    setExportDirectoryOverride(undefined);
     navigate('run');
   };
   const start = () => perform(async () => {
     if (!trajectory || !gold || !rowId) return;
-    const started = await api.call<TraceRun>(action('start'), { trajectoryId: trajectory.id, goldId: gold.id, rowId });
+    const directory = outputDirectory.trim();
+    const started = await api.call<TraceRun>(action('start'), {
+      trajectoryId: trajectory.id, goldId: gold.id, rowId, ...(directory ? { outputDirectory: directory } : {}),
+    });
     openRun(started.id, started);
+  });
+  const batchRows = Object.fromEntries(batchTrajectories.map(file => [
+    file.id, batchOverrides[file.id] ?? (batchGold ? proposeTraceGoldRow(file, batchGold.rows) : ''),
+  ]));
+  const openBatch = (id: string, current?: TraceBatchRun) => {
+    setBatchId(id);
+    setBatch(current);
+    navigate('batch-run');
+  };
+  const startBatch = () => perform(async () => {
+    if (!batchGold || batchTrajectories.length < 2 || batchTrajectories.some(item => !batchRows[item.id])) return;
+    const directory = outputDirectory.trim();
+    const started = await api.call<TraceBatchRun>(action('batch-start'), {
+      goldId: batchGold.id,
+      entries: batchTrajectories.map(({ id }) => ({ trajectoryId: id, rowId: batchRows[id] })),
+      ...(directory ? { outputDirectory: directory } : {}),
+    });
+    openBatch(started.id, started);
+  });
+  const controlBatch = (operation: 'batch-cancel' | 'batch-resume') => perform(async () => {
+    const next = await api.call<TraceBatchRun>(action(operation), { id: batchId });
+    setBatch(next);
+    setRefresh(value => value + 1);
+  });
+  const chooseOutputDirectory = (setDirectory: (directory: string) => void) => perform(async () => {
+    const directory = await api.call<string>('choose.directory');
+    if (directory) setDirectory(directory);
+  });
+  const exportDirectory = exportDirectoryOverride ?? run?.outputDirectory ?? outputDirectory;
+  const exportPackage = () => perform(async () => {
+    const directory = exportDirectory.trim();
+    if (!directory || run?.status !== 'completed') return;
+    const output = await api.call<TraceOutputPackage>(action('export-package'), { id: run.id, outputDirectory: directory });
+    setRun(current => current?.id === run.id ? { ...current, outputDirectory: directory, output, outputError: undefined } : current);
   });
   const retry = () => perform(async () => {
     const next = await api.call<TraceRun>(action('retry'), { id: runId });
@@ -427,7 +536,9 @@ export function Toolbox({ api, visit, ...sessions }: ToolboxSessionProps & { api
 
   const selectedRow = gold?.rows.find(row => row.id === rowId);
   const references: EvidenceProps = { sheet: run?.source.sheet || '', show: ref => void showEvidence(ref) };
-  const stages = run?.workflow === 'three-step' ? traceStages : legacyTraceStages;
+  const stages = run?.workflow === 'three-step'
+    ? (run.status === 'completed' && run.stage === 3 ? traceStages.slice(0, 3) : traceStages)
+    : legacyTraceStages;
 
   return <div className="toolbox-page">
     {(error || readError) && <div className="inline-error toolbox-error" role="alert">
@@ -442,7 +553,10 @@ export function Toolbox({ api, visit, ...sessions }: ToolboxSessionProps & { api
           <h2>错误轨迹分析</h2>
           <p>对照答题轨迹与金标，判断原答正误，定位业务根因和工具、Skill 执行错误。</p>
           <div className="toolbox-card-footer"><span>轨迹 JSON · 金标 XLSX</span>
-            <button type="button" className="primary compact" onClick={() => navigate('input')}>打开工具 <ArrowRight size={14}/></button>
+            <div className="toolbox-actions">
+              <button type="button" className="secondary compact" onClick={() => navigate('batch-input')}>批量分析</button>
+              <button type="button" className="primary compact" onClick={() => navigate('input')}>打开工具 <ArrowRight size={14}/></button>
+            </div>
           </div>
         </article>
       </ToolboxIntegrations>
@@ -450,9 +564,11 @@ export function Toolbox({ api, visit, ...sessions }: ToolboxSessionProps & { api
         <h2>最近运行</h2>
         {runs?.map(item => <article className="toolbox-record" key={item.id}>
           <span className="toolbox-card-icon"><FileText size={17}/></span>
-          <div><h3>{item.title}</h3><p>{time(item.createdAt)} · {item.source.sheet} 第 {item.source.row} 行</p></div>
+          <div><h3>{displayText(item.title)}</h3><p>{time(item.createdAt)} · {item.source.sheet} 第 {item.source.row} 行</p></div>
           <div className="toolbox-actions"><span className={'toolbox-tag ' + item.status}>{traceStatusLabels[item.status]}</span>
-            <button type="button" className="text-button" onClick={() => openRun(item.id)}>{item.status === 'running' ? '查看进度' : '查看结果'} <ArrowRight size={14}/></button>
+            <button type="button" className="text-button" onClick={() =>
+              item.status === 'queued' && item.batchId ? openBatch(item.batchId) : openRun(item.id)
+            }>{item.status === 'running' || item.status === 'queued' ? '查看进度' : '查看结果'} <ArrowRight size={14}/></button>
           </div>
         </article>)}
         {runs?.length === 0 && <p className="toolbox-muted">还没有运行记录</p>}
@@ -462,9 +578,18 @@ export function Toolbox({ api, visit, ...sessions }: ToolboxSessionProps & { api
       <button type="button" className="text-button toolbox-back" disabled={busy} onClick={() => navigate('catalog')}><ChevronLeft size={15}/> 工具箱</button>
       <header className="toolbox-heading">
         <div><h1>错误轨迹分析</h1><p>从答题轨迹和金标定位误判，并复核结论的依据。</p></div>
-        {page === 'run' && <button type="button" className="secondary" disabled={busy} onClick={() => navigate('input')}>分析输入</button>}
-        {page === 'input' && runId && <button type="button" className="secondary" disabled={busy} onClick={() => navigate('run')}>查看当前分析</button>}
+        <div className="toolbox-actions">
+          {page === 'run' && (run?.batchId
+            ? <button type="button" className="secondary" disabled={busy} onClick={() => openBatch(run.batchId!)}>返回批次</button>
+            : <button type="button" className="secondary" disabled={busy} onClick={() => navigate('input')}>分析输入</button>)}
+          {page === 'batch-run' && <button type="button" className="secondary" disabled={busy} onClick={() => navigate('batch-input')}>批量分析输入</button>}
+          {page === 'input' && runId && <button type="button" className="secondary" disabled={busy} onClick={() => navigate('run')}>查看当前分析</button>}
+        </div>
       </header>
+      {(page === 'input' || page === 'batch-input') && <nav className="trace-input-mode" aria-label="分析模式">
+        <button type="button" disabled={busy} aria-pressed={page === 'input'} onClick={() => navigate('input')}>单条分析</button>
+        <button type="button" disabled={busy} aria-pressed={page === 'batch-input'} onClick={() => navigate('batch-input')}>批量分析</button>
+      </nav>}
       {page === 'input' && <section className="toolbox-panel" aria-labelledby="trace-input-title">
         <h2 id="trace-input-title">配置分析输入</h2>
         <div className="toolbox-inputs">
@@ -482,19 +607,42 @@ export function Toolbox({ api, visit, ...sessions }: ToolboxSessionProps & { api
           <label htmlFor="trace-gold-row">匹配的金标行</label>
           <select id="trace-gold-row" value={rowId} disabled={busy} onChange={event => setRowId(event.target.value)}>
             <option value="" disabled>选择与这条轨迹对应的题目</option>
-            {gold.rows.map(row => <option key={row.id} value={row.id}>{row.sheet} · 第 {row.row} 行 · {row.preview}</option>)}
+            {gold.rows.map(row => <option key={row.id} value={row.id}>{row.sheet} · 第 {row.row} 行 · {displayText(row.preview)}</option>)}
           </select>
-          {selectedRow && <p>{selectedRow.preview}</p>}
+          {selectedRow && <p>{displayText(selectedRow.preview)}</p>}
         </div>}
+        <div className="trace-output-config">
+          <TraceOutputDirectory value={outputDirectory} disabled={busy} onChange={setOutputDirectory}
+            onChoose={() => void chooseOutputDirectory(setOutputDirectory)}/>
+          <p className="toolbox-muted">可选。设置后，分析完成时自动导出原始轨迹、Markdown 报告和下游数据。</p>
+        </div>
         <div className="toolbox-form-footer">
           <p>使用本机 Codex CLI 按需读取本地材料，由两个 Agent 分别负责生成和检查。</p>
           <button type="button" className="primary" disabled={busy || !trajectory || !rowId} onClick={() => void start()}>{busy ? '处理中…' : '开始分析'} <ArrowRight size={15}/></button>
         </div>
       </section>}
 
+      {page === 'batch-input' && <>
+        <TraceBatchInputs trajectories={batchTrajectories} gold={batchGold} rowIds={batchRows} overrides={batchOverrides} fileErrors={batchFileErrors}
+          busy={busy} chooseTrajectories={() => void chooseBatchTrajectories()} chooseGold={() => void chooseBatchGold()}
+          removeTrajectory={id => setBatchTrajectories(files => files.filter(file => file.id !== id))}
+          pair={(id, next) => setBatchOverrides(overrides => ({ ...overrides, [id]: next }))} start={() => void startBatch()}>
+          <div className="trace-output-config">
+            <TraceOutputDirectory value={outputDirectory} disabled={busy} onChange={setOutputDirectory}
+              onChoose={() => void chooseOutputDirectory(setOutputDirectory)}/>
+            <p className="toolbox-muted">可选。所有成功结果都会自动导出，每题单独建目录。</p>
+          </div>
+        </TraceBatchInputs>
+        <TraceBatchHistory batches={recentBatches} busy={busy} show={openBatch}/>
+      </>}
+      {page === 'batch-run' && (batch
+        ? <TraceBatchProgress batch={batch} busy={busy} show={item => openRun(item.id, item)}
+          stop={() => void controlBatch('batch-cancel')} resume={() => void controlBatch('batch-resume')}/>
+        : !readError && <p className="toolbox-muted" role="status">正在读取批量分析记录…</p>)}
+
       {page === 'run' && (run ? <>
         <div className="toolbox-run-header">
-          <div><h2>{run.title}</h2><p>{run.trajectoryFile} · {run.goldFile} · {run.source.sheet} 第 {run.source.row} 行</p></div>
+          <div><h2>{displayText(run.title)}</h2><p>{run.trajectoryFile} · {run.goldFile} · {run.source.sheet} 第 {run.source.row} 行</p></div>
           <div className="toolbox-actions">
             <span className={'toolbox-tag ' + run.status} aria-live="polite">{traceStatusLabels[run.status]}</span>
             {run.status === 'running' && <button type="button" className="secondary compact" disabled={busy} onClick={() => void perform(async () => { await api.call(action('cancel'), { id: runId }); })}>取消分析</button>}
@@ -505,13 +653,24 @@ export function Toolbox({ api, visit, ...sessions }: ToolboxSessionProps & { api
             </>}
           </div>
         </div>
-        <ol className={'trace-stages' + (run.workflow === 'three-step' ? '' : ' legacy')} aria-label="分析进度">
+        <ol className={'trace-stages' + (stages.length === 4 ? ' four-stages' : '')} aria-label="分析进度">
           {stages.map((stage, index) => <li key={stage.name} data-state={index < run.stage ? 'done' : index === run.stage ? 'current' : 'waiting'} aria-current={index === run.stage ? 'step' : undefined}>
             <span className="trace-step" aria-hidden="true">{index < run.stage ? '✓' : index + 1}</span>
             <div><strong>{stage.name}</strong><small>{stage.agent} · {phaseStatus(run, index)}</small></div>
           </li>)}
         </ol>
         {run.error && <p className="inline-error toolbox-error" role="alert">{run.error}</p>}
+        {run.status === 'running' && run.outputDirectory && <p className="toolbox-muted trace-output-location">分析完成后将导出到 {run.outputDirectory}</p>}
+        {run.status === 'completed' && run.workflow === 'three-step' && <section className="toolbox-panel trace-export-panel" aria-label="导出分析文件">
+          <TraceOutputDirectory value={exportDirectory} disabled={busy} onChange={setExportDirectoryOverride}
+            onChoose={() => void chooseOutputDirectory(setExportDirectoryOverride)}>
+            <button type="button" className="primary compact" disabled={busy || !exportDirectory.trim()} onClick={() => void exportPackage()}>
+              <Download size={14}/> 导出分析文件
+            </button>
+          </TraceOutputDirectory>
+          {run.output && <p className="toolbox-muted" role="status">已导出原始轨迹、Markdown 报告和下游数据到 {run.output.directory}</p>}
+          {run.outputError && <p className="inline-error" role="alert">自动导出失败，分析结果已保留。{run.outputError}</p>}
+        </section>}
         <div className={'trace-result-layout' + (evidence ? ' has-evidence' : '')}>
           <div className="trace-output">
             {run.workflow === 'three-step' ? <ThreeStepResults run={run} {...references}/> : <LegacyResults run={run} {...references}/>}
@@ -520,7 +679,7 @@ export function Toolbox({ api, visit, ...sessions }: ToolboxSessionProps & { api
             <header><h3>证据详情</h3><button type="button" className="icon" aria-label="关闭证据" onClick={closeEvidence}><X size={16}/></button></header>
             {evidence.loading && <p role="status">正在读取证据…</p>}
             {evidence.error && <p className="inline-error" role="alert">{evidence.error}</p>}
-            {evidence.detail && <><strong>{evidence.detail.label}</strong><pre>{evidence.detail.text}</pre></>}
+            {evidence.detail && <><strong>{evidence.detail.label}</strong><pre>{displayText(evidence.detail.text)}</pre></>}
           </aside>}
         </div>
       </> : !readError && <p className="toolbox-muted" role="status">正在读取分析记录…</p>)}

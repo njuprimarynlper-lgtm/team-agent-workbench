@@ -7,11 +7,14 @@ import type { BackgroundTextConversation } from './background-text';
 import { redactLogText } from './logging';
 import { atomicJson } from './store';
 import { readAnalysisGold, readAnalysisTrace, type GoldRow, type TraceInput } from './trace-analysis-input';
+import { traceGoldColumns, traceOutputDirectory, writeTraceOutputPackage } from './trace-analysis-output';
+import { displayAnnotationText } from '../shared/display-annotations';
 import {
-  traceBusinessStepSchema, traceExecutionStepSchema, traceFindingReviewSchema, traceJudgmentStepSchema, traceStages,
+  traceBatchLimit, traceBusinessStepSchema, traceExecutionStepSchema, traceFindingReviewSchema, traceJudgmentStepSchema, traceRootActionSchema, traceStages,
   traceAssessmentLabels, traceBasisLabels, traceBusinessChain, traceBusinessErrorTargets, traceChainMermaid, traceExecutionChain, traceExecutionLabels,
-  traceJudgmentLabels, traceNoExecutionErrors, traceReviewLabels, traceStitchedChain,
+  traceExecutionRootCandidates, traceJudgmentLabels, traceNoExecutionErrors, traceReviewLabels, traceStitchedChain, traceVisibleJudgmentItems,
   type TraceBusinessLink, type TraceChain, type TraceEvidence, type TraceEvidenceDetail, type TraceFileSelection, type TraceFindingStep, type TraceRun, type TraceRunSummary,
+  type TraceBatchEntry, type TraceBatchPick, type TraceBatchRun, type TraceBatchSummary,
 } from '../shared/trace-analysis';
 
 type SelectedInput = { name: string; file: string; at: number } & ({ kind: 'trajectory'; data: TraceInput } | { kind: 'gold'; rows: GoldRow[] });
@@ -19,27 +22,52 @@ type MaterialPaths = { trajectory: string; gold: string };
 type SavedRun = {
   version: 1; trace: TraceInput; gold: GoldRow; run: TraceRun; paths?: MaterialPaths;
   verifiedBusinessLinks?: TraceBusinessLink[];
+  goldColumns?: ReturnType<typeof traceGoldColumns>;
 };
 type ActiveRun = { controller: AbortController; task: Promise<void> };
+type BatchRecord = { version: 1; id: string; createdAt: string; runs: TraceRunSummary[]; stopped?: boolean };
+type ActiveBatch = { id: string; stop?: 'cancel' | 'shutdown'; runs: Map<string, TraceRunSummary>; task: Promise<void> };
 type AgentFactory = (tool: BackgroundReadTool) => BackgroundTextConversation;
 
 const maxRecent = 20;
 const selectionLifetime = 30 * 60 * 1000;
 const runName = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
-const sourceContract = '引用使用 references 数组。轨迹引用为 {"kind":"trajectory","index":160}，金标引用为 {"kind":"gold","cell":"C2"}。只能引用本题材料中真实存在的步骤和单元格。';
+const sourceContract = '引用使用 references 数组。轨迹引用为 {"kind":"trajectory","index":160}，金标引用为 {"kind":"gold","cell":"C2"}。每个对象最多 12 条，优先保留能直接支撑该判断的证据。这里只能引用本题材料中真实存在的步骤和单元格。';
 const issueContract = '问题对象含 judgment（correct、incorrect 或 uncertain）、title、index（步骤整数或 null）、observation、references。错误或无法判断时必须填 reason 和 nextCheck。答错时 index 必须是一个具体的证据步骤。正确时只写做了什么，省略 reason 和 nextCheck。';
 const coverageContract = 'coverage 为 complete（材料足以完成核查）或 insufficient（材料缺失或检查不足）。';
 const causeContract = 'items 每项含 id、title、reason、basis（observed、inferred 或 uncertain）、references。' + coverageContract;
 const graphContract = 'chain 的 nodes 每项含 id、title、detail、kind（observed 为材料事实、inferred 为推断、guidance 为本应采用的指导）、references、assessment（correct 正确、incorrect 错误、uncertain 无法判断）、assessmentReason（错误或无法判断时必填，正确时省略）；edges 每项含 from、to、kind（observed 为事实步骤间有依据的先后或联系，inferred 为推断、建议或对照），可加 label 标明分支。id 用字母或下划线开头，后接字母、数字、下划线或短横。标题尽量标出原轨迹条号。按实际顺序连接，每张图至少两节点，可分叉和汇合，所有节点连通且无环。虚线表示推断、建议或对照，事实节点要有真实引用。';
 const assessmentContract = '每个节点都要单独判定其中的做法、说法或推理是否正确，即使该做法确实发生也可能是错的。混合了正确事实与错误推论时拆成不同节点。关键误判和执行根因节点标 incorrect。正确的节点只说明当时做了什么或建议查什么，省略 assessmentReason。错误时在 assessmentReason 说清哪一步有错、为什么该证据撑不起结论。无法判断时指出缺的证据。建议节点只评价该查法是否适用，不把尚未实施说成已完成。';
 const businessContract = '返回 {items,coverage,outOfScopeJudgmentItems}。每项另含一张 chain、decisionNodeIds（图中直接造成最终误判的推理节点 id）和 judgmentItems（相关的第 1 步已判错问题编号，不是轨迹 index）。未导向最终错误结论的问题只填编号到 outOfScopeJudgmentItems，供归属校验，不能出现在图的节点、路径或标题中。每个编号最多出现一次，coverage 为 complete 时必须覆盖所有已判错编号。' + causeContract + graphContract + assessmentContract;
-const executionContract = '返回 {items,coverage,chain,businessLinks}。所有根因共享一张 chain，不在 items 中重复图。每项另含 category（tool_call、skill_missing、skill_not_followed、other）和 nodeId（指向共享图中该根因的节点）。businessLinks 每项含 causeId、nodeId、from，分别为已检查第 2 步的业务图 id、该图内的错误节点 id、共享执行图的衔接节点 id。业务节点可以是 decisionNodeIds 标记的误判，也可以是沿业务图箭头通向该误判的上游错误。有执行根因和可用业务链时至少关联一个业务节点；没有可用业务链时链接为空。无此类根因时 items 和 businessLinks 为空、chain 为 null。' + causeContract + graphContract + assessmentContract;
+const executionContract = '返回 {items,coverage,chain,businessLinks}。所有根因共享一张 chain，不在 items 中重复图。每项另含 category（tool_call 已调用但调用有误、tool_missing 漏调用工具、skill_missing 漏调用 Skill、skill_not_followed 未按 Skill 要求执行、other）和 nodeId（指向共享图中该根因的节点）。businessLinks 每项含 causeId、nodeId、from，分别为已检查第 2 步的业务图 id、该图内的错误节点 id、共享执行图的衔接节点 id。业务节点可以是 decisionNodeIds 标记的误判，也可以是沿业务图箭头通向该误判的上游错误。有执行根因和可用业务链时至少关联一个业务节点；没有可用业务链时链接为空。无此类根因时 items 和 businessLinks 为空、chain 为 null。' + causeContract + graphContract + assessmentContract;
+const rootActionContract = '补充调用时机。阅读已复核的第三步执行链，只选择最上游、最能解释后续业务误判的执行根因，最多补一项。查原轨迹确认前置条件与应介入的确切时机；有多个数据就绪事件时，用足以交接的那一步。只写当时能直接纠正该根因的一次调用或交接，保留必要输入，省略后续诊断和金标复盘。只有轨迹明确证明某个具体 Skill 或工具适合该操作时，才写它的名称。如果原要求只规定交给某类能力，写明该能力的用途与交接对象。返回 {"rootAction":{"causeId":"候选根因的 id","index":原轨迹步骤号,"timing":"before/at/after 之一","action":"具体调用或操作","reason":"该时机的轨迹依据"}}。action 和 reason 各用一句短话，最多 100 字。若没有已证实的可执行动作或无法定位真实步骤，返回 {"rootAction":null}。保持已复核的结论和归因链，仅返回这一个字段。';
 const reviewContract = '返回 {verdict,checks,revision}。verdict 为 passed、revised 或 insufficient，checks 每项含 target、verdict、reason、references。只有 revised 时 revision 填入与候选稿同结构的完整修订稿，其余为 null。依据材料独立检查，允许增补遗漏和删除无依据条目。';
 
 function toSummary(run: TraceRun): TraceRunSummary {
-  const { id, createdAt, updatedAt, title, trajectoryFile, goldFile, source, status, stage, workflow } = run;
-  return { id, createdAt, updatedAt, title, trajectoryFile, goldFile, source, status, stage, workflow };
+  const { id, createdAt, updatedAt, title, trajectoryFile, goldFile, source, status, stage, workflow, outputDirectory, output, outputError, batchId, error } = run;
+  return { id, createdAt, updatedAt, title, trajectoryFile, goldFile, source, status, stage, workflow, outputDirectory, output, outputError, batchId, error };
 }
+
+function goldQuestionNumbers(rows: GoldRow[]) {
+  const headerColumns = new Map<string, string>();
+  const numbers = new Map<string, number>();
+  for (const row of rows) {
+    const sheetId = row.id.split(':')[0];
+    const column = headerColumns.get(sheetId);
+    if (!column) {
+      const header = row.cells.find(cell => /^(题号|题目编号|question(?:number|no|id))$/i.test(cell.text.replace(/[\s_.-]/g, '')));
+      if (header) headerColumns.set(sheetId, header.cell.replace(/\d+$/, ''));
+      continue;
+    }
+    const text = row.cells.find(cell => cell.cell === column + row.row)?.text;
+    const number = text?.match(/^(?:第\s*)?(\d+)(?:\s*题)?$/)?.[1];
+    if (number && Number.isSafeInteger(Number(number))) numbers.set(row.id, Number(number));
+  }
+  return numbers;
+}
+
+const batchSummary = (record: BatchRecord): TraceBatchSummary => ({ id: record.id, createdAt: record.createdAt, count: record.runs.length });
+const inputPathKey = (file: string) => process.platform === 'win32' ? file.toLowerCase() : file;
 
 const businessLinkKey = ({ causeId, nodeId, from }: TraceBusinessLink) => [causeId, nodeId, from].join(':');
 
@@ -57,16 +85,30 @@ function withVerifiedBusinessLinks({ run, verifiedBusinessLinks }: SavedRun): Tr
   return { ...run, execution: { ...execution, businessLinks: [...businessLinks.values()] } };
 }
 
+class TraceResponseFormatError extends Error {
+  constructor(message: string, readonly details: string, readonly paths: string[] = []) { super(message); }
+}
+type TraceRepair = { attempts: number; instruction: string; applies?: (error: TraceResponseFormatError) => boolean };
+const businessGraphRepair: TraceRepair = {
+  attempts: 2,
+  applies: error => error.paths.some(field => field.split('.').includes('chain')),
+  instruction: '只修复归因图不合规的结构，保留有证据的判断、问题编号、步骤引用和检查结论。每张图需要 2 至 32 个节点且无孤立节点、重复边或环。只在两端节点都是 observed 时才允许 observed 边，任一端为 inferred 或 guidance 时用 inferred 边。返回与当前要求相同的完整对象。',
+};
+
 function decode<T>(raw: string, schema: z.ZodType<T>, stage: number): T {
   const trimmed = raw.trim();
   const fenced = trimmed.match(/^\x60{3}(?:json)?\s*([\s\S]*?)\s*\x60{3}$/i);
   let value: unknown;
   try { value = JSON.parse(fenced?.[1] || trimmed); }
-  catch { throw new Error(traceStages[stage].name + '未返回有效 JSON，可以重试本阶段'); }
+  catch { throw new TraceResponseFormatError(traceStages[stage].name + '未返回有效 JSON，可以重试本阶段', '未返回有效 JSON'); }
   const checked = schema.safeParse(value);
   if (!checked.success) {
     const key = checked.error.issues[0]?.path.join('.');
-    throw new Error(traceStages[stage].name + '的结果格式不完整' + (key ? '（' + key + '）' : '') + '，可以重试本阶段');
+    const details = checked.error.issues.slice(0, 8).map(issue => (issue.path.join('.') || '根对象') + '：' + issue.message).join('\n');
+    throw new TraceResponseFormatError(
+      traceStages[stage].name + '的结果格式不完整' + (key ? '（' + key + '）' : '') + '，可以重试本阶段', details,
+      checked.error.issues.map(issue => issue.path.join('.')),
+    );
   }
   return checked.data;
 }
@@ -135,6 +177,7 @@ export class TraceAnalysis {
   private readonly inputs = new Map<string, SelectedInput>();
   private readonly recordAccess = new Map<string, Promise<unknown>>();
   private active?: { id: string } & ActiveRun;
+  private batch?: ActiveBatch;
   private closed = false;
 
   constructor(root: string, private readonly createAgent: AgentFactory) {
@@ -149,20 +192,46 @@ export class TraceAnalysis {
       ? { name, file, at, kind, data: await readAnalysisTrace(file) }
       : { name, file, at, kind, rows: await readAnalysisGold(file) };
     if (this.closed) throw new Error('工作台正在关闭');
-    const id = randomUUID();
     for (const [key, value] of this.inputs) if (at - value.at > selectionLifetime) this.inputs.delete(key);
-    while (this.inputs.size >= 8) this.inputs.delete(this.inputs.keys().next().value!);
+    // Only trajectory multi-selection needs stable IDs to prevent adding the same file twice.
+    // A reselected workbook must not change the rows shown by another selection.
+    const previous = kind === 'trajectory' && [...this.inputs].find(([, value]) =>
+      value.kind === 'trajectory' && inputPathKey(value.file) === inputPathKey(file));
+    const id = (previous ? previous[0] : undefined) ?? randomUUID();
+    this.inputs.delete(id);
+    while (this.inputs.size >= traceBatchLimit * 2 + 1) this.inputs.delete(this.inputs.keys().next().value!);
     this.inputs.set(id, input);
     if (input.kind === 'trajectory') return { id, kind: 'trajectory', name, count: input.data.steps.length, generatedIndices: input.data.generatedIndices };
+    const numbers = goldQuestionNumbers(input.rows);
     return {
       id, kind: 'gold', name,
       rows: input.rows.map(({ id, sheet, row, cells }) => ({
         id, sheet, row, preview: cells.map(cell => cell.text.replace(/\s+/g, ' ').slice(0, 75)).join(' · ').slice(0, 180),
+        ...(numbers.has(id) ? { questionNumber: numbers.get(id) } : {}),
       })),
     };
   }
 
-  start(trajectoryId: string, goldId: string, rowId: string) {
+  async pickTrajectories(paths: string[]): Promise<TraceBatchPick> {
+    const unique = new Map(paths.map(file => [inputPathKey(path.resolve(file)), file]));
+    if (unique.size > traceBatchLimit) throw new Error('一次最多选择 ' + traceBatchLimit + ' 条轨迹');
+    const result: TraceBatchPick = { files: [], errors: [] };
+    for (const file of unique.values()) {
+      try {
+        const selected = await this.pick('trajectory', file);
+        if (selected.kind === 'trajectory') result.files.push(selected);
+      } catch (error) {
+        result.errors.push({ name: path.basename(file), message: redactLogText(error).slice(0, 260) || '无法读取轨迹' });
+      }
+    }
+    return result;
+  }
+
+  start(trajectoryId: string, goldId: string, rowId: string, outputDirectory?: string) {
+    return this.launch(this.prepare(trajectoryId, goldId, rowId, outputDirectory ? traceOutputDirectory(outputDirectory) : undefined));
+  }
+
+  private prepare(trajectoryId: string, goldId: string, rowId: string, outputDirectory?: string, batchId?: string): SavedRun {
     const trajectory = this.inputs.get(trajectoryId);
     const workbook = this.inputs.get(goldId);
     if (trajectory?.kind !== 'trajectory' || workbook?.kind !== 'gold' ||
@@ -173,9 +242,133 @@ export class TraceAnalysis {
     const run: TraceRun = {
       id: randomUUID(), createdAt: now, updatedAt: now, title: path.parse(trajectory.name).name,
       trajectoryFile: trajectory.name, goldFile: workbook.name, source: { sheet: gold.sheet, row: gold.row },
-      status: 'running', stage: 0, workflow: 'three-step',
+      status: batchId ? 'queued' : 'running', stage: 0, workflow: 'three-step',
+      ...(outputDirectory ? { outputDirectory } : {}),
+      ...(batchId ? { batchId } : {}),
     };
-    return this.launch({ version: 1, trace: trajectory.data, gold, run, paths: { trajectory: trajectory.file, gold: workbook.file } });
+    return { version: 1, trace: trajectory.data, gold, run, paths: { trajectory: trajectory.file, gold: workbook.file },
+      goldColumns: traceGoldColumns(workbook.rows, gold) };
+  }
+
+  async startBatch(goldId: string, entries: TraceBatchEntry[], outputDirectory?: string): Promise<TraceBatchRun> {
+    this.assertIdle();
+    if (entries.length < 2 || entries.length > traceBatchLimit) throw new Error('请选择 2 至 ' + traceBatchLimit + ' 条轨迹批量分析');
+    const id = randomUUID();
+    const directory = outputDirectory ? traceOutputDirectory(outputDirectory) : undefined;
+    const saved = entries.map(({ trajectoryId, rowId }) => this.prepare(trajectoryId, goldId, rowId, directory, id));
+    if (new Set(saved.map(item => inputPathKey(item.paths!.trajectory))).size !== saved.length) {
+      throw new Error('同一轨迹不能重复加入批次');
+    }
+    const record: BatchRecord = { version: 1, id, createdAt: saved[0].run.createdAt, runs: saved.map(item => toSummary(item.run)) };
+    const ready = this.persistBatch(record, saved);
+    this.scheduleBatch(record, ready);
+    await ready;
+    return this.getBatch(id);
+  }
+
+  private async persistBatch(record: BatchRecord, saved: SavedRun[]) {
+    const written: string[] = [];
+    try {
+      for (const item of saved) {
+        await this.save(item);
+        written.push(this.file(item.run.id));
+      }
+      await atomicJson(this.batchFile(record.id), record);
+    } catch (error) {
+      await Promise.allSettled(written.map(file => fs.unlink(file)));
+      throw error;
+    }
+  }
+
+  private assertIdle(batchId?: string) {
+    if (this.closed) throw new Error('工作台正在关闭');
+    if (this.active || (this.batch && this.batch.id !== batchId)) throw new Error('已有轨迹或批次正在分析，请等待完成或取消后再开始');
+  }
+
+  private scheduleBatch(record: BatchRecord, ready: Promise<void>, initial = record.runs) {
+    const runtime: ActiveBatch = { id: record.id, runs: new Map(initial.map(run => [run.id, run])), task: Promise.resolve() };
+    this.batch = runtime;
+    runtime.task = ready.then(async () => {
+      for (const run of initial) {
+        if (runtime.stop) break;
+        if (run.status !== 'queued' && run.status !== 'interrupted') continue;
+        let saved: SavedRun | undefined;
+        try {
+          saved = await this.load(run.id);
+          if (runtime.stop) break;
+          await this.launch(saved, record.id);
+          await this.active?.task;
+        } catch (error) {
+          const failed: TraceRunSummary = { ...run, status: 'failed', error: redactLogText(error).slice(0, 480) || '无法启动轨迹分析' };
+          runtime.runs.set(run.id, failed);
+          if (saved) { Object.assign(saved.run, failed); await this.save(saved).catch(() => {}); }
+        }
+      }
+      if (runtime.stop === 'cancel') {
+        for (const run of runtime.runs.values()) {
+          if (run.status !== 'queued' && run.status !== 'interrupted') continue;
+          const saved = await this.load(run.id);
+          saved.run.status = 'canceled';
+          await this.save(saved);
+        }
+        await atomicJson(this.batchFile(record.id), { ...record, stopped: true });
+      }
+    }).catch(() => {}).finally(() => {
+      if (this.batch === runtime) this.batch = undefined;
+    });
+  }
+
+  async listBatches(): Promise<TraceBatchSummary[]> {
+    const entries = await fs.readdir(path.join(this.root, 'batches'), { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    });
+    const ids = entries.filter(entry => entry.isFile() && entry.name.endsWith('.json')).map(entry => entry.name.slice(0, -5)).filter(id => runName.test(id));
+    const found = await Promise.allSettled(ids.map(id => this.loadBatch(id)));
+    return found.flatMap(item => item.status === 'fulfilled' ? [batchSummary(item.value)] : [])
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, maxRecent);
+  }
+
+  async getBatch(id: string): Promise<TraceBatchRun> {
+    const record = await this.loadBatch(id);
+    const runtime = this.batch?.id === id ? this.batch : undefined;
+    const runs = runtime ? record.runs.map(row => runtime.runs.get(row.id) ?? row) : await Promise.all(record.runs.map(async row => {
+      try { return toSummary(await this.get(row.id)); }
+      catch { return { ...row, status: 'failed' as const, error: '这条轨迹的分析记录无法读取' }; }
+    }));
+    const status = runtime || runs.some(run => run.status === 'running') ? 'running' :
+      runs.some(run => run.status === 'queued' || run.status === 'interrupted') ? 'interrupted' :
+      record.stopped ? 'canceled' : 'completed';
+    return { ...batchSummary(record), status, runs };
+  }
+
+  async cancelBatch(id: string): Promise<TraceBatchRun> {
+    const runtime = this.batch;
+    if (runtime?.id === id) {
+      runtime.stop = 'cancel';
+      this.active?.controller.abort();
+      await runtime.task;
+    }
+    return this.getBatch(id);
+  }
+
+  async resumeBatch(id: string): Promise<TraceBatchRun> {
+    const [record, current] = await Promise.all([this.loadBatch(id), this.getBatch(id)]);
+    this.assertIdle();
+    if (current.status !== 'interrupted') throw new Error('这个批次没有待继续的轨迹');
+    this.scheduleBatch(record, Promise.resolve(), current.runs);
+    return this.getBatch(id);
+  }
+
+  private batchFile(id: string) {
+    if (!runName.test(id)) throw new Error('分析批次标识无效');
+    return path.join(this.root, 'batches', id + '.json');
+  }
+
+  private async loadBatch(id: string): Promise<BatchRecord> {
+    const record = JSON.parse(await fs.readFile(this.batchFile(id), 'utf8')) as BatchRecord;
+    if (record.version !== 1 || record.id !== id || !Array.isArray(record.runs)) throw new Error('分析批次记录格式不受支持');
+    return record;
   }
 
   async retry(id: string) {
@@ -195,9 +388,8 @@ export class TraceAnalysis {
     return this.launch(saved);
   }
 
-  private launch(saved: SavedRun): Promise<TraceRun> {
-    if (this.closed) throw new Error('工作台正在关闭');
-    if (this.active) throw new Error('已有一份轨迹正在分析，请等待完成或取消后再开始');
+  private launch(saved: SavedRun, batchId?: string): Promise<TraceRun> {
+    this.assertIdle(batchId);
     const { run } = saved;
     run.status = 'running';
     delete run.error;
@@ -220,7 +412,7 @@ export class TraceAnalysis {
     const initialized = new Set<keyof typeof agents>();
     const indices = new Set(trace.steps.map(step => step.index));
     const cells = new Set(gold.cells.map(cell => cell.cell));
-    const ask = async <T>(role: keyof typeof agents, schema: z.ZodType<T>, instructions: string, artifacts: string[]) => {
+    const ask = async <T>(role: keyof typeof agents, schema: z.ZodType<T>, instructions: string, artifacts: string[], repair?: TraceRepair) => {
       if (signal.aborted) throw new Error('已取消');
       const agent = agents[role] ||= this.createAgent(readTool);
       const context = initialized.has(role) ? [] : [
@@ -228,22 +420,38 @@ export class TraceAnalysis {
         material('答题轨迹路径', { path: paths.trajectory, kind: 'trajectory', steps: trace.steps.length, generatedIndices: trace.generatedIndices }),
         material('金标选定行路径', { path: paths.gold, kind: 'gold', sheet: gold.sheet, row: gold.row }),
       ];
-      const answer = await agent.ask([systemPrompt, sourceContract, instructions, ...context, ...artifacts].join('\n\n'), signal);
-      if (signal.aborted) throw new Error('已取消');
-      initialized.add(role);
-      const output = decode(answer, schema, saved.run.stage);
-      checkEvidence(output, indices, cells);
-      return output;
+      let prompt = [systemPrompt, sourceContract, instructions, ...context, ...artifacts].join('\n\n');
+      for (let attempt = 0; ; attempt++) {
+        if (signal.aborted) throw new Error('已取消');
+        const answer = await agent.ask(prompt, signal);
+        if (signal.aborted) throw new Error('已取消');
+        initialized.add(role);
+        try {
+          const output = decode(answer, schema, saved.run.stage);
+          checkEvidence(output, indices, cells);
+          return output;
+        } catch (error) {
+          if (!(error instanceof TraceResponseFormatError) || !repair || attempt >= repair.attempts || repair.applies?.(error) === false) throw error;
+          prompt = [
+            '上一条结果未通过格式校验。按下面的错误修正后重发完整 JSON。',
+            repair.instruction, error.details, sourceContract, instructions, ...artifacts,
+          ].join('\n\n');
+        }
+      }
     };
 
     const checkStep = async <T extends { items: unknown[]; coverage?: TraceFindingStep<unknown>['coverage'] }>(
       schema: z.ZodType<T>, instructions: string, criteria: string, artifacts: string[] = [],
     ): Promise<T & Pick<TraceFindingStep<unknown>, 'review'>> => {
       const stage = traceStages[saved.run.stage].name;
-      const draft = await ask('analysis', schema, stage + '。' + instructions, artifacts);
+      const businessRepair = saved.run.stage === 1 ? businessGraphRepair : undefined;
+      const draft = await ask('analysis', schema, stage + '。' + instructions, artifacts, businessRepair);
       const review = await ask('review', traceFindingReviewSchema(schema), stage + '。' + criteria + reviewContract, [
         ...artifacts, material('待检查结果', draft),
-      ]);
+      ], saved.run.stage === 2 ? {
+        attempts: 2,
+        instruction: '保留有证据的判断和已核对的执行步骤。如果需要修订，verdict 仍为 revised，revision 必须包含 items、coverage、chain、businessLinks。核对 nodeId、图的节点和边，以及业务接点 id。',
+      } : businessRepair);
       const result = review.revision ?? draft;
       return {
         ...result,
@@ -301,14 +509,34 @@ export class TraceAnalysis {
               [material('已检查的答题判断', run.judgment), material('可用于倒推的已检查业务链', business)]);
             break;
           }
+          case 3: {
+            const execution = run.execution!;
+            const candidates = execution.review.verdict === 'insufficient' ? [] : traceExecutionRootCandidates(execution);
+            const eligible = new Set(candidates.map(item => item.id));
+            const result = candidates.length ? await ask('review', traceRootActionSchema
+              .refine(({ rootAction }) => !rootAction || eligible.has(rootAction.causeId), '调用时机只能补到候选上游根因')
+              .refine(({ rootAction }) => !rootAction || indices.has(rootAction.index), '调用时机必须引用本题已有的轨迹步骤'),
+            rootActionContract, [
+              material('已复核的执行链', { chain: execution.chain, businessLinks: execution.businessLinks }),
+              material('可选的最上游执行根因', candidates),
+            ], { attempts: 1, instruction: '只返回 rootAction 对象或 null，并保留可靠的轨迹依据。' }) : { rootAction: null };
+            nextRun.execution = { ...execution, rootAction: result.rootAction };
+            break;
+          }
         }
-        if (nextRun.stage === traceStages.length) nextRun.status = 'completed';
+        if (nextRun.stage === traceStages.length) {
+          nextRun.status = 'completed';
+          if (nextRun.outputDirectory) {
+            try { nextRun.output = await this.writePackage({ ...saved, run: nextRun }, nextRun.outputDirectory); }
+            catch (error) { nextRun.outputError = redactLogText(error).slice(0, 480) || '无法写入分析文件'; }
+          }
+        }
         await this.save({ ...saved, run: nextRun });
         saved.run = nextRun;
       }
     } catch (error) {
       const { run } = saved;
-      run.status = signal.aborted ? 'canceled' : 'failed';
+      run.status = signal.aborted ? (this.batch?.id === run.batchId && this.batch?.stop === 'shutdown' ? 'interrupted' : 'canceled') : 'failed';
       if (!signal.aborted) run.error = redactLogText(error).slice(0, 480) || '分析未完成，可重试本阶段';
       await this.save(saved);
     } finally {
@@ -357,15 +585,44 @@ export class TraceAnalysis {
     const run = format === 'json' ? (await this.load(id)).run : await this.get(id);
     if (run.status !== 'completed') throw new Error('请等待分析完成后再导出报告');
     if (format === 'json') return JSON.stringify(run, null, 2) + '\n';
-    if (run.workflow === 'three-step') return this.threeStepReport(run);
+    return this.markdownReport(run);
+  }
+
+  async exportPackage(id: string, outputDirectory: string) {
+    const saved = await this.load(id);
+    if (saved.run.status !== 'completed' || saved.run.workflow !== 'three-step') throw new Error('请在分析完成后导出分析文件');
+    const directory = traceOutputDirectory(outputDirectory);
+    const output = await this.writePackage(saved, directory);
+    saved.run.outputDirectory = directory;
+    saved.run.output = output;
+    delete saved.run.outputError;
+    await this.save(saved);
+    return output;
+  }
+
+  private async writePackage(saved: SavedRun, outputDirectory: string) {
+    const run = withVerifiedBusinessLinks(saved);
+    const rows = !saved.goldColumns && saved.paths?.gold ? await readAnalysisGold(saved.paths.gold).catch(() => []) : [];
+    return writeTraceOutputPackage({
+      run, trace: saved.trace, gold: saved.gold,
+      goldColumns: saved.goldColumns ?? traceGoldColumns(rows, saved.gold),
+      trajectoryFile: saved.paths?.trajectory, outputDirectory, report: this.markdownReport(run),
+    });
+  }
+
+  private markdownReport(run: TraceRun) {
+    if (run.workflow === 'three-step') return displayAnnotationText(this.threeStepReport(run));
     const issue = run.issueReview?.revision || run.issue!;
     const chains = run.chainReview?.revision || run.chains!;
     const ref = (value: TraceEvidence) => value.kind === 'trajectory' ? 'index ' + value.index : run.source.sheet + '!' + value.cell;
-    return [
+    return displayAnnotationText([
       '# 错误轨迹分析 · ' + run.title, '', '轨迹：' + run.trajectoryFile, '金标：' + run.goldFile + ' · ' + run.source.sheet + ' 第 ' + run.source.row + ' 行', '',
-      '## 提取的问题', traceJudgmentLabels[issue.judgment] + ' · ' + issue.title, issue.observation,
-      ...(issue.judgment === 'correct' ? [] : [issue.reason, issue.nextCheck]),
-      '引用：' + issue.references.map(ref).join('、'), '', '## 金标归因链',
+      '## 提取的问题',
+      ...(issue.judgment === 'correct' ? ['没有错误或无法判定的问题。'] : [
+        traceJudgmentLabels[issue.judgment] + ' · ' + issue.title, issue.observation,
+        issue.reason, issue.nextCheck, '引用：' + issue.references.map(ref).join('、'),
+      ]),
+      '', '## 金标归因链',
       ...chains.reference.map(node => '- ' + node.text + '（' + traceBasisLabels[node.basis] + '，' + node.references.map(ref).join('、') + '）'), '',
       '## 原答推理链', ...chains.original.map(node => '- ' + node.text + '（' + traceBasisLabels[node.basis] + '，' + node.references.map(ref).join('、') + '）'), '',
       '关键分叉：' + chains.divergence, '', '## 核对结果',
@@ -373,7 +630,7 @@ export class TraceAnalysis {
         '### ' + (index === 0 ? '问题复核' : '归因链复核') + ' · ' + traceReviewLabels[review.verdict],
         ...review.checks.map(check => '- ' + check.target + ' · ' + traceReviewLabels[check.verdict] + ' · ' + check.reason + ' ' + check.references.map(ref).join('、')), '',
       ]),
-    ].join('\n');
+    ].join('\n'));
   }
 
   private threeStepReport(run: TraceRun) {
@@ -384,7 +641,7 @@ export class TraceAnalysis {
       ...step.review.checks.map(check => '- ' + [check.target, traceReviewLabels[check.verdict], check.reason, evidence(check.references)].filter(Boolean).join(' · ')),
     ] : [];
     const diagram = (chain?: TraceChain) => chain ? [
-      '', '```mermaid', traceChainMermaid(chain), '```', '',
+      '', '```mermaid', traceChainMermaid(chain, { explicitLineBreaks: true }), '```', '',
       ...chain.nodes.map(node => '- ' + [
         '【' + (node.assessment ? traceAssessmentLabels[node.assessment] : '未判定') + '】' + node.title,
         node.assessment === 'correct' ? undefined : node.assessmentReason, evidence(node.references),
@@ -393,15 +650,17 @@ export class TraceAnalysis {
     const { judgment, business, execution } = run;
     if (!judgment || !business || !execution) throw new Error('分析记录缺少步骤结果');
     const stitched = traceStitchedChain(execution, business.items);
+    const visibleIssues = traceVisibleJudgmentItems(judgment.items);
     return [
       '# 错误轨迹分析 · ' + run.title, '',
       '轨迹：' + run.trajectoryFile, '金标：' + run.goldFile + ' · ' + run.source.sheet + ' 第 ' + run.source.row + ' 行', '',
       '## 提取问题',
-      ...judgment.items.flatMap(item => [
+      ...visibleIssues.flatMap(({ number, item }) => [
         '### ' + traceJudgmentLabels[item.judgment] + ' · ' + item.title, item.observation,
-        ...(item.judgment === 'correct' ? [] : [item.reason, item.nextCheck]),
-        evidence(item.references), '',
+        item.reason, item.nextCheck,
+        ['问题 ' + number, evidence(item.references)].filter(Boolean).join(' · '), '',
       ]),
+      ...(visibleIssues.length ? [] : ['没有错误或无法判定的问题。']),
       ...checks(judgment), '', '## 业务根因',
       ...business.items.flatMap(item => [
         '### ' + item.title + ' · ' + traceBasisLabels[item.basis],
@@ -414,7 +673,7 @@ export class TraceAnalysis {
       ...(stitched ? ['浅蓝色节点是执行回溯，浅紫色节点是业务归因。带编号的箭头连到业务归因链的接点。'] : []),
       ...diagram(stitched ?? traceExecutionChain(execution, business.items)),
       ...execution.items.flatMap(item => ['### ' + traceExecutionLabels[item.category] + ' · ' + item.title + ' · ' + traceBasisLabels[item.basis],
-        item.reason, evidence(item.references), ...(!execution.chain ? diagram(traceExecutionChain(item, business.items)) : []), '']),
+        item.reason, evidence(item.references), ...(!execution.chain ? diagram(traceExecutionChain(item, business.items, execution)) : []), '']),
       ...(execution.coverage === 'insufficient' ? ['工具与 Skill 执行错误的证据不足'] : execution.items.length ? [] : [traceNoExecutionErrors]),
       ...checks(execution), '',
     ].join('\n');
@@ -424,8 +683,11 @@ export class TraceAnalysis {
     this.closed = true;
     this.inputs.clear();
     const active = this.active;
+    const batch = this.batch;
+    if (batch && !batch.stop) batch.stop = 'shutdown';
     active?.controller.abort();
     await active?.task;
+    await batch?.task;
   }
 
   private file(id: string) {
@@ -454,8 +716,9 @@ export class TraceAnalysis {
     });
   }
 
-  private save(saved: SavedRun) {
+  private async save(saved: SavedRun) {
     saved.run.updatedAt = new Date().toISOString();
-    return this.withRecord(saved.run.id, () => atomicJson(this.file(saved.run.id), saved));
+    await this.withRecord(saved.run.id, () => atomicJson(this.file(saved.run.id), saved));
+    if (this.batch && this.batch.id === saved.run.batchId) this.batch.runs.set(saved.run.id, toSummary(saved.run));
   }
 }

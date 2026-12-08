@@ -33,7 +33,7 @@ try {
   await error.getByRole('button', { name: '查看日志', exact: true }).click();
   expect(await page.evaluate(() => window.fixture.logRef)).toEqual({ operationId: 'guard-ui-tls' });
   await expect(error).not.toContainText('SELF_SIGNED_CERT_IN_CHAIN');
-  await expect(page.getByRole('region', { name: 'Codex / Cursor 请求大小保护' })).toContainText('在本机精简较早的历史');
+  await expect(page.getByRole('region', { name: 'Codex 请求大小保护' })).toContainText('在本机精简较早的历史');
   const toggle = page.getByRole('switch');
   await expect(toggle).toHaveAttribute('aria-checked', 'true'); await toggle.click();
   await expect(toggle).toHaveAttribute('aria-checked', 'false'); await toggle.press('Space');

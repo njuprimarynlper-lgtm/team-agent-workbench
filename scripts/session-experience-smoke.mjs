@@ -11,10 +11,10 @@ const expect = baseExpect.configure({ timeout: 20000 });
 const root = process.cwd(), data = path.join(root, '.test-data', 'session-experience-' + Date.now());
 await fs.mkdir(data, { recursive: true });
 const fixture = await authLauncher(path.join(data, 'cli'), { status: 'ready', turn: 'success' });
-await fs.writeFile(path.join(data, 'settings.json'), JSON.stringify({ ...offlineSettings(), connections: [], providerPaths: { codex: fixture.launcher, cursor: fixture.launcher }, lastWorkspace: data, localWorkspace: data, verifiedLocalWorkspace: data }));
+await fs.writeFile(path.join(data, 'settings.json'), JSON.stringify({ ...offlineSettings(), connections: [], providerPaths: { codex: fixture.launcher, cursor: fixture.launcher }, projectDirectories: { ['offline-test:' + offlineProjectId]: data }, lastWorkspace: data, localWorkspace: data, verifiedLocalWorkspace: data }));
 const env = { ...process.env, WORKBENCH_TEST: '1', WORKBENCH_DATA_DIR: data }; delete env.ELECTRON_RUN_AS_NODE;
 const packaged = process.argv.includes('--packaged');
-const app = await electron.launch({ ...(packaged ? { executablePath: path.join(releaseRoot, 'user/win-unpacked/Team Agent User.exe'), args: [] } : { args: ['dist/user'] }), cwd: root, env, timeout: 60000 });
+const app = await electron.launch({ ...(packaged ? { executablePath: path.join(releaseRoot, 'user/win-unpacked/Team Agent User.exe'), args: [] } : { args: [process.env.WORKBENCH_TEST_USER_BUILD || 'dist/user'] }), cwd: root, env, timeout: 60000 });
 const artifacts = path.join(root, 'artifacts'); await fs.mkdir(artifacts, { recursive: true });
 try {
   const page = await app.firstWindow(), errors = []; page.on('pageerror', e => errors.push(e.message));
@@ -22,8 +22,6 @@ try {
   const call = (action, payload) => page.evaluate(([a, p]) => window.workbench.call(a, p), [action, payload]);
   const snap = () => call('snapshot');
   await page.locator(`[data-project-id="${offlineProjectId}"]`).click();
-  await page.getByLabel('代码目录（选填）', { exact: true }).fill(data);
-  await page.getByRole('button', { name: '保存并进入项目', exact: true }).click();
   await page.getByRole('button', { name: '新建会话', exact: true }).click();
   await page.getByRole('switch', { name: '与 Codex 桌面版同步', exact: true }).uncheck();
   const authPanel = page.getByLabel('Codex 登录状态', { exact: true });
@@ -190,19 +188,19 @@ try {
   await expect(page.getByLabel('整理状态')).toContainText('已整理好');
   await expect(page.getByRole('region', { name: '整理结果', exact: true })).toContainText('https://github.com/human/corrected');
   await expect(page.getByLabel('给团队的补充（可选）')).toHaveValue('我已经编辑过的说明');
-  // Cursor uses its own catalog and shows the official usage entry, not invented quota.
+  // A legacy Cursor session still uses its own catalog and official usage entry.
   await fixture.write({ status: 'ready', turn: 'success' });
-  await page.getByRole('button', { name: '新建会话', exact: true }).click();
-  await page.getByRole('button', { name: 'Cursor', exact: true }).click();
-  const cursorAuth = page.getByLabel('Cursor 登录状态', { exact: true });
-  await expect(cursorAuth.getByText('fake@example.com')).toBeVisible();
-  await expect(cursorAuth.getByRole('button', { name: '登录个人账号' })).toBeDisabled();
-  await expect(page.getByLabel('模型与额度')).toContainText('未提供个人套餐额度查询');
-  await expect(page.getByText('剩余 77%', { exact: true })).toHaveCount(0);
-  await page.getByLabel('会话模型', { exact: true }).selectOption('other-fixture');
+  const cursor = await call('session.create', { provider: 'cursor', cwd: data, projectId: offlineProjectId, model: 'other-fixture' });
+  const cursorAuth = await call('provider.auth', { provider: 'cursor', cwd: data });
+  assert.equal(cursorAuth.identity, 'fake@example.com');
+  assert.equal(cursor.model, 'other-fixture');
+  await page.locator('.session-row[data-session-id="' + cursor.id + '"]').click();
+  await page.getByRole('button', { name: '选择模型', exact: true }).click();
+  const modelMenu = page.getByRole('dialog', { name: '模型与额度', exact: true });
+  await expect(modelMenu.getByRole('button', { name: '官方额度页', exact: true })).toBeVisible();
+  await expect(modelMenu.getByText('剩余 77%', { exact: true })).toHaveCount(0);
   if (!packaged) await page.screenshot({ path: path.join(artifacts, 'cursor-model-quota.png') });
-  await page.getByRole('button', { name: '创建会话', exact: true }).click();
-  const cursor = (await snap()).sessions.find(s => s.provider === 'cursor' && s.purpose === 'work'); assert.equal(cursor.model, 'other-fixture');
+  await page.keyboard.press('Escape');
   await page.getByLabel('任务输入', { exact: true }).fill('Cursor 模型验证'); await page.getByRole('button', { name: '发送任务', exact: true }).click();
   await expect(page.getByRole('heading', { name: '选择这次会话要参考的结论', exact: true })).toBeVisible();
   await page.getByRole('button', { name: '不带入结论，直接发送', exact: true }).click();

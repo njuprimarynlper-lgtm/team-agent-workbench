@@ -2,9 +2,10 @@ import { adminErrorMessage } from './failure';
 import { ErrorLogLink } from '../renderer/error-notice';
 import React from 'react';
 import type { AdminEgressSnapshot } from '../shared/egress';
+import { visibleAgentLabels, visibleAgentProviders, type VisibleAgentProvider } from '../shared/visible-agents';
 
-export const egressServices = [{ id: 'codex', label: 'Codex' }, { id: 'cursor', label: 'Cursor' }, { id: 'claude', label: 'Claude Code' }] as const;
-export type EgressService = typeof egressServices[number]['id'];
+export const egressServices = visibleAgentProviders.map(id => ({ id, label: visibleAgentLabels[id] }));
+export type EgressService = VisibleAgentProvider;
 export type EgressTestResult = { ok: boolean; detail: string };
 
 export function EgressNetworkTests({ snapshot, busy, testing, results, pendingChanges, onTest }: {

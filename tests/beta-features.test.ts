@@ -20,20 +20,20 @@ test('Cursor Beta selection survives saving settings and restarting the store', 
 });
 
 test('legacy combined Beta choice remains enabled for both abilities', () => {
-  assert.deepEqual(betaFeatureStates({ sessionHandoff: true }), { sessionHandoff: true, subsessions: true, cursorDesktopSync: false });
-  assert.deepEqual(betaFeatureStates({ sessionHandoff: true, subsessions: false }), { sessionHandoff: true, subsessions: false, cursorDesktopSync: false });
-  assert.deepEqual(betaFeatureStates({ sessionHandoff: false, subsessions: true }), { sessionHandoff: false, subsessions: true, cursorDesktopSync: false });
+  assert.deepEqual(betaFeatureStates({ sessionHandoff: true }), { sessionHandoff: true, subsessions: true });
+  assert.deepEqual(betaFeatureStates({ sessionHandoff: true, subsessions: false }), { sessionHandoff: true, subsessions: false });
+  assert.deepEqual(betaFeatureStates({ sessionHandoff: false, subsessions: true }), { sessionHandoff: false, subsessions: true });
 
-  assert.deepEqual(betaFeatureStates({ cursorDesktopSync: true }), { sessionHandoff: false, subsessions: false, cursorDesktopSync: true });
+  assert.deepEqual(betaFeatureStates({ cursorDesktopSync: true }), { sessionHandoff: false, subsessions: false });
 });
 
-test('the Beta dialog shows independent switches', () => {
-  const html = renderToStaticMarkup(React.createElement(BetaFeaturesModal, { features: { sessionHandoff: true, subsessions: false }, close: () => {}, changed: async () => {} }));
-  assert.equal((html.match(/role="switch"/g) || []).length, 2);
+test('the Beta dialog hides the Cursor switch even when its old preference is enabled', () => {
+  const html = renderToStaticMarkup(React.createElement(BetaFeaturesModal, { features: { sessionHandoff: true, subsessions: false, cursorDesktopSync: true }, close: () => {}, changed: async () => {} }));
+  assert.equal((html.match(/role="switch"/g) || []).length, 1);
   assert.match(html, /aria-label="开启跨会话引用" checked=""/);
   assert.doesNotMatch(html, /aria-label="开启 Subsession" checked=""/);
   assert.doesNotMatch(html, /aria-label="开启 Codex 桌面联动" checked=""/);
-  assert.doesNotMatch(html, /aria-label="开启 Cursor Agents 联动" checked=""/);
+  assert.doesNotMatch(html, /Cursor/);
   assert.doesNotMatch(html, /开启 Subsession|关闭后不能新建 Subsession/);
   const desktopOnly = renderToStaticMarkup(React.createElement(BetaFeaturesModal, { features: { sessionHandoff: false, ...{ codexDesktopSync: true } }, close: () => {}, changed: async () => {} }));
   assert.doesNotMatch(desktopOnly, /Codex 桌面联动/);

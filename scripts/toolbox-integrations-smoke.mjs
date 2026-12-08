@@ -27,7 +27,8 @@ page.setDefaultTimeout(8000);
 const pageErrors = [];
 page.on('pageerror', error => pageErrors.push(error.message));
 await page.addInitScript(() => {
-  const scenario = { cards: [], history: [], calls: [], failRefresh: false, waitOnRun: false, skillAvailable: false };
+  const scenario = { cards: [], history: [], calls: [], failRefresh: false, waitOnRun: false, skillAvailable: false,
+    bundled: false, agentRuns: [], defaults: { provider: 'codex' }, cardDefaults: {}, agentErrors: {} };
   window.scenario = scenario;
   const endpoint = 'https://mcp.example.com/radio';
   const inputSchema = { type: 'object', required: ['cell', 'count'], properties: {
@@ -37,8 +38,19 @@ await page.addInitScript(() => {
   } };
   const mcp = { id: 'query-kpi', label: '查询小区 KPI', type: 'mcp', url: endpoint, tool: 'query_kpi', inputSchema };
   const skill = { id: 'review-kpi', label: '核查指标', type: 'skill', name: 'radio-kpi-review', description: '核查指定小区的指标异常。', requires: [mcp.id] };
+  const bundled = { id: 'kpi-independent', name: '独立指标核查工具', version: '1.0.0', entries: [{ ...skill, label: '独立核查指标', requires: [], isolated: true }] };
+  const file = { id: '483912d1-fcb5-43a7-98ec-28b5f4a03753', name: '样例.csv' };
+  const providers = [{ id: 'codex', label: 'Codex', models: [
+    { id: 'default-model', name: '默认模型', isDefault: true, defaultReasoningEffort: 'medium', reasoningEfforts: [{ id: 'medium' }, { id: 'high' }] },
+    { id: 'other-model', name: '另一个模型', reasoningEfforts: [{ id: 'medium' }] },
+  ] }, { id: 'claude', label: 'Claude Code', models: [
+    { id: 'sonnet', name: 'Sonnet', isDefault: true, reasoningEfforts: [{ id: 'medium' }, { id: 'high' }] },
+    { id: 'opus', name: 'Opus', reasoningEfforts: [{ id: 'high' }, { id: 'max' }] },
+  ] }];
   const existing = '5555dbab-753f-4338-ab43-e479dde07619';
   window.sessions = [{ id: existing, title: '项目工作会话', provider: 'codex', purpose: 'work' },
+    { id: 'f04cedba-fd6b-43b3-9faf-795103da06b3', title: 'Claude Code 工作会话', provider: 'claude', purpose: 'work' },
+    { id: 'd316950f-9179-416c-9163-fe3268ed6bb8', title: 'Cursor 工作会话', provider: 'cursor', purpose: 'work' },
     { id: '393be093-391e-4d15-b602-ce75fdc22f01', title: '已关闭的会话', provider: 'codex', purpose: 'work', closedAt: '2026-01-01' }];
   const save = card => { scenario.cards = [...scenario.cards.filter(item => item.id !== card.id), card]; return card; };
   window.workbench = { subscribe: () => () => {}, call: async (action, payload) => {
@@ -50,6 +62,7 @@ await page.addInitScript(() => {
       return [{ name: 'query_kpi', title: '查询小区 KPI', inputSchema }, { name: 'other_tool', title: '另一个入口', inputSchema: {} }];
     }
     if (action === 'toolbox.catalog.addMcp') return save({ id: 'mcp-direct', name: '直连 MCP', version: '1.0.0', entries: [mcp] });
+    if (action === 'toolbox.catalog.import' && scenario.bundled) return save(bundled);
     if (action === 'toolbox.catalog.import') return payload.kind === 'manifest' ? save({ id: 'radio-kpi', name: '无线指标核查工具', version: '1.0.0', entries: [mcp, skill] }) :
       save({ id: 'single-skill', name: '独立核查 Skill', version: '1.0.0', entries: [{ ...skill, requires: [] }] });
     if (action === 'toolbox.catalog.refresh') {
@@ -75,6 +88,33 @@ await page.addInitScript(() => {
       if (!scenario.skillAvailable) throw Error('目标会话缺少已配置的 MCP 工具 query_kpi');
       return true;
     }
+    if (action === 'toolbox.agent.options') return { providers: providers.map(provider => ({ ...provider, error: scenario.agentErrors[provider.id] })),
+      defaults: scenario.defaults, card: scenario.cardDefaults[payload.cardId] };
+    if (action === 'toolbox.agent.configure') {
+      if (payload.cardId) scenario.cardDefaults[payload.cardId] = payload.choice;
+      else scenario.defaults = payload.choice || { provider: 'codex' };
+      return true;
+    }
+    if (action === 'toolbox.agent.pick') return [file];
+    if (action === 'toolbox.agent.list') return scenario.agentRuns.map(run => ({ ...run, messages: [] }));
+    if (action === 'toolbox.agent.start') {
+      const run = { id: crypto.randomUUID(), label: bundled.name, cardId: payload.cardId, entryId: payload.entryId,
+        choice: payload.choice, status: 'running', progress: '正在检查参考文件', startedAt: new Date().toISOString(),
+        messages: [{ role: 'user', text: payload.text }], files: payload.fileIds.includes(file.id) ? [file] : [] };
+      scenario.agentRuns.unshift(run);
+      return structuredClone(run);
+    }
+    if (action.startsWith('toolbox.agent.')) {
+      const run = scenario.agentRuns.find(item => item.id === payload.id);
+      if (!run) throw Error('未找到运行记录');
+      if (action === 'toolbox.agent.followup') {
+        run.messages.push({ role: 'user', text: payload.text }, { role: 'assistant', text: '这是追问结果。' });
+      }
+      if (action === 'toolbox.agent.finish') run.status = 'completed';
+      if (action === 'toolbox.agent.cancel') run.status = 'canceled';
+      return structuredClone(run);
+    }
+    if (action === 'copy') { scenario.copied = payload; return true; }
     throw Error(action);
   } };
 });
@@ -138,17 +178,26 @@ try {
   await page.getByRole('button', { name: '添加工具', exact: true }).click();
   await add.getByLabel('接入方式').selectOption('skill');
   await add.getByRole('button', { name: '选择 Skill 目录' }).click();
-  await expect(catalog.getByRole('heading', { name: '独立核查 Skill' })).toBeVisible();
+  const importedSkill = catalog.getByRole('article').filter({ has: page.getByRole('heading', { name: '独立核查 Skill' }) });
+  await importedSkill.getByRole('button', { name: '在会话中使用' }).click();
+  const skill = page.getByRole('dialog', { name: '核查指标', exact: true });
+  await expect(skill.getByLabel('目标工作会话').locator('option')).toHaveText(['选择会话', '项目工作会话 · Codex', 'Claude Code 工作会话 · Claude Code']);
+  await page.evaluate(() => { window.scenario.skillAvailable = true; });
+  await skill.getByLabel('目标工作会话').selectOption({ label: 'Claude Code 工作会话 · Claude Code' });
+  await skill.getByLabel('发送内容').fill('在 Claude Code 会话核查。');
+  await skill.getByRole('button', { name: '发送到会话' }).click();
+  await expect(skill).toHaveCount(0);
+  assert.equal(await page.evaluate(() => window.openedSession), 'f04cedba-fd6b-43b3-9faf-795103da06b3');
+  await page.evaluate(() => { window.scenario.skillAvailable = false; });
   await page.getByRole('button', { name: '添加工具', exact: true }).click();
   await add.getByLabel('接入方式').selectOption('manifest');
   await add.getByRole('button', { name: '选择 toolbox.json' }).click();
   const mixed = catalog.getByRole('article').filter({ has: page.getByRole('heading', { name: '无线指标核查工具' }) });
   await expect(mixed.getByRole('button', { name: '运行', exact: true })).toBeEnabled();
   await mixed.getByRole('button', { name: '在会话中使用' }).click();
-  const skill = page.getByRole('dialog', { name: '核查指标', exact: true });
   const sessionId = await skill.getByLabel('目标工作会话').inputValue();
   assert.ok(sessionId);
-  await expect(skill.getByLabel('目标工作会话').locator('option')).toHaveCount(2);
+  await expect(skill.getByLabel('目标工作会话').locator('option')).toHaveText(['选择会话', '项目工作会话 · Codex']);
   await skill.getByLabel('发送内容').fill('请核查 A1 小区。');
   await skill.getByRole('button', { name: '发送到会话' }).click();
   await expect(skill.getByRole('alert')).toContainText('目标会话缺少已配置的 MCP 工具');
@@ -159,8 +208,84 @@ try {
   assert.deepEqual(await page.evaluate(() => window.scenario.calls.filter(call => call.action === 'toolbox.skill.use').at(-1).payload),
     { cardId: 'radio-kpi', entryId: 'review-kpi', sessionId, text: '请核查 A1 小区。' });
 
+  await page.getByRole('button', { name: 'Agent 设置', exact: true }).click();
+  const globalSettings = page.getByRole('dialog', { name: '工具箱 Agent 设置' });
+  await expect(globalSettings.getByLabel('Agent', { exact: true }).locator('option')).toHaveText(['Codex', 'Claude Code']);
+  await globalSettings.getByLabel('Agent', { exact: true }).selectOption('claude');
+  await expect(globalSettings.getByLabel('模型').locator('option')).toHaveText(['Agent 默认（Sonnet）', 'Sonnet', 'Opus']);
+  await globalSettings.getByLabel('模型').selectOption('opus');
+  await globalSettings.getByLabel('思考强度').selectOption('max');
+  await globalSettings.getByRole('button', { name: '保存默认配置' }).click();
+  await expect(globalSettings).toHaveCount(0);
+  assert.deepEqual(await page.evaluate(() => window.scenario.defaults), { provider: 'claude', model: 'opus', effort: 'max' });
+
+  await page.evaluate(() => { window.scenario.bundled = true; });
+  await page.getByRole('button', { name: '添加工具', exact: true }).click();
+  await add.getByLabel('接入方式').selectOption('manifest');
+  await add.getByRole('button', { name: '选择 toolbox.json' }).click();
+  const bundled = catalog.getByRole('article').filter({ has: page.getByRole('heading', { name: '独立指标核查工具' }) });
+  await bundled.getByRole('button', { name: '默认 Agent' }).click();
+  const cardSettings = page.getByRole('dialog', { name: '独立指标核查工具的默认 Agent' });
+  await expect(cardSettings.getByLabel('Agent', { exact: true })).toHaveValue('claude');
+  await expect(cardSettings.getByLabel('模型')).toHaveValue('opus');
+  await expect(cardSettings.getByLabel('思考强度')).toHaveValue('max');
+  await cardSettings.getByLabel('Agent', { exact: true }).selectOption('codex');
+  await expect(cardSettings.getByLabel('模型')).toHaveValue('');
+  await expect(cardSettings.getByLabel('思考强度')).toHaveValue('');
+  await cardSettings.getByLabel('模型').selectOption('other-model');
+  await cardSettings.getByRole('button', { name: '保存默认配置' }).click();
+  await expect(cardSettings).toHaveCount(0);
+
+  const start = page.getByRole('dialog', { name: '独立运行 · 独立核查指标' });
+  const details = page.getByRole('dialog', { name: '独立指标核查工具', exact: true });
+  const agentHistory = page.getByRole('region', { name: '独立运行记录' });
+  await bundled.getByRole('button', { name: '独立运行' }).click();
+  await expect(start.getByLabel('Agent', { exact: true })).toHaveValue('codex');
+  await expect(start.getByLabel('模型')).toHaveValue('other-model');
+  await start.getByLabel('Agent', { exact: true }).selectOption('claude');
+  await start.getByLabel('模型').selectOption('sonnet');
+  await start.getByLabel('本次任务').fill('核查本次上传的指标。');
+  await start.getByRole('button', { name: '选取参考文件' }).click();
+  await expect(start.getByRole('list', { name: '本次参考文件' })).toContainText('样例.csv');
+  await start.getByRole('button', { name: '开始运行' }).click();
+  await expect(details).toContainText('正在检查参考文件');
+  await expect(details).toContainText('Claude Code · sonnet');
+  assert.deepEqual(await page.evaluate(() => window.scenario.calls.find(call => call.action === 'toolbox.agent.start').payload), {
+    cardId: 'kpi-independent', entryId: 'review-kpi', text: '核查本次上传的指标。', fileIds: ['483912d1-fcb5-43a7-98ec-28b5f4a03753'], choice: { provider: 'claude', model: 'sonnet' },
+  });
+  await details.getByRole('button', { name: '后台运行' }).click();
+  await expect(agentHistory).toContainText('Claude Code · sonnet');
+  await agentHistory.getByRole('button', { name: '查看进度' }).click();
+  await page.evaluate(() => {
+    const [run] = window.scenario.agentRuns;
+    run.status = 'ready';
+    run.messages.push({ role: 'assistant', text: '独立运行首轮结果。' });
+  });
+  await expect(details).toContainText('独立运行首轮结果。');
+  await details.getByLabel('追问').fill('说明判断依据。');
+  await details.getByRole('button', { name: '发送追问' }).click();
+  await expect(details).toContainText('这是追问结果。');
+  await details.getByRole('button', { name: '复制最新回复' }).click();
+  await expect(details).toContainText('已复制最新回复。');
+  assert.equal(await page.evaluate(() => window.scenario.copied), '这是追问结果。');
+  await details.getByRole('button', { name: '结束运行' }).click();
+  await expect(details.getByText('已完成', { exact: true })).toBeVisible();
+  await details.getByRole('button', { name: '关闭', exact: true }).click();
+  await page.evaluate(() => { window.scenario.agentErrors.codex = 'Codex 暂时不可用'; });
+  await bundled.getByRole('button', { name: '独立运行' }).click();
+  await expect(start.getByLabel('Agent', { exact: true })).toHaveValue('codex');
+  await expect(start.getByLabel('模型')).toHaveValue('other-model');
+  await expect(start.getByRole('alert')).toContainText('Codex 暂时不可用');
+  await start.getByLabel('本次任务').fill('另一项任务。');
+  await expect(start.getByRole('button', { name: '开始运行' })).toBeDisabled();
+  await start.getByLabel('Agent', { exact: true }).selectOption('claude');
+  await start.getByRole('button', { name: '开始运行' }).click();
+  await details.getByRole('button', { name: '取消运行' }).click();
+  await expect(details.getByText('已取消', { exact: true })).toBeVisible();
+  await details.getByRole('button', { name: '关闭', exact: true }).click();
+
   await catalog.getByRole('button', { name: '打开工具' }).click();
   await expect(page.getByRole('heading', { name: '配置分析输入' })).toBeVisible();
   assert.deepEqual(pageErrors, []);
-  console.log('Toolbox integration UI passed: discovery, typed and JSON arguments, history, cancellation, import, Skill handoff and built-in Trace.');
+  console.log('Toolbox integration UI passed: MCP, Skill handoff, Codex and Claude Code selection, files, progress, follow-up, cancellation and built-in Trace.');
 } finally { await browser.close(); }

@@ -8,12 +8,14 @@ import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { ZipArchive } from 'archiver';
 import { TraceAnalysis } from '../src/core/trace-analysis';
-import { traceBusinessChain, traceBusinessErrorTargets, traceExecutionChain, traceStitchedChain, traceBusinessStepSchema, traceExecutionStepSchema, traceIssueSchema, traceChainMermaid, type TraceAssessment, type TraceBusinessCause, type TraceChain } from '../src/shared/trace-analysis';
+import { displayAnnotationText } from '../src/shared/display-annotations';
+import { traceBusinessChain, traceBusinessErrorTargets, traceExecutionChain, traceExecutionRootCandidates, traceStitchedChain, traceBusinessStepSchema, traceExecutionStepSchema, traceIssueSchema, traceChainMermaid, type TraceAssessment, type TraceBusinessCause, type TraceChain } from '../src/shared/trace-analysis';
 import type { BackgroundTextConversation } from '../src/core/background-text';
 import type { BackgroundReadTool } from '../src/core/agents';
 
 const step = (index: number) => ({ kind: 'trajectory' as const, index });
 const cell = (value: string) => ({ kind: 'gold' as const, cell: value });
+const handoffAction = { index: 143, timing: 'after' as const, action: '调用无线核查 Skill', reason: '已经得到目标小区及待核对的异常时间窗。' };
 const issue = {
   judgment: 'incorrect', title: '把失败计数归类当成故障起因', index: 160, observation: '根据计数归类排除无线侧。',
   reason: '计数无法证明故障起因。', nextCheck: '比较同期无线指标。', references: [step(160)],
@@ -78,8 +80,9 @@ const aggregate = {
 };
 const missingSkill = {
   id: 'missing-skill', category: 'skill_missing', title: '缺少指定的无线核查 Skill',
-  reason: '轨迹缺少规定的核查步骤。', basis: 'inferred', references: [step(143)], nodeId: 'gap',
+  reason: '轨迹缺少规定的核查步骤。', basis: 'inferred', references: [step(143), step(160)], nodeId: 'gap',
 };
+const rootAction = { causeId: missingSkill.id, ...handoffAction };
 const execution = {
   coverage: 'complete', items: [aggregate, missingSkill],
   chain: {
@@ -91,7 +94,7 @@ const execution = {
       { id: 'skill', title: '适用的无线核查指引', detail: '应先做同时间窗对照。', kind: 'guidance',
         assessment: 'correct', references: [step(143)] },
       { id: 'gap', title: '跳到原答归因', detail: '未看到中间核查。', kind: 'inferred',
-        assessment: 'incorrect', assessmentReason: '跳过规定的核查步骤，使无线侧排除缺乏证据。', references: [step(160)] },
+        assessment: 'incorrect', assessmentReason: '跳过规定的核查步骤，使无线侧排除缺乏证据。', references: [step(143), step(160)] },
     ],
     edges: [
       { from: 'query', to: 'grouping', kind: 'inferred' },
@@ -104,13 +107,20 @@ const execution = {
     { from: 'gap', causeId: 'business-counts', nodeId: 'hypothesis' },
   ],
 };
+const executionWithDownstreamRoot = {
+  ...execution,
+  chain: {
+    ...execution.chain,
+    edges: [...execution.chain.edges, { from: 'gap', to: 'query', kind: 'inferred' }],
+  },
+};
 const noExecutionErrors = { coverage: 'complete', items: [], chain: null, businessLinks: [] };
 const passed = {
   verdict: 'passed', checks: [{ target: '证据核对', verdict: 'passed', reason: '引用与轨迹一致。', references: [step(160)] }],
   revision: null,
 };
 
-async function sources(directory: string, toolOutput = '', fixture = {
+async function sources(directory: string, toolOutput = '', fixture: { observation: string; answer: string; goldParts: string[]; question?: string } = {
   observation: '同站小区的失败率有差异。',
   answer: '因 MME 类计数占 99.6%，排除无线侧。',
   goldParts: ['上行干扰', '是主因。'],
@@ -129,7 +139,12 @@ async function sources(directory: string, toolOutput = '', fixture = {
   archive.append('<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>', { name: 'xl/_rels/workbook.xml.rels' });
   archive.append('<sst><si><t>第 1 题</t></si><si>' + fixture.goldParts.map(part => '<r><t>' + part + '</t></r>').join('') +
     '</si></sst>', { name: 'xl/sharedStrings.xml' });
-  archive.append('<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>题号</t></is></c></row><row r="2"><c r="A2" t="s"><v>0</v></c><c r="C2" t="s"><v>1</v></c></row></sheetData></worksheet>', { name: 'xl/worksheets/sheet1.xml' });
+  const inline = (cell: string, value: string) => '<c r="' + cell + '" t="inlineStr"><is><t>' +
+    value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;') + '</t></is></c>';
+  archive.append('<worksheet><sheetData><row r="1">' + inline('A1', '题号') +
+    (fixture.question ? inline('B1', '题目描述') + inline('C1', '金标结果') : '') + '</row>' +
+    '<row r="2"><c r="A2" t="s"><v>0</v></c>' + (fixture.question ? inline('B2', fixture.question) : '') +
+    '<c r="C2" t="s"><v>1</v></c></row></sheetData></worksheet>', { name: 'xl/worksheets/sheet1.xml' });
   await archive.finalize();
   await written;
   return { trajectory, gold };
@@ -150,7 +165,10 @@ function recordAgents(responses: unknown[]) {
     const role = { prompts: [] as string[], closed: false, tool };
     roles.push(role);
     return {
-      ask: async prompt => { role.prompts.push(prompt); return JSON.stringify(responses.shift()); },
+      ask: async prompt => {
+        role.prompts.push(prompt);
+        return JSON.stringify(responses.length === 0 && prompt.includes('补充调用时机') ? { rootAction: null } : responses.shift());
+      },
       close: async () => { role.closed = true; },
     };
   };
@@ -159,7 +177,7 @@ function recordAgents(responses: unknown[]) {
 
 test('two agents merge related judgments and execution roots into connected graphs while reading large local inputs by path', async t => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'teamagent-trace-analysis-'));
-  const agents = recordAgents([judgment, judgmentReview, business, businessReview, execution, passed]);
+  const agents = recordAgents([judgment, judgmentReview, business, businessReview, execution, passed, { rootAction }]);
   const service = new TraceAnalysis(directory, agents.factory);
   t.after(async () => { await service.close(); await fs.rm(directory, { recursive: true, force: true }); });
   const largeOutput = '未内嵌的工具输出'.repeat(20_000);
@@ -176,7 +194,7 @@ test('two agents merge related judgments and execution roots into connected grap
   const result = await untilStopped(service, running.id);
   assert.equal(result.status, 'completed', result.error ?? '');
   assert.equal(result.workflow, 'three-step');
-  assert.equal(result.stage, 3);
+  assert.equal(result.stage, 4);
   assert.deepEqual(result.judgment?.items, [correctedIssue, secondIssue]);
   assert.equal(result.judgment?.review.verdict, 'revised');
   assert.deepEqual(result.business?.items, checkedBusiness.items);
@@ -184,7 +202,10 @@ test('two agents merge related judgments and execution roots into connected grap
   assert.deepEqual(result.execution?.items, execution.items);
   assert.deepEqual(result.execution?.chain, execution.chain);
   assert.deepEqual(result.execution?.businessLinks, execution.businessLinks);
-  assert.deepEqual(agents.roles.map(role => role.prompts.length), [3, 3]);
+  assert.deepEqual(result.execution?.rootAction, rootAction);
+  assert.deepEqual(agents.roles.map(role => role.prompts.length), [3, 4]);
+  assert.match(agents.roles[1].prompts[3], /补充调用时机/);
+  assert(agents.roles.every(role => role.prompts.slice(0, 3).every(prompt => !/expectedActions|rootAction|补充调用时机/.test(prompt))));
   assert(agents.roles[1].prompts[0].includes(issue.title));
   assert(agents.roles[0].prompts[1].includes(correctedIssue.observation));
   assert(agents.roles[1].prompts[1].includes(business.items[0].title));
@@ -214,6 +235,7 @@ test('two agents merge related judgments and execution roots into connected grap
   for (const { title } of [...judgment.items, ...business.items, ...execution.items]) assert(markdown.includes(title));
   assert.match(markdown, /全窗口比例无法证明组间升幅/);
   const [businessSection, executionSection] = markdown.split('## 工具与 Skill 执行错误');
+  assert.doesNotMatch(businessSection, /应执行/);
   const diagrams = businessSection.match(/`{3}mermaid\n[^`]+/g) ?? [];
   assert.equal(diagrams.length, 1);
   assert.match(diagrams[0], /-->/);
@@ -232,6 +254,8 @@ test('two agents merge related judgments and execution roots into connected grap
   assert(executionDiagram.includes('提交排除无线侧的归因'), 'the execution diagram continues past the junction to the final business conclusion');
   assert.match(executionDiagram, /classDef executionPhase/);
   assert.match(executionDiagram, /classDef businessPhase/);
+  assert.match(executionDiagram, /第143步后.*调用无线核查 Skill/);
+  assert.equal((executionSection.match(/应执行/g) ?? []).length, 1);
   assert.doesNotMatch(executionDiagram, /\bsubgraph\b|~~~|第\s*[23二三]\s*步/);
   assert.match(executionDiagram, /\["【错误】取得失败计数.*:::executionPhase$/m);
   assert.match(executionDiagram, /\["【无法判断】缺少同期分组.*:::executionPhase$/m);
@@ -243,6 +267,7 @@ test('two agents merge related judgments and execution roots into connected grap
   const jsonReport = JSON.parse(await service.report(running.id, 'json'));
   assert.equal(jsonReport.id, running.id);
   assert.deepEqual(jsonReport.execution.items, execution.items);
+  assert.deepEqual(jsonReport.execution.rootAction, rootAction);
   assert.equal((await service.list())[0].workflow, 'three-step');
   await service.close();
   assert(agents.roles.every(role => role.closed));
@@ -345,6 +370,17 @@ test('execution cannot join a later error or a separate branch that only shares 
   assert.deepEqual(traceBusinessErrorTargets(item), new Set(['decision']));
 });
 
+test('only the upstream confirmed execution finding is eligible for root annotation', () => {
+  const parsed = traceExecutionStepSchema.parse(executionWithDownstreamRoot);
+  assert.deepEqual(traceExecutionRootCandidates(parsed).map(item => item.id), [missingSkill.id]);
+});
+
+test('an execution finding with uncertain evidence does not outrank a confirmed finding', () => {
+  const parsed = traceExecutionStepSchema.parse(executionWithDownstreamRoot);
+  parsed.items[1].basis = 'uncertain';
+  assert.deepEqual(traceExecutionRootCandidates(parsed).map(item => item.id), [aggregate.id]);
+});
+
 test('both phases trim correct prefixes and preserve the actual paths downstream of each error', () => {
   const graph = displayChain([
     ['outcome', 'incorrect'], ['prepare', 'correct'], ['mistake', 'incorrect'],
@@ -402,6 +438,23 @@ test('a link from a hidden execution node does not keep a correct business prefi
   assert.equal(traceStitchedChain(execution, [item]), undefined);
 });
 
+test('legacy execution findings keep their correct business junctions and match the business numbering', () => {
+  const business = displayBusinessCause(displayChain(
+    [['first', 'correct'], ['second', 'correct'], ['decision', 'incorrect']],
+    [['first', 'decision'], ['second', 'decision']],
+  ), ['decision']);
+  const finding = (nodeId: string) => ({
+    id: nodeId, title: nodeId, reason: nodeId, basis: 'observed' as const, references: [step(1)],
+    category: 'skill_missing' as const, nodeId: 'miss',
+    chain: displayChain([['miss', 'incorrect']], []),
+    businessLinks: [{ from: 'miss', causeId: 'cause', nodeId }],
+  });
+  const result = { items: [finding('second'), finding('first')] };
+  assert.deepEqual(traceBusinessChain(business, [business], result)?.nodes.map(node => node.title),
+    ['接点 1｜first', '接点 2｜second', 'decision']);
+  assert.deepEqual(traceExecutionChain(result.items[0], [business], result)?.edges.map(edge => edge.label), ['接点 2']);
+});
+
 test('an older graph without node assessments or known errors remains readable', () => {
   const chain = displayChain([['first'], ['next']], [['first', 'next']]);
   const item = displayBusinessCause(chain);
@@ -437,6 +490,46 @@ test('graph labels indent each body paragraph below a flush title and emphasize 
   assert.deepEqual(source.match(/^    class n\d+ traceError$/gm), ['    class n1 traceError']);
   assert.match(source, /wrappingWidth: 480/);
   assert.match(source, /\.text-outer-tspan \{ text-anchor: start; \}/);
+});
+
+test('display annotations retain prose and shorten a workbook citation to its location', () => {
+  assert.equal(
+    displayAnnotationText(' <b>复核</b>：:codex-file-citation{path="D:/资料/结果表.xlsx" purpose="source" artifact_kind="workbook" sheet="Sheet1" range="A3:C3"}。 '),
+    ' 复核：结果表.xlsx · Sheet1!A3:C3。 ',
+  );
+  assert.equal(displayAnnotationText('&lt;STRONG&gt;保留&lt;/STRONG&gt; 2 < 3'), '保留 2 < 3');
+  assert.equal(displayAnnotationText('来源 :codex-file-citation{path="D:/未写完'), '来源 :codex-file-citation{path="D:/未写完');
+});
+
+test('graph source cleans markup and citations before escaping labels', () => {
+  const chain = displayChain([['problem', 'incorrect'], ['outcome', 'incorrect']], [['problem', 'outcome']]);
+  chain.nodes[0].title = '<b>错误标题</b>';
+  chain.nodes[0].detail = '先核对 :codex-file-citation{path="D:/资料/结果表.xlsx" sheet="Sheet1" range="A3:C3"}';
+  chain.edges[0].label = '<b>关联</b>';
+  const source = traceChainMermaid(chain);
+  assert.match(source, /【错误】错误标题/);
+  assert.match(source, /结果表\.xlsx · Sheet1!A3:C3/);
+  assert.match(source, /-->|"关联"/);
+  assert.doesNotMatch(source, /codex-file-citation|#60;\/?b#62;|<\/?b>/);
+  assert.equal(chain.nodes[0].title, '<b>错误标题</b>');
+});
+
+test('Markdown graphs have explicit word-safe breaks, while live graphs keep responsive labels', () => {
+  const chain = displayChain([['problem', 'incorrect'], ['outcome', 'incorrect']], [['problem', 'outcome']]);
+  const text = '模型先按全部小时计算成功率，再用97.5%门限筛出73个异常小时。随后逐小时对照失败计数和接收质量。';
+  chain.nodes[0].detail = text;
+  chain.nodes[0].assessmentReason = '应在同一个小时内核对两类指标，确保取数时间范围一致。';
+  const firstLabel = (source: string) => source.match(/^    n0\["(.*)"\]:::/m)![1];
+  const live = firstLabel(traceChainMermaid(chain));
+  assert.equal(live.split('<br/>').length, 3);
+  const report = traceChainMermaid(chain, { explicitLineBreaks: true });
+  assert.match(report, /htmlLabels: false/);
+  const rows = firstLabel(report).split('<br/>');
+  assert(rows.length > 3);
+  assert.equal(rows.filter(row => row.startsWith('\u2800\u2800')).length, 2);
+  assert(rows.some(row => row.includes('97.5#37;')));
+  const reason = rows.findIndex(row => row.startsWith('\u2800\u2800理由：'));
+  assert.equal(rows.slice(1, reason).join('').replace(/^\u2800\u2800/, '').replace('#37;', '%'), text);
 });
 
 test('new graphs validate each step assessment and require error marks on the decisions', () => {
@@ -542,22 +635,107 @@ test('plain-language findings hide old reasons for correct steps and preserve ex
   const file = path.join(directory, 'toolbox', 'trace-analysis', run.id + '.json');
   const saved = JSON.parse(await fs.readFile(file, 'utf8'));
   const oldReason = '历史报告的正确理由';
-  Object.assign(saved.run.judgment.items[0], { reason: oldReason, nextCheck: '历史报告的正确检查建议' });
+  const oldAction = { ...handoffAction, action: '旧版显示在每处的操作' };
+  Object.assign(saved.run.judgment.items[0], { reason: oldReason, nextCheck: '历史报告的正确检查建议', expectedActions: [oldAction] });
+  saved.run.business.items[0].expectedActions = [oldAction];
+  saved.run.business.items[0].chain.nodes[1].expectedActions = [oldAction];
+  saved.run.execution.items[0].expectedActions = [oldAction];
+  saved.run.execution.chain.nodes[1].expectedActions = [oldAction];
   for (const chain of [saved.run.business.items[0].chain, saved.run.execution.chain]) {
     chain.nodes[0].assessmentReason = oldReason;
   }
   await fs.writeFile(file, JSON.stringify(saved));
   const markdown = await service.report(run.id, 'md');
-  assert.doesNotMatch(markdown, /历史报告的正确理由|历史报告的正确检查建议|无线干扰|SCTP/);
-  assert.match(markdown, /保留原价 99\.60 元/);
+  assert.doesNotMatch(markdown, /历史报告的正确理由|历史报告的正确检查建议|无线干扰|SCTP|旧版显示在每处的操作|应执行/);
+  assert.doesNotMatch(markdown, /原答正确|保留原价 99\.60 元/);
   assert.match(markdown, /12\.50%/);
   assert.match(markdown, /12\.45 元/);
   assert.match(markdown, /无法区分金额和比例/);
   const graph = traceStitchedChain(saved.run.execution, saved.run.business.items);
   assert(graph);
-  assert.doesNotMatch(traceChainMermaid(graph), /历史报告的正确理由/);
+  assert.doesNotMatch(traceChainMermaid(graph), /历史报告的正确理由|旧版显示在每处的操作|应执行/);
   assert.match((await service.evidence(run.id, step(143))).text, /99\.60 元.*12\.50%/);
   assert.equal((await service.evidence(run.id, cell('C2'))).text, '按 99.60 元乘以 12.50%，应收 12.45 元。');
+});
+
+test('configured automatic export writes the original trajectory and a report plus exact numbered downstream inputs', async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'teamagent-trace-package-'));
+  const question = '请比较同站小区并判断主因。';
+  const goldParts = ['上行干扰是主因。\n', '异常时段平均为 −89.8 dBm。'];
+  const input = await sources(directory, '', { observation: '读取了小时表。', answer: '把故障归为核心网。', goldParts, question });
+  const bytes = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), await fs.readFile(input.trajectory), Buffer.from('\r\n')]);
+  await fs.writeFile(input.trajectory, bytes);
+  const correct = { judgment: 'correct', title: '正确识别小区', index: 143, observation: '小区编号正确。', references: [step(143)] };
+  const uncertain = { ...issue, judgment: 'uncertain', title: '待核实的记录', index: null, reason: '尚未取得记录。', nextCheck: '补查明细。' };
+  const withNumbers = { ...business, items: [{ ...businessBranch, judgmentItems: [2, 4] }] };
+  const agents = recordAgents([{ items: [correct, issue, uncertain, secondIssue] }, passed, withNumbers, passed, executionWithDownstreamRoot, passed, { rootAction }]);
+  const service = new TraceAnalysis(directory, agents.factory);
+  t.after(async () => { await service.close(); await fs.rm(directory, { recursive: true, force: true }); });
+  const trace = await service.pick('trajectory', input.trajectory);
+  const gold = await service.pick('gold', input.gold);
+  assert(gold.kind === 'gold');
+  const destination = path.join(directory, '测试输出', '待新建');
+  const run = await service.start(trace.id, gold.id, gold.rows[1].id, destination);
+  assert.equal(run.outputDirectory, destination);
+  const done = await untilStopped(service, run.id);
+  assert.equal(done.status, 'completed', done.error ?? '');
+  assert.equal(done.outputError, undefined);
+  const output = done.output;
+  assert(output);
+  assert.equal(path.dirname(output.directory), destination);
+  assert.deepEqual((await fs.readdir(output.directory)).sort(), ['downstream.json', 'report.md', 'trajectory.json']);
+  assert.deepEqual(await fs.readFile(output.trajectoryPath), bytes);
+  const report = await fs.readFile(output.reportPath, 'utf8');
+  assert.equal(report, await service.report(run.id, 'md'));
+  assert.doesNotMatch(report, /原答正确|正确识别小区/);
+  assert.match(report, /暂无法判定 · 待核实的记录/);
+  const history = (await service.list()).find(item => item.id === run.id);
+  assert.deepEqual(history?.output, output);
+  assert.equal(history?.outputDirectory, destination);
+  const data = JSON.parse(await fs.readFile(output.dataPath, 'utf8'));
+  assert.equal(data.question, question);
+  assert.equal(data.goldResult, goldParts.join(''));
+  assert.deepEqual(data.goldSource, {
+    sheet: 'Sheet1', row: 2, questionCell: 'B2', resultCells: ['C2'],
+    cells: [{ cell: 'A2', text: '第 1 题' }, { cell: 'B2', text: question }, { cell: 'C2', text: goldParts.join('') }],
+  });
+  assert.equal(path.isAbsolute(data.trajectoryPath), false);
+  assert.equal(path.resolve(path.dirname(output.dataPath), data.trajectoryPath), output.trajectoryPath);
+  assert.deepEqual(data.issues.map(({ number, judgment }: { number: number; judgment: string }) => [number, judgment]),
+    [[2, 'incorrect'], [3, 'uncertain'], [4, 'incorrect']]);
+  assert.deepEqual(data.businessRootErrors.map(({ nodeId }: { nodeId: string }) => nodeId), ['radio', 'hypothesis']);
+  assert.deepEqual(data.executionRootErrors.map(({ nodeId }: { nodeId: string }) => nodeId), ['gap']);
+  assert.deepEqual(data.executionRootErrors[0].rootAction, rootAction);
+});
+
+test('package write failure keeps the completed analysis and lets the user export it without reanalysis', async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'teamagent-trace-package-retry-'));
+  const agents = recordAgents([judgment, passed, business, passed, noExecutionErrors, passed]);
+  const service = new TraceAnalysis(directory, agents.factory);
+  t.after(async () => { await service.close(); await fs.rm(directory, { recursive: true, force: true }); });
+  const input = await sources(directory);
+  const trace = await service.pick('trajectory', input.trajectory);
+  const gold = await service.pick('gold', input.gold);
+  assert(gold.kind === 'gold');
+  const blocked = path.join(directory, 'regular-file');
+  await fs.writeFile(blocked, 'untouched');
+  const run = await service.start(trace.id, gold.id, gold.rows[1].id, blocked);
+  const done = await untilStopped(service, run.id);
+  assert.equal(done.status, 'completed', done.error ?? '');
+  assert.equal(done.output, undefined);
+  assert(done.outputError);
+  assert.equal(await fs.readFile(blocked, 'utf8'), 'untouched');
+  assert.match(await service.report(run.id, 'md'), /业务根因/);
+  await assert.rejects(service.exportPackage(run.id, 'relative-folder'), /绝对输出目录/);
+  const destination = path.join(directory, 'retry-destination');
+  const output = await service.exportPackage(run.id, destination);
+  assert.equal(path.dirname(output.directory), destination);
+  assert.deepEqual(await fs.readFile(output.trajectoryPath), await fs.readFile(input.trajectory));
+  const retried = await service.get(run.id);
+  assert.equal(retried.outputDirectory, destination);
+  assert.equal(retried.outputError, undefined);
+  assert.deepEqual(retried.output, output);
+  assert.deepEqual(agents.roles.map(role => role.prompts.length), [3, 3]);
 });
 
 test('an invented evidence citation stops the current step and retry preserves the earlier checked judgments', async t => {
@@ -591,6 +769,100 @@ test('an invented evidence citation stops the current step and retry preserves t
   assert.deepEqual(agents.roles.map(role => role.prompts.length), [2, 2, 2, 2]);
   assert(agents.roles[2].prompts[0].includes(JSON.stringify(savedFile)));
   assert.equal(JSON.parse(agents.roles[2].tool.read({ path: savedFile, kind: 'trajectory' })).items[0].index, 143);
+});
+
+test('original analysis schemas discard action fields even when a model includes them', () => {
+  const expectedActions = [{ ...handoffAction, index: 999 }];
+  assert.deepEqual(traceIssueSchema.parse({ ...issue, expectedActions }), issue);
+  const oldBusiness = { ...businessBranch, expectedActions, chain: {
+    ...businessBranch.chain, nodes: businessBranch.chain.nodes.map(node => ({ ...node, expectedActions })),
+  } };
+  assert.deepEqual(traceBusinessStepSchema.parse({ ...business, items: [oldBusiness] }), business);
+  const oldExecution = { ...execution, items: execution.items.map(item => ({ ...item, expectedActions })), chain: {
+    ...execution.chain, nodes: execution.chain.nodes.map(node => ({ ...node, expectedActions })),
+  } };
+  assert.deepEqual(traceExecutionStepSchema.parse(oldExecution), execution);
+});
+
+test('supplementing the root cannot invent a trajectory index', async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'teamagent-trace-analysis-'));
+  const invalid = { rootAction: { ...rootAction, index: 999 } };
+  const agents = recordAgents([judgment, passed, business, passed, execution, passed, invalid, invalid, { rootAction }]);
+  const service = new TraceAnalysis(directory, agents.factory);
+  t.after(async () => { await service.close(); await fs.rm(directory, { recursive: true, force: true }); });
+  const input = await sources(directory);
+  const trace = await service.pick('trajectory', input.trajectory);
+  const gold = await service.pick('gold', input.gold);
+  assert(gold.kind === 'gold');
+  const run = await service.start(trace.id, gold.id, gold.rows[1].id);
+  const result = await untilStopped(service, run.id);
+  assert.equal(result.status, 'failed');
+  assert.equal(result.stage, 3);
+  assert.match(result.error ?? '', /补充调用时机的结果格式不完整/);
+  assert.match(agents.roles[1].prompts[4], /调用时机必须引用本题已有的轨迹步骤/);
+  assert.deepEqual(result.execution, { ...execution, review: { verdict: 'passed', checks: passed.checks } });
+  await service.retry(run.id);
+  const completed = await untilStopped(service, run.id);
+  assert.equal(completed.status, 'completed', completed.error ?? '');
+  assert.deepEqual(completed.judgment, result.judgment);
+  assert.deepEqual(completed.business, result.business);
+  assert.deepEqual(completed.execution, { ...result.execution, rootAction });
+  assert.deepEqual(agents.roles.map(role => role.prompts.length), [3, 5, 1]);
+});
+
+test('a downstream error cannot receive the optional root action', async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'teamagent-trace-analysis-'));
+  const invalid = { rootAction: { ...rootAction, causeId: aggregate.id } };
+  const agents = recordAgents([judgment, passed, business, passed, executionWithDownstreamRoot, passed, invalid, invalid]);
+  const service = new TraceAnalysis(directory, agents.factory);
+  t.after(async () => { await service.close(); await fs.rm(directory, { recursive: true, force: true }); });
+  const input = await sources(directory);
+  const trace = await service.pick('trajectory', input.trajectory);
+  const gold = await service.pick('gold', input.gold);
+  assert(gold.kind === 'gold');
+  const run = await service.start(trace.id, gold.id, gold.rows[1].id);
+  const result = await untilStopped(service, run.id);
+  assert.equal(result.status, 'failed');
+  assert.equal(result.stage, 3);
+  assert(result.execution);
+  assert.equal(result.execution.rootAction, undefined);
+  assert.doesNotMatch(agents.roles[1].prompts[3], /"causeId":"wrong-window"/);
+});
+
+test('a root without a reliable action is left unannotated', async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'teamagent-trace-analysis-'));
+  const agents = recordAgents([judgment, passed, business, passed, execution, passed, { rootAction: null }]);
+  const service = new TraceAnalysis(directory, agents.factory);
+  t.after(async () => { await service.close(); await fs.rm(directory, { recursive: true, force: true }); });
+  const input = await sources(directory);
+  const trace = await service.pick('trajectory', input.trajectory);
+  const gold = await service.pick('gold', input.gold);
+  assert(gold.kind === 'gold');
+  const run = await service.start(trace.id, gold.id, gold.rows[1].id);
+  const result = await untilStopped(service, run.id);
+  assert.equal(result.status, 'completed', result.error ?? '');
+  assert.equal(result.stage, 4);
+  assert.equal(result.execution?.rootAction ?? null, null);
+  assert.doesNotMatch(await service.report(run.id, 'md'), /应执行/);
+});
+
+test('execution review repairs a malformed revision in the same reviewer conversation', async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'teamagent-trace-analysis-'));
+  const revision = { ...passed, verdict: 'revised', revision: execution };
+  const malformed = { ...revision, revision: { ...execution, businessLinks: undefined } };
+  const agents = recordAgents([judgment, passed, business, passed, execution, malformed, revision]);
+  const service = new TraceAnalysis(directory, agents.factory);
+  t.after(async () => { await service.close(); await fs.rm(directory, { recursive: true, force: true }); });
+  const input = await sources(directory);
+  const trace = await service.pick('trajectory', input.trajectory);
+  const gold = await service.pick('gold', input.gold);
+  assert(gold.kind === 'gold');
+  const run = await service.start(trace.id, gold.id, gold.rows[1].id);
+  const result = await untilStopped(service, run.id);
+  assert.equal(result.status, 'completed', result.error ?? '');
+  assert.equal(result.execution?.review.verdict, 'revised');
+  assert.deepEqual(agents.roles.map(role => role.prompts.length), [3, 5]);
+  assert.match(agents.roles[1].prompts[3], /revision\.businessLinks/);
 });
 
 for (const [description, items, outOfScopeJudgmentItems] of [
@@ -639,15 +911,39 @@ test('a format-only judgment can be excluded from the business chain', async t =
   assert.deepEqual(result.execution?.chain, execution.chain);
 });
 
-test('a cyclic checked revision is rejected before starting execution analysis', async t => {
+test('business graph repairs use the same draft and reviewer conversations', async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'teamagent-trace-analysis-'));
+  const invalid = { ...business, items: [{ ...businessBranch, chain: {
+    ...businessBranch.chain, edges: businessBranch.chain.edges.map(edge => edge.to === 'gold' ? { ...edge, kind: 'observed' } : edge),
+  } }] };
+  const agents = recordAgents([
+    judgment, judgmentReview, invalid, business, { ...businessReview, revision: invalid },
+    businessReview, execution, passed, { rootAction },
+  ]);
+  const service = new TraceAnalysis(directory, agents.factory);
+  t.after(async () => { await service.close(); await fs.rm(directory, { recursive: true, force: true }); });
+  const input = await sources(directory);
+  const trace = await service.pick('trajectory', input.trajectory);
+  const gold = await service.pick('gold', input.gold);
+  assert(gold.kind === 'gold');
+  const result = await untilStopped(service, (await service.start(trace.id, gold.id, gold.rows[1].id)).id);
+  assert.equal(result.status, 'completed', result.error ?? '');
+  assert.deepEqual(result.business?.items, checkedBusiness.items);
+  assert.deepEqual(agents.roles.map(role => role.prompts.length), [4, 5]);
+  assert.match(agents.roles[0].prompts[2], /items\.0\.chain/);
+  assert.match(agents.roles[1].prompts[2], /revision\.items\.0\.chain/);
+});
+
+test('a persistently cyclic checked revision is rejected before starting execution analysis', async t => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'teamagent-trace-analysis-'));
   const cyclic = {
     ...checkedBranch,
     chain: { ...checkedBranch.chain, edges: [...checkedBranch.chain.edges, { from: 'answer', to: 'numbers', kind: 'observed' }] },
   };
-  const agents = recordAgents([judgment, judgmentReview, business, {
+  const invalidReview = {
     ...businessReview, revision: { ...checkedBusiness, items: [cyclic] },
-  }]);
+  };
+  const agents = recordAgents([judgment, judgmentReview, business, invalidReview, invalidReview, invalidReview]);
   const service = new TraceAnalysis(directory, agents.factory);
   t.after(async () => { await service.close(); await fs.rm(directory, { recursive: true, force: true }); });
   const input = await sources(directory);
@@ -660,7 +956,7 @@ test('a cyclic checked revision is rejected before starting execution analysis',
   assert.equal(failed.stage, 1);
   assert.equal(failed.business, undefined);
   assert.deepEqual(failed.judgment?.items, [correctedIssue, secondIssue]);
-  assert.deepEqual(agents.roles.map(role => role.prompts.length), [2, 2]);
+  assert.deepEqual(agents.roles.map(role => role.prompts.length), [2, 4]);
 });
 
 test('the execution stage accepts a link to an earlier business error on a checked path', async t => {
@@ -746,7 +1042,7 @@ for (const target of ['missing-node', 'numbers']) test('retry after a cross-link
   assert.equal(completed.status, 'completed', completed.error ?? '');
   assert.deepEqual(completed.business, failed.business);
   assert.deepEqual(completed.execution?.items, execution.items);
-  assert.deepEqual(agents.roles.map(role => role.prompts.length), [3, 2, 1, 1]);
+  assert.deepEqual(agents.roles.map(role => role.prompts.length), [3, 2, 1, 2]);
   assert(agents.roles.slice(-2).every(role => role.prompts[0].includes(checkedAnchor)));
 });
 
@@ -770,7 +1066,7 @@ for (const confirmedCorrect of [true, false]) test(
     const run = await service.start(trace.id, gold.id, gold.rows[1].id);
     const completed = await untilStopped(service, run.id);
     assert.equal(completed.status, 'completed', completed.error ?? '');
-    assert.equal(completed.stage, 3);
+    assert.equal(completed.stage, 4);
     assert.equal(completed.business?.coverage, confirmedCorrect ? 'complete' : 'insufficient');
     assert.deepEqual(completed.business?.items, []);
     assert.equal(completed.execution?.coverage, 'insufficient');
@@ -819,14 +1115,17 @@ test('completed legacy reports stay readable and retry upgrades an unfinished le
   assert.equal(completed.status, 'completed', completed.error ?? '');
   assert.equal(completed.workflow, 'three-step');
   assert.deepEqual(completed.judgment?.items, [correctedIssue, secondIssue]);
-  assert.deepEqual(agents.roles.map(role => role.prompts.length), [3, 3]);
+  assert.deepEqual(agents.roles.map(role => role.prompts.length), [3, 4]);
 });
 
 for (const flat of [true, false]) test(
   'a prior ' + (flat ? 'flat' : 'unassessed graph') + ' three-step report stays readable and regenerates business graphs on retry',
   async t => {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'teamagent-trace-analysis-'));
-    const agents = recordAgents([judgment, judgmentReview, business, businessReview, execution, passed, business, businessReview, execution, passed]);
+    const agents = recordAgents([
+      judgment, judgmentReview, business, businessReview, execution, passed, { rootAction: null },
+      business, businessReview, execution, passed,
+    ]);
     const service = new TraceAnalysis(directory, agents.factory);
     t.after(async () => { await service.close(); await fs.rm(directory, { recursive: true, force: true }); });
     const input = await sources(directory);
@@ -878,6 +1177,6 @@ for (const flat of [true, false]) test(
     assert.deepEqual(retried.judgment, completed.judgment);
     assert.deepEqual(retried.business?.items, checkedBusiness.items);
     assert.deepEqual(retried.execution?.items, execution.items);
-    assert.deepEqual(agents.roles.map(role => role.prompts.length), [3, 3, 2, 2]);
+    assert.deepEqual(agents.roles.map(role => role.prompts.length), [3, 4, 2, 3]);
   },
 );

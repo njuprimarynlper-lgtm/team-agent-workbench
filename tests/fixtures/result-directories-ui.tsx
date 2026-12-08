@@ -6,7 +6,7 @@ import { DraftEditor } from '../../src/renderer/draft-editor';
 import { ProjectResults, type ResultScope } from '../../src/renderer/project-results';
 import { changeResultDirectory, resultFolderMetadata, type ResultDirectory } from '../../src/shared/result-directories';
 import { uploadFilesKey } from '../../src/shared/conclusion-upload';
-import type { Draft, ProjectConclusion } from '../../src/shared/types';
+import type { AgentSession, Draft, ProjectConclusion, Provider } from '../../src/shared/types';
 import type { SharedContent } from '../../src/shared/content';
 import '../../src/renderer/styles.css';
 import '../../src/renderer/result-card.css';
@@ -22,6 +22,9 @@ const personal: ProjectConclusion[] = [
   { id: '33333333-3333-4333-8333-333333333337', projectId: project.id, title: '旧版批处理能力', content: '保留的历史能力记录', category: 'capability', archived: true, version: 1, updatedAt: now, sources: [] },
 ];
 const team: SharedContent[] = [{ id: '44444444-4444-4444-8444-444444444444', title: '团队评测结论', description: '评测发现需要增加低频样本。', category: 'exploration', folderId: teamFolder, revision: 2, kind: 'contribution', author: 'alice', updatedBy: 'alice', state: 'submitted', path: '/fixture/shared.md', sha256: 'a'.repeat(64), size: 50, createdAt: now, updatedAt: now }];
+const mergeSessions: AgentSession[] = (['cursor', 'codex', 'claude'] as const satisfies readonly Provider[]).map(provider => ({
+  id: provider, title: provider + ' 测试会话', provider, purpose: 'work', cwd: '/fixture', status: 'idle', createdAt: now, messages: [], approvals: [], sources: [], autoUpload: false, handoffPath: '',
+}));
 const draft: Draft = { id: '55555555-5555-4555-8555-555555555555', sessionId: '66666666-6666-4666-8666-666666666666', binding: { project, username: 'bob' } as any, title: '阶段整理', body: '已整理', generation: 'ready', files: [], inputDir: '', outputPath: '', createdAt: now, resultRules: { contract: 4, categories: ['capability', 'exploration'] }, artifacts: [
   { id: 'draft-1', title: '批量处理能力', category: 'capability', body: '已支持批量处理。', fields: {}, selected: true, target: '/fixture/capabilities' },
   { id: 'draft-2', title: '低频样本发现', category: 'exploration', body: '整理后的证据。', fields: {}, selected: true, target: '/fixture/explorations' },
@@ -62,7 +65,7 @@ function App() {
   const [localAliases, setAliases] = useState({ ...aliases });
   (window as any).refreshDraft = () => setDraft(structuredClone(draft));
   return <main style={{ height: '100vh', overflow: 'auto', padding: 24 }}><nav className="row"><button className="secondary" onClick={() => setScope('personal')}>项目成果库</button><button className="secondary" onClick={() => setScope('draft')}>成果整理</button><button className="secondary" onClick={() => setAdmin(!admin)}>{admin ? '切换成员' : '切换管理员'}</button></nav><output>{notice}</output>
-    {scope !== 'draft' ? <ProjectResults projectName={project.name} scope={scope} changeScope={setScope}>{scope === 'team' ? <SharedContentLibrary embedded project={project} username="bob" admin={admin} aliases={localAliases} aliasSaved={async () => setAliases({ ...aliases })} attach={async () => {}} attachSessions={[]} notice={setNotice} mergeSessions={[]} mergeStarted={() => {}}/> : <ConclusionLibrary embedded username="bob" project={project} sessions={[]} notice={setNotice} mergeStarted={() => {}}/>}</ProjectResults> : <DraftEditor draft={current} transfers={[]} run={async fn => { try { return await fn(); } catch (reason: any) { setNotice(reason.message); } }} notice={setNotice} close={() => setScope('personal')} reorganized={() => {}} sourceTitle="实体抽取工作会话" viewShared={() => {}} viewConclusion={() => setScope('personal')}/>}
+    {scope !== 'draft' ? <ProjectResults projectName={project.name} scope={scope} changeScope={setScope}>{scope === 'team' ? <SharedContentLibrary embedded project={project} username="bob" admin={admin} aliases={localAliases} aliasSaved={async () => setAliases({ ...aliases })} attach={async () => {}} attachSessions={[]} notice={setNotice} mergeSessions={mergeSessions} mergeStarted={() => {}}/> : <ConclusionLibrary embedded username="bob" project={project} sessions={mergeSessions} notice={setNotice} mergeStarted={() => {}}/>}</ProjectResults> : <DraftEditor draft={current} transfers={[]} run={async fn => { try { return await fn(); } catch (reason: any) { setNotice(reason.message); } }} notice={setNotice} close={() => setScope('personal')} reorganized={() => {}} sourceTitle="实体抽取工作会话" viewShared={() => {}} viewConclusion={() => setScope('personal')}/>}
   </main>;
 }
 createRoot(document.getElementById('root')!).render(<App/>);

@@ -20,10 +20,13 @@ test('existing Cursor records never advertise full synchronization and the compo
   s.cursorNative=undefined;assert.equal(composerMode(s),'send','unassociated CLI chats remain usable');
 });
 
-test('native IDE Beta is explicitly separate from legacy view-only and CLI sessions',()=>{
+test('native IDE Beta stays hidden while the legacy picker remains compatible',()=>{
   const render=(enabled:boolean)=>renderToStaticMarkup(React.createElement(BetaFeaturesModal,{features:{cursorDesktopSync:enabled},close(){},changed:async()=>{}}));
-  const checkbox=(html:string)=>html.match(/<input[^>]*aria-label="开启 Cursor 桌面版联动"[^>]*>/)?.[0]||'';
-  assert.ok(checkbox(render(false)));assert.doesNotMatch(checkbox(render(false)),/disabled=""/);assert.doesNotMatch(checkbox(render(true)),/disabled=""/);assert.match(render(true),/保留 Cursor 桌面版普通 IDE 窗口/);assert.match(render(true),/切回已有标签页/);
+  for (const enabled of [false, true]) {
+    const html=render(enabled);
+    assert.doesNotMatch(html,/Cursor/);
+    assert.match(html,/开启跨会话引用/);
+  }
   const picker=renderToStaticMarkup(React.createElement(NativeSessionPicker,{provider:'cursor',projectId:'project',cursorDesktopBeta:true,close(){},linked(){}}));
   assert.match(picker,/桌面版会话 · Beta/);assert.match(picker,/普通 IDE 当前显示/);assert.match(picker,/模型、模式和权限双向同步/);assert.doesNotMatch(picker,/按 Cursor Agents 的项目查看/);
 });

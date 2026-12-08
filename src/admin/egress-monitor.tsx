@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Activity, ArrowDown, ArrowUp, Cpu, MemoryStick, Users } from 'lucide-react';
 import type { AdminEgressSnapshot } from '../shared/egress';
 import { cliConnectionAdvice, cliConnectionLabel } from '../shared/cli-connection';
+import { isVisibleAgentProvider, visibleAgentLabels } from '../shared/visible-agents';
 
 export const traffic = (value: number) => value < 1024 ? Math.round(value) + ' B' : value < 1024 ** 2 ? (value / 1024).toFixed(1) + ' KB' : value < 1024 ** 3 ? (value / 1024 ** 2).toFixed(1) + ' MB' : (value / 1024 ** 3).toFixed(2) + ' GB';
 export function trafficAxisCeiling(peak: number) {
@@ -11,12 +12,11 @@ export function trafficAxisCeiling(peak: number) {
   return step * unit;
 }
 const time = (value: string) => new Date(value).toLocaleTimeString('zh-CN', { hour12: false });
-const product = (value: string) => value === 'codex' ? 'Codex' : value === 'cursor' ? 'Cursor' : 'Claude Code';
-
 export function EgressMonitorPanel({ snapshot }: { snapshot: AdminEgressSnapshot }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 2000); return () => clearInterval(timer); }, []);
   const monitor = snapshot.monitor, active = snapshot.running, resources = monitor?.process;
+  const cliReports = (monitor?.cliReports || []).flatMap(report => isVisibleAgentProvider(report.provider) ? [{ ...report, label: visibleAgentLabels[report.provider] }] : []);
   const stale = !!monitor && now - Date.parse(monitor.sampledAt) > 10000;
   const live = active && !stale;
   const history = monitor?.history || [], peak = Math.max(0, ...history.flatMap(point => [point.upPerSecond, point.downPerSecond]));
@@ -38,9 +38,9 @@ export function EgressMonitorPanel({ snapshot }: { snapshot: AdminEgressSnapshot
     </div>
     {!!monitor?.members.length && <div className="storage-table-scroll relay-members"><table><thead><tr><th>在线成员</th><th>来源地址</th><th>目标</th><th>隧道</th><th>当前连接流量</th></tr></thead><tbody>{monitor.members.map(member => <tr key={JSON.stringify([member.username, member.address])}><td>{member.username || '未标识'}</td><td>{member.address}</td><td>{member.targets.join('、')}</td><td>{member.connections}</td><td>↑ {traffic(member.bytesUp)} · ↓ {traffic(member.bytesDown)}</td></tr>)}</tbody></table></div>}
     <div className="relay-cli"><h3><Activity size={16}/>用户端 CLI 状态</h3>
-      {monitor?.cliReports.length ? <div className="storage-table-scroll"><table><thead><tr><th>成员 / 会话</th><th>产品</th><th>最新状态</th><th>上报时间</th></tr></thead><tbody>{monitor.cliReports.map(report => {
+      {cliReports.length ? <div className="storage-table-scroll"><table><thead><tr><th>成员 / 会话</th><th>产品</th><th>最新状态</th><th>上报时间</th></tr></thead><tbody>{cliReports.map(report => {
         const stale = now - Date.parse(report.updatedAt) > 90000;
-        return <tr key={JSON.stringify([report.username, report.address, report.clientId, report.sessionId])}><td>{report.username || '未标识'}<small>{report.address} · {report.sessionId.slice(0, 8)}</small></td><td>{product(report.provider)}</td><td><span className={'relay-cli-state ' + (stale ? 'stale' : report.connection.state)}>{stale ? '状态已过期 · ' : ''}{cliConnectionLabel(report.connection)}</span>{cliConnectionAdvice(report.connection) && <small>{cliConnectionAdvice(report.connection)}</small>}</td><td>{time(report.updatedAt)}</td></tr>;
+        return <tr key={JSON.stringify([report.username, report.address, report.clientId, report.sessionId])}><td>{report.username || '未标识'}<small>{report.address} · {report.sessionId.slice(0, 8)}</small></td><td>{report.label}</td><td><span className={'relay-cli-state ' + (stale ? 'stale' : report.connection.state)}>{stale ? '状态已过期 · ' : ''}{cliConnectionLabel(report.connection)}</span>{cliConnectionAdvice(report.connection) && <small>{cliConnectionAdvice(report.connection)}</small>}</td><td>{time(report.updatedAt)}</td></tr>;
       })}</tbody></table></div> : <p>暂无上报。更新后的用户端会同步重连、HTTP 错误及恢复状态。</p>}
     </div>
     <footer>流量为隧道内转发字节，不含握手开销；统计随出口重启清零。CLI 状态由用户端上报，连接成功不代表模型请求成功。</footer>

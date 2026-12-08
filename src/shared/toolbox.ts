@@ -10,7 +10,7 @@ const entryFields = { id: key, label };
 const mcpEntry = z.object({ ...entryFields, type: z.literal('mcp'), transport: z.literal('streamable-http'), url: toolboxMcpUrlSchema, tool: toolName }).strict();
 const skillEntry = z.object({ ...entryFields, type: z.literal('skill'), path: z.string().min(1).max(512), requires: z.array(key).max(16).default([]) }).strict();
 
-export const toolboxManifestSchema = z.object({
+const manifestV1 = z.object({
   schemaVersion: z.literal(1), id: key, name: label, version, description: description.optional(),
   entries: z.array(z.discriminatedUnion('type', [mcpEntry, skillEntry])).min(1).max(32),
 }).strict().superRefine((manifest, ctx) => {
@@ -25,6 +25,21 @@ export const toolboxManifestSchema = z.object({
   });
 });
 
+const mcpServer = z.object({ id: z.string().regex(/^[a-z][a-z0-9_.-]{0,63}$/), url: toolboxMcpUrlSchema }).strict();
+const manifestV2 = z.object({
+  schemaVersion: z.literal(2), id: key, name: label, version, description: description.optional(),
+  mcpServers: z.array(mcpServer).max(16).default([]),
+}).strict().superRefine(({ mcpServers }, ctx) => {
+  const ids = new Set<string>();
+  mcpServers.forEach((server, index) => {
+    if (ids.has(server.id)) ctx.addIssue({ code: 'custom', path: ['mcpServers', index, 'id'], message: 'MCP 服务编号重复' });
+    ids.add(server.id);
+  });
+});
+
+export const toolboxManifestSchema = z.discriminatedUnion('schemaVersion', [manifestV1, manifestV2]);
+export type ToolboxPackageMcpServer = z.infer<typeof mcpServer>;
+
 export const toolboxCardInput = z.object({ cardId: key });
 export const toolboxMcpDiscoverInput = z.object({ url: toolboxMcpUrlSchema });
 export const toolboxMcpAddInput = toolboxMcpDiscoverInput.extend({ tools: z.array(toolName).min(1).max(32) });
@@ -38,7 +53,7 @@ export type ToolboxEntry = {
 } & ({
   type: 'mcp'; url: string; tool: string; description?: string; inputSchema?: Record<string, unknown>;
 } | {
-  type: 'skill'; name: string; description: string; requires: string[];
+  type: 'skill'; name: string; description: string; requires: string[]; isolated?: true;
 });
 export type ToolboxCard = {
   id: string; name: string; version: string; description?: string; entries: ToolboxEntry[];

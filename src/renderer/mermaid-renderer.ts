@@ -1,4 +1,5 @@
 import { traceErrorHeadlineRule, traceParagraphIndent } from '../shared/trace-analysis';
+import { displayAnnotationText } from '../shared/display-annotations';
 
 let engine: Promise<typeof import('mermaid')['default']> | undefined;
 let nextDiagram = 0;
@@ -24,14 +25,15 @@ async function mermaidEngine() {
 
 export async function renderMermaid(source: string) {
   if (source.length > 50_000) throw new Error('图表内容过长，请拆分后查看');
+  const displaySource = displayAnnotationText(source);
   const mermaid = await mermaidEngine();
   const container = document.createElement('div');
   container.style.cssText = 'position:absolute;left:-100000px;top:0;width:1200px;visibility:hidden;pointer-events:none';
   document.body.append(container);
   try {
-    const traceGraph = source.includes(traceErrorHeadlineRule);
+    const traceGraph = displaySource.includes(traceErrorHeadlineRule);
     // Reserve room for bold headings before layout, including any wrapped title lines.
-    const layoutSource = traceGraph ? source.replace(traceErrorHeadlineRule, '.node.traceError .text-inner-tspan { font-weight: bold; }') : source;
+    const layoutSource = traceGraph ? displaySource.replace(traceErrorHeadlineRule, '.node.traceError .text-inner-tspan { font-weight: bold; }') : displaySource;
     const { svg } = await mermaid.render('workbench-diagram-' + ++nextDiagram, layoutSource, container);
     if (!traceGraph) return svg;
     const drawing = new DOMParser().parseFromString(svg, 'image/svg+xml');

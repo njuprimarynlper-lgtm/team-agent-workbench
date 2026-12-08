@@ -26,7 +26,7 @@ try {
     for (const [label, expected] of [['相对文件', 'docs/report.md#L12'], ['Windows 文件', 'C:/fixture/%E9%AA%8C%E8%AF%81%20%E6%8A%A5%E5%91%8A.md:12'], ['文件 URI', 'file:///C:/fixture/report.md']]) {
       await view.getByRole('link', { name: label, exact: true }).click();
       await expect(dialog).toBeVisible();
-      await expect(dialog.locator('.session-file-preview')).toHaveText('这是文件预览内容');
+      await expect(dialog.locator('.session-file-preview .markdown')).toHaveText('这是文件预览内容');
       assert.deepEqual((await calls()).at(-1), { name: 'session.file.preview', input: { id, path: expected } });
       // Fallback previews must be outside scroll containers and inline Markdown paragraphs.
       assert.equal(await dialog.evaluate(el => !!el.closest('.markdown')), false);
@@ -74,7 +74,7 @@ try {
   const historyLink = history.getByRole('link', { name: '相对文件', exact: true });
   await historyLink.click();
   const preview = page.getByRole('dialog', { name: '报告.md', exact: true });
-  await expect(preview.locator('.session-file-preview')).toHaveText('这是文件预览内容');
+  await expect(preview.locator('.session-file-preview .markdown')).toHaveText('这是文件预览内容');
   assert.deepEqual((await calls()).at(-1), { name: 'session.file.preview', input: { id: 'history', path: 'docs/report.md#L12' } });
   await expect(preview.getByRole('button', { name: '关闭窗口', exact: true })).toBeFocused();
   await page.keyboard.press('Shift+Tab');

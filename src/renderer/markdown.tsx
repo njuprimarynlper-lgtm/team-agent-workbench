@@ -10,8 +10,9 @@ import { isMermaidSource, prepareDiagramMarkdown } from './mermaid-source';
 import { CopyTextButton } from './copy-text-button';
 import { SessionFilesDialog } from './session-files';
 import { markdownLinkTarget, revealMarkdownAnchor } from './markdown-links';
+import { traceErrorHeadlineRule } from '../shared/trace-analysis';
 
-type MarkdownContext = { sessionId?: string; openFile?: (path: string) => void | Promise<void>; conversation?: boolean };
+type MarkdownContext = { sessionId?: string; openFile?: (path: string) => void | Promise<void>; conversation?: boolean; localDocument?: boolean };
 const context = createContext<MarkdownContext>({});
 
 function MarkdownLink({ href, children, node, ...props }: React.ComponentPropsWithoutRef<'a'> & ExtraProps) {
@@ -40,8 +41,9 @@ function MarkdownLink({ href, children, node, ...props }: React.ComponentPropsWi
 }
 
 function MarkdownImage({ src, alt, title }: React.ComponentPropsWithoutRef<'img'>) {
-  const { sessionId } = useContext(context), source = typeof src === 'string' ? src : '';
-  const image = markdownImageSource(source), [attempt, retry] = useState(0);
+  const { sessionId, localDocument } = useContext(context), source = typeof src === 'string' ? src : '';
+  const remoteInFilePreview = localDocument && /^https?:\/\//i.test(source);
+  const image = markdownImageSource(remoteInFilePreview ? '' : source), [attempt, retry] = useState(0);
   const key = JSON.stringify([sessionId, source, attempt]);
   const [loaded, setLoaded] = useState<{ key: string; url?: string; error?: string }>(), [failed, setFailed] = useState<string>();
   useEffect(() => {
@@ -55,7 +57,7 @@ function MarkdownImage({ src, alt, title }: React.ComponentPropsWithoutRef<'img'
   }, [source, sessionId, attempt]);
   const current = loaded?.key === key ? loaded : undefined;
   const url = image.kind === 'direct' ? image.url : current?.url;
-  const error = failed === key ? '图片加载失败，请检查文件或网络后重试' : image.kind === 'unsupported' ? '图片地址为空或不受支持' : image.kind === 'local' && !sessionId ? '请在所属会话中查看本机图片' : current?.error;
+  const error = remoteInFilePreview ? '文件预览未加载网络图片' : failed === key ? '图片加载失败，请检查文件或网络后重试' : image.kind === 'unsupported' ? '图片地址为空或不受支持' : image.kind === 'local' && !sessionId ? '请在所属会话中查看本机图片' : current?.error;
   return <span className="markdown-image-block">{url && !error ? <img key={key} src={url} alt={alt || '图片'} title={title} loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={() => setFailed(key)}/> : <span className="markdown-image-status" role="status"><span>{error ? `无法显示图片：${alt || '附件'}` : `正在加载图片：${alt || '附件'}`}</span>{error && <><small>{error}</small>{image.kind !== 'unsupported' && (image.kind === 'direct' || sessionId) && <button type="button" className="text-button" onClick={() => retry(value => value + 1)}>重试加载图片</button>}</>}</span>}</span>;
 }
 
@@ -64,7 +66,9 @@ function MarkdownPre({ children }: React.ComponentPropsWithoutRef<'pre'>) {
   if (React.isValidElement<{ className?: string; children?: React.ReactNode }>(children)) {
     const { className, children: content } = children.props;
     const language = /\blanguage-([^\s]+)/.exec(className || '')?.[1];
-    if (typeof content === 'string' && isMermaidSource(content, language)) return <MermaidDiagram source={content.replace(/\n$/, '')}/>;
+    if (typeof content === 'string' && isMermaidSource(content, language)) {
+      return <MermaidDiagram source={content.replace(/\n$/, '')} preserveTextSize={content.includes(traceErrorHeadlineRule)}/>;
+    }
     if (conversation && typeof content === 'string') return <section className="markdown-code-block" aria-label={language ? language + ' 代码' : '代码'}><header><span>{language || '代码'}</span><CopyTextButton text={content.replace(/\n$/, '')} label="复制代码" caption/></header><pre>{children}</pre></section>;
   }
   return <pre>{children}</pre>;
@@ -87,10 +91,10 @@ const MarkdownContent = React.memo(function MarkdownContent({ text }: { text: st
     return target.kind === 'unsupported' ? '' : target.value;
   }} components={components}>{prepareDiagramMarkdown(text)}</ReactMarkdown>;
 });
-export function Markdown({ text, openFile, sessionId, conversation }: { text: string } & MarkdownContext) {
+export function Markdown({ text, openFile, sessionId, conversation, localDocument }: { text: string } & MarkdownContext) {
   const [file, setFile] = useState<{ sessionId: string; path: string }>();
   const preview = openFile ?? (sessionId ? (path: string) => setFile({ sessionId, path }) : undefined);
-  return <context.Provider value={{ sessionId, openFile: preview, conversation }}><div className="markdown"><MarkdownContent text={text}/></div>
+  return <context.Provider value={{ sessionId, openFile: preview, conversation, localDocument }}><div className="markdown"><MarkdownContent text={text}/></div>
     {file && file.sessionId === sessionId && createPortal(<SessionFilesDialog key={JSON.stringify(file)} sessionId={file.sessionId} initialPath={file.path} close={() => setFile(undefined)}/>, document.body)}
   </context.Provider>;
 }

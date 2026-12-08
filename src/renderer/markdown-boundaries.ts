@@ -1,5 +1,6 @@
 import type { Root } from 'mdast';
 import type { Plugin } from 'unified';
+import { displayAnnotationText } from '../shared/display-annotations';
 
 // Two CommonMark/GFM edge cases in Chinese prose: bare URLs consume their CJK
 // suffix, and a closing ** after punctuation cannot close before a Han letter.
@@ -79,6 +80,13 @@ export const remarkMarkdownBoundaries: Plugin<[], Root> = function () {
       parsed = processor.parse(source) as Root;
       walk(parsed, node => { if (node.type === 'text' && node.value) node.value = node.value.replaceAll(emphasisJoiner, ''); });
     }
+    // Work on visible prose after reparsing; code and link/image destinations
+    // have their own node types and keep their literal source.
+    walk(parsed, node => {
+      if (node.value && (node.type === 'text' || node.type === 'html')) {
+        node.value = displayAnnotationText(node.value);
+      }
+    });
     if (urlsChanged || emphasis.length) tree.children = parsed.children;
   };
 };

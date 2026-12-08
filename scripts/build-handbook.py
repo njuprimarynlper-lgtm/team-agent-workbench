@@ -158,8 +158,8 @@ def beta_features_page():
   ('beta-close','关闭 Beta 功能','回到顶部“Beta 功能”关闭开关。关闭后隐藏新增引用入口，已加入会话的摘要仍保留；发送前可从输入区参考资料中移除。')]
  sections.extend([
   ('beta-codex-desktop','联动 Codex 桌面版','与 Codex 桌面版同步已正式开放，无需 Beta。新建 Codex 会话默认关闭“与 Codex 桌面版同步”，需要时可手动开启。输入框同步标签会显示“已同步”“未同步”“待连接”等状态。点击标签可展开同步设置，主会话和子会话入口相同。未安装 Codex 桌面版时可关闭同步，使用本机 Codex CLI。已有历史、草稿和排队输入保留；关闭后两端各自继续，再次开启时将工作台记录同步到 Codex 桌面版。若 Codex 桌面版正以普通方式运行，工作台会保存同步请求；仍可继续当前对话，也可关闭同步开关取消请求。稍后保存工作并退出 Codex 桌面版，保持工作台打开；工作台会在会话空闲时同步最新历史并提示完成，不会自动打开 Codex 桌面版窗口。需要时点击“在 Codex 桌面版中打开”，两端轮流发送并沿用同一执行上下文。当前仅支持本机网络。'),
-  ('beta-cursor-native','联动 Cursor 桌面版','开启“Cursor 桌面版联动”，从“接入 Cursor 会话”选择“桌面版会话”。保留 Cursor 桌面版普通 IDE 窗口；需要返回对应聊天时点击“在 Cursor 桌面版中打开”。后续消息等待前一轮结束，模型、模式和权限在两端同步，工具和授权在 Cursor 桌面版中处理。独立 Agents 窗口暂不关联。')])
- body='<p class="read-first">从用户版顶部的“Beta 功能”分别开启跨会话引用和 Cursor 桌面版联动；Codex 桌面版同步已正式开放，不受 Beta 开关控制。开关按当前成员账号保存在本机。</p>'
+  ('beta-cursor-native','已有 Cursor 会话','当前版本暂时隐藏 Cursor 的新接入入口和 Beta 开关。已有 Cursor 会话和设置保留，可从工作台的会话列表查看原记录。')])
+ body='<p class="read-first">从用户版顶部的“Beta 功能”可开启跨会话引用。Codex 桌面版同步已正式开放，不受 Beta 开关控制。开关按当前成员账号保存在本机。</p>'
  body+=''.join(heading(identifier,name)+'<p>'+html.escape(description)+'</p>' for identifier,name,description in sections)
  return {'id':'beta-features','title':title,'group':GROUPS['beta-features'],'html':body,
          'headings':[{'id':identifier,'title':name,'level':'h2'} for identifier,name,_ in sections],

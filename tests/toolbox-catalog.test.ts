@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { ToolboxCatalog } from '../src/core/toolbox-catalog';
+import { readToolboxPackageSkill, stageToolboxPackage } from '../src/core/toolbox-package';
 
 async function fixture(t: TestContext) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workbench-toolbox-'));
@@ -104,4 +105,59 @@ test('manifest imports MCP and Skill together, rejects escaping paths, and updat
   assert.equal(updated.name, '新版核查');
   await catalog.remove(card.id);
   assert.deepEqual(await catalog.list(), []);
+});
+
+async function packageFixture(root: string, id: string, content: string, mcpServers: {id: string; url: string}[] = []) {
+  const directory = path.join(root, id);
+  const skill = path.join(directory, 'skills', 'radio-review');
+  const manifest = path.join(directory, 'toolbox.json');
+  const fields = { schemaVersion: 2, id, name: '无线核查', version: '1.0.0', mcpServers };
+  await fs.mkdir(path.join(skill, 'references'), { recursive: true });
+  await fs.writeFile(manifest, JSON.stringify(fields));
+  await fs.writeFile(path.join(skill, 'SKILL.md'), '---\nname: radio-review\ndescription: 核查小区。\n---\n' + content);
+  await fs.writeFile(path.join(skill, 'references', 'input.txt'), content);
+  return { directory, skill, manifest, fields };
+}
+
+test('isolated packages discover bundled skills and MCP endpoints without declaring methods, and stage separate same-name skills', async t => {
+  const { root, catalog, url, calls } = await fixture(t);
+  const first = await packageFixture(root, 'example.first', 'first', [{ id: 'kpi', url }]);
+  const second = await packageFixture(root, 'example.second', 'second');
+  for (const [source, expected] of [[first, 'first'], [second, 'second']] as const) {
+    const card = await catalog.importManifest(source.manifest);
+    assert.deepEqual(card.entries.map(entry => [entry.id, entry.type, 'isolated' in entry && entry.isolated]), [['radio-review', 'skill', true]]);
+    assert(!JSON.stringify(card).includes(source.directory));
+    assert(!JSON.stringify(card).includes(url));
+    await assert.rejects(catalog.skill(card.id, 'radio-review'), /独立运行/);
+    const reopened = new ToolboxCatalog(root);
+    const selected = await reopened.isolatedSkill(card.id, 'radio-review');
+    assert.deepEqual(selected.mcpServers, source.fields.mcpServers);
+    const staged = path.join(root, 'run-' + expected);
+    await stageToolboxPackage(selected.packageRoot, staged);
+    const skill = await readToolboxPackageSkill(staged, selected.skill.name);
+    assert.equal(await fs.readFile(path.join(skill.directory, 'references', 'input.txt'), 'utf8'), expected);
+  }
+  assert.equal(calls.length, 0);
+  const edited = { ...first.fields, mcpServers: [{ id: 'kpi', url: url + '/new' }] };
+  await fs.writeFile(first.manifest, JSON.stringify(edited));
+  await assert.rejects(catalog.isolatedSkill(first.fields.id, 'radio-review'), /清单已变化/);
+  assert.match((await catalog.refresh(first.fields.id)).entries[0].error!, /清单已变化/);
+  await assert.rejects(catalog.importManifest(first.manifest), /提高版本号/);
+  await fs.writeFile(first.manifest, JSON.stringify({ ...edited, version: '1.0.1' }));
+  assert.equal((await catalog.importManifest(first.manifest)).version, '1.0.1');
+  assert.deepEqual((await catalog.isolatedSkill(first.fields.id, 'radio-review')).mcpServers, edited.mcpServers);
+});
+
+test('isolated packages reject junctions on import and when taking the run snapshot', async t => {
+  const { root, catalog } = await fixture(t);
+  const bundled = await packageFixture(root, 'example.link', 'fixture');
+  const outside = path.join(root, 'outside');
+  await fs.mkdir(outside);
+  await fs.writeFile(path.join(outside, 'secret.txt'), 'do not copy');
+  const card = await catalog.importManifest(bundled.manifest);
+  const selected = await catalog.isolatedSkill(card.id, 'radio-review');
+  await fs.symlink(outside, path.join(bundled.skill, 'external'), process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(catalog.importManifest(bundled.manifest), /符号链接/);
+  await assert.rejects(stageToolboxPackage(selected.packageRoot, path.join(root, 'run-link')), /符号链接/);
+  await assert.rejects(stageToolboxPackage(selected.packageRoot, path.join(bundled.directory, 'recursive-copy')), /运行目录.*之外/);
 });

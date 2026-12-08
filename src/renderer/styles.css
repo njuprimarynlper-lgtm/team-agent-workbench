@@ -169,6 +169,8 @@
 .session-file-path { display: block; overflow-wrap: anywhere; padding: 10px; background: #f2f6f3; border-radius: 6px; font-size: 12px; }
 .session-file-actions { margin: 12px 0; flex-wrap: wrap; }
 .session-file-preview { max-height: 52vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: #f7f9f8; border: 1px solid #e1e8e3; border-radius: 8px; padding: 16px; font-size: 12px; line-height: 1.7; }
+.session-file-markdown { max-height: none; white-space: normal; }
+.session-file-markdown > details > pre { max-height: 40vh; overflow: auto; white-space: pre-wrap; }
 .session-file-image { display: block; max-width: 100%; max-height: 55vh; object-fit: contain; }
 .session-file-list { display: flex; flex-direction: column; gap: 9px; }
 .session-file-entry { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; text-align: left; background: #f8faf8; border: 1px solid #e1e8e3; border-radius: 8px; padding: 14px; }

@@ -29,7 +29,7 @@ try {
   await expect(page.getByLabel('CLI 执行权限')).toContainText('不会请求批准，受限操作可能无法完成');
   await expect(page.getByLabel('权限模式').locator('option')).toHaveText(['沿用 Codex 设置', '请求批准', '帮我批准', '完全访问']);
   await page.getByLabel('权限模式').selectOption('review');
-  await expect(page.getByLabel('Codex 登录状态').getByText('fake@example.com')).toBeVisible();
+  await expect(page.getByLabel('Codex 登录状态').getByText(/^(已登录|已保存登录)$/)).toBeVisible();
   await page.screenshot({ path: path.join(artifacts, 'permissions-create.png') });
   await page.getByRole('button', { name: '创建会话', exact: true }).click();
   await expect(page.getByRole('heading', { name: '新建工作会话', exact: true })).toHaveCount(0);
@@ -106,27 +106,33 @@ try {
   await page.screenshot({ path: path.join(artifacts, 'permissions-auto-review.png') });
   await page.locator('.approval').getByRole('button', { name: '拒绝', exact: true }).click();
   await expect.poll(async () => (await snap()).sessions.find(s => s.id === first.id).status).toBe('idle');
-  // Cursor configuration changes are explicit and limited to isolated test paths.
+  // Cursor is hidden for new sessions. Seed an old-style session through IPC to exercise legacy permissions.
   await page.setViewportSize({ width: 1520, height: 980 });
   await page.getByRole('button', { name: '新建会话', exact: true }).click();
-  await page.getByLabel('权限模式').selectOption('auto');
-  await page.getByRole('button', { name: 'Cursor', exact: true }).click();
-  await expect(page.getByLabel('权限模式')).toHaveValue('inherit');
-  await expect(page.getByLabel('权限模式').locator('option[value="auto"]')).toHaveJSProperty('disabled', true);
-  await expect(page.getByLabel('权限模式').locator('option')).toHaveText(['沿用 Cursor 设置', 'Allowlist（白名单）', 'Auto-review（自动审查）（当前接入方式暂不支持）', 'Run Everything（全部运行）']);
-  await page.getByLabel('权限模式').selectOption('review');
-  await page.getByText('配置 Cursor Allowlist', { exact: true }).click();
-  await expect(page.getByLabel('CLI 执行权限')).toContainText('会影响使用同一配置的其他 Cursor CLI 会话');
+  const create = page.getByRole('dialog', { name: '新建工作会话', exact: true });
+  await expect(create.getByRole('button', { name: 'Cursor', exact: true })).toHaveCount(0);
+  await expect(create.getByRole('button', { name: 'Codex · GPT', exact: true })).toBeVisible();
+  await expect(create.getByRole('button', { name: 'Claude Code', exact: true })).toBeVisible();
+  await create.getByRole('button', { name: '关闭窗口', exact: true }).click();
+  const legacy = { provider: 'cursor', cwd: data, projectId: offlineProjectId };
+  await assert.rejects(call('session.create', { ...legacy, permissionMode: 'auto' }), /不支持切换 Auto-review/);
+  const cursor = await call('session.create', legacy);
+  const cursorRow = page.locator(`.session-row[data-session-id="${cursor.id}"]`);
+  await cursorRow.click();
+  await expect(cursorRow).toHaveClass(/selected/);
+  await page.getByLabel('当前执行权限').click();
+  const legacyChooser = page.getByRole('dialog', { name: '执行权限', exact: true });
+  await expect(legacyChooser.getByRole('button', { name: '沿用 Cursor 设置', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(legacyChooser.getByRole('button', { name: 'Auto-review（自动审查）', exact: true })).toBeDisabled();
+  await legacyChooser.getByText('配置 Cursor Allowlist', { exact: true }).click();
+  await expect(legacyChooser).toContainText('会影响使用同一配置的其他 Cursor CLI 会话');
   assert.equal(JSON.parse(await fs.readFile(globalFile, 'utf8')).approvalMode, 'unrestricted');
-  await page.getByRole('button', { name: '应用 Cursor Allowlist 配置', exact: true }).click();
+  await legacyChooser.getByRole('button', { name: '应用 Cursor Allowlist 配置', exact: true }).click();
   await expect.poll(async () => JSON.parse(await fs.readFile(globalFile, 'utf8')).approvalMode).toBe('allowlist');
   const configured = JSON.parse(await fs.readFile(globalFile, 'utf8')); assert.deepEqual(configured.permissions.allow, []); assert.deepEqual(configured.permissions.deny, ['Read(.env)']); assert.equal(configured.auth.token, 'PRIVATE');
-  await expect(page.getByLabel('Cursor 登录状态').getByText('fake@example.com')).toBeVisible();
   await page.screenshot({ path: path.join(artifacts, 'permissions-cursor.png') });
-  await page.getByRole('button', { name: '创建会话', exact: true }).click();
-  const cursor = (await snap()).sessions.find(s => s.provider === 'cursor'); assert.equal(cursor.permissionMode, 'review');
-  await expect(page.getByRole('heading', { name: '新建工作会话', exact: true })).toHaveCount(0);
-  await expect(page.locator(`.session-row[data-session-id="${cursor.id}"]`)).toHaveClass(/selected/);
+  await legacyChooser.getByRole('button', { name: 'Allowlist（白名单）', exact: true }).click();
+  await expect.poll(async () => (await snap()).sessions.find(s => s.id === cursor.id).permissionMode).toBe('review');
   await send('Cursor 人工审批');
   await expect(page.locator('.approval')).toContainText('Cursor 请求执行命令');
   await assert.rejects(call('provider.cursorReview', { cwd: data, projectId: offlineProjectId }), /先停止/);
@@ -146,6 +152,6 @@ try {
   await page.getByRole('button', { name: '关闭选项', exact: true }).click();
   await page.screenshot({ path: path.join(artifacts, 'permissions-readonly.png') });
   assert.deepEqual(errors, []);
-  console.log('Permission UI passed: provider-native labels, Codex ask/auto/full presets, custom readonly restriction, auto-review residual human approval, Cursor ACP unavailable option and provider switch, background approvals, change/resume without replay or lost identity, stale rejection, isolated Cursor config preservation, compact layout.');
+  console.log('Permission UI passed: provider-native labels, Codex ask/auto/full presets, custom readonly restriction, auto-review residual human approval, visible provider choices, legacy Cursor ACP restrictions and configuration preservation, background approvals, change/resume without replay or lost identity, stale rejection, compact layout.');
 } catch (e) { await (await app.firstWindow()).screenshot({ path: path.join(artifacts, 'permissions-failed.png') }).catch(() => {}); throw e; }
 finally { await app.close(); }

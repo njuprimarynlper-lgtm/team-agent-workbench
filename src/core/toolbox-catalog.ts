@@ -3,13 +3,17 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { Worker } from 'node:worker_threads';
 import { runtimeAssets } from '../shared/runtime-assets';
-import { toolboxManifestSchema, type ToolboxCard, type ToolboxEntry, type ToolboxRun } from '../shared/toolbox';
+import { toolboxManifestSchema, type ToolboxCard, type ToolboxEntry, type ToolboxPackageMcpServer, type ToolboxRun } from '../shared/toolbox';
 import { callToolboxMcpTool, listToolboxMcpTools, normalizeToolboxMcpUrl, ToolboxMcpError, type ToolboxMcpTool } from './toolbox-mcp';
+import { discoverToolboxPackageSkills, readToolboxPackageSkill, verifyToolboxPackageRoot } from './toolbox-package';
 import { readToolboxSkill } from './toolbox-skill';
 import { atomicJson } from './store';
 
 type StoredEntry = ToolboxEntry & { directory?: string };
-type StoredCard = Omit<ToolboxCard, 'entries'> & { source: 'manifest' | 'mcp' | 'skill'; entries: StoredEntry[] };
+type StoredCard = Omit<ToolboxCard, 'entries'> & {
+  source: 'manifest' | 'mcp' | 'skill'; entries: StoredEntry[];
+  packageRoot?: string; mcpServers?: ToolboxPackageMcpServer[];
+};
 type State = { cards: StoredCard[]; runs: ToolboxRun[] };
 type Probe = { tools: ToolboxMcpTool[]; error?: string };
 
@@ -20,7 +24,7 @@ const maxInputBytes = 64 * 1024;
 const interrupted = '工作台退出前未确认服务端结果，请核对后再决定是否重试。';
 const label = (value: string) => value.trim().slice(0, 120);
 const localId = (kind: string, value: string) => kind + '.' + createHash('sha256').update(value).digest('hex').slice(0, 24);
-const publicCard = ({ source, entries, ...fields }: StoredCard): ToolboxCard =>
+const publicCard = ({ source, packageRoot, mcpServers, entries, ...fields }: StoredCard): ToolboxCard =>
   ({ ...fields, entries: entries.map(({ directory, ...entry }) => entry) });
 const message = (error: unknown) => (error instanceof Error ? error.message : '工具操作未完成').slice(0, 400);
 const sameToolRun = (run: ToolboxRun, input: {cardId: string; entryId: string}) =>
@@ -72,6 +76,19 @@ async function readManifest(file: string) {
   const raw = await fs.readFile(file, 'utf8');
   if (Buffer.byteLength(raw) > maxInputBytes) throw Error('工具清单超过 64 KiB');
   return toolboxManifestSchema.parse(JSON.parse(raw.replace(/^\uFEFF/, '')));
+}
+
+const normalizeServers = (servers: ToolboxPackageMcpServer[]) => servers.map(server => ({ ...server, url: normalizeToolboxMcpUrl(server.url) }));
+
+async function verifyPackageManifest(card: StoredCard) {
+  const root = card.packageRoot!;
+  await verifyToolboxPackageRoot(root);
+  const manifest = await readManifest(path.join(root, 'toolbox.json'));
+  if (manifest.schemaVersion !== 2 || manifest.id !== card.id || manifest.version !== card.version
+    || manifest.name !== card.name || manifest.description !== card.description
+    || JSON.stringify(normalizeServers(manifest.mcpServers)) !== JSON.stringify(card.mcpServers)) {
+    throw Error('工具包清单已变化，请重新导入后再运行');
+  }
 }
 
 function isSubdirectory(root: string, directory: string) {
@@ -131,6 +148,14 @@ export class ToolboxCatalog {
   async importManifest(file: string) {
     const manifest = await readManifest(file);
     const root = await fs.realpath(path.dirname(file));
+    const { id, version, name, description } = manifest;
+    if (manifest.schemaVersion === 2) {
+      if (path.basename(file) !== 'toolbox.json' && process.platform !== 'win32') throw Error('工具包清单文件应命名为 toolbox.json');
+      const mcpServers = normalizeServers(manifest.mcpServers);
+      const skills = await discoverToolboxPackageSkills(root);
+      const entries: StoredEntry[] = skills.map(skill => ({ id: skill.name, label: skill.name, requires: [], type: 'skill', isolated: true, ...skill }));
+      return this.put({ id, version, name, description, source: 'manifest', entries, packageRoot: root, mcpServers });
+    }
     const entries: StoredEntry[] = [];
     for (const entry of manifest.entries) {
       if (entry.type === 'mcp') {
@@ -143,7 +168,6 @@ export class ToolboxCatalog {
         entries.push({ id: entry.id, label: entry.label, requires: entry.requires, type: 'skill', ...skill });
       }
     }
-    const { id, version, name, description } = manifest;
     return this.put(await this.inspect({ id, version, name, description, source: 'manifest', entries }));
   }
   private async put(card: StoredCard) {
@@ -160,9 +184,10 @@ export class ToolboxCatalog {
           if (order < 0) throw Error('工具箱中已有较新的版本');
           const definition = (value: StoredCard) => JSON.stringify({
             id: value.id, name: value.name, description: value.description,
+            packageRoot: value.packageRoot, mcpServers: value.mcpServers,
             entries: value.entries.map(entry => entry.type === 'mcp'
               ? [entry.id, entry.type, entry.label, entry.url, entry.tool]
-              : [entry.id, entry.type, entry.label, entry.name, entry.directory, entry.requires]),
+              : [entry.id, entry.type, entry.label, entry.name, entry.directory, entry.requires, entry.isolated]),
           });
           if (!order && definition(card) !== definition(prior)) throw Error('同版本清单已登记，请提高版本号再更新');
         }
@@ -172,12 +197,16 @@ export class ToolboxCatalog {
     });
   }
   private async inspect(card: StoredCard): Promise<StoredCard> {
+    const packageError = card.packageRoot ? await verifyPackageManifest(card).then(() => undefined, message) : undefined;
     const probes = new Map<string, Promise<Probe>>();
     const signal = AbortSignal.timeout(12_000);
     const entries = await Promise.all(card.entries.map(async entry => {
       if (entry.type === 'skill') {
         try {
-          const current = await readToolboxSkill(entry.directory!);
+          if (packageError) throw Error(packageError);
+          const current = entry.isolated
+            ? await readToolboxPackageSkill(card.packageRoot!, entry.name)
+            : await readToolboxSkill(entry.directory!);
           if (current.name !== entry.name || current.directory !== entry.directory) throw Error('Skill 文件已移动或名称已变化，请重新导入');
           return { ...entry, description: current.description, error: undefined };
         } catch (error) { return { ...entry, error: message(error) }; }
@@ -208,8 +237,17 @@ export class ToolboxCatalog {
     const card = (await this.read()).cards.find(card => card.id === cardId);
     const entry = card?.entries.find(entry => entry.id === entryId);
     if (!card || entry?.type !== 'skill' || !entry.directory) throw Error('此 Skill 已移除');
+    if (entry.isolated) throw Error('工具包 Skill 请从工具箱独立运行');
     const requiredMcp = card.entries.flatMap(value => value.type === 'mcp' && entry.requires.includes(value.id) ? [{ url: value.url, tool: value.tool }] : []);
     return { skill: { name: entry.name, description: entry.description, directory: entry.directory }, requiredMcp };
+  }
+  async isolatedSkill(cardId: string, entryId: string) {
+    const card = (await this.read()).cards.find(card => card.id === cardId);
+    const entry = card?.entries.find(entry => entry.id === entryId);
+    if (!card?.packageRoot || entry?.type !== 'skill' || !entry.isolated) throw Error('此独立工具已移除');
+    await verifyPackageManifest(card);
+    const skill = await readToolboxPackageSkill(card.packageRoot, entry.name);
+    return { packageRoot: card.packageRoot, label: card.entries.length === 1 ? card.name : `${card.name} · ${entry.label}`, skill, mcpServers: card.mcpServers ?? [] };
   }
   cancel(requestId: string) {
     const controller = this.running.get(requestId);

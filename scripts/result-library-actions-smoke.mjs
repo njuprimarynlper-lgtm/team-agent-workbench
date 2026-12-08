@@ -27,6 +27,11 @@ try {
   await expect(foreign().locator('.result-card-title-toggle')).toHaveText('我的团队称呼');
   if ((await page.evaluate(() => window.fixture.team[0].title)) !== '团队评测结论') throw Error('Alias changed public title');
   await page.getByRole('button', { name: '切换管理员', exact: true }).click();
+  await page.getByRole('button', { name: '合并整理', exact: true }).click();
+  const teamMerge = page.getByLabel('合并使用的模型环境', { exact: true });
+  await expect(teamMerge.locator('option')).toHaveText(['codex 测试会话 · Codex', 'claude 测试会话 · Claude Code']);
+  await expect(teamMerge).toHaveValue('codex');
+  await page.getByRole('button', { name: '退出多选', exact: true }).click();
   await expect(foreign().getByRole('button', { name: '编辑', exact: true })).toHaveCount(0);
   await expect(foreign().getByRole('button', { name: /删除团队成果/ })).toBeVisible();
   await more(foreign(), '更改团队路径');
@@ -38,6 +43,14 @@ try {
   await page.locator('.project-results-page').screenshot({ path: path.join(out, 'admin.png') });
   await page.getByRole('button', { name: '切换成员', exact: true }).click();
   await page.getByRole('tab', { name: '个人', exact: true }).click();
+  const mergeSelection = page.getByLabel('选择成果：当前层结论', { exact: true });
+  await mergeSelection.check();
+  await page.getByRole('button', { name: '处理选中的 1 条成果', exact: true }).click();
+  const personalMerge = page.getByLabel('用于处理成果的会话', { exact: true });
+  await expect(personalMerge.locator('option')).toHaveText(['codex 测试会话 · Codex', 'claude 测试会话 · Claude Code']);
+  await expect(personalMerge).toHaveValue('codex');
+  await page.getByRole('button', { name: '返回选择', exact: true }).click();
+  await mergeSelection.uncheck();
   await expect(current().getByRole('button', { name: '编辑', exact: true })).toBeVisible();
   await expect(current().getByRole('button', { name: /移入历史/ })).toBeHidden();
   await current().getByRole('button', { name: /修改本地别名/ }).click();

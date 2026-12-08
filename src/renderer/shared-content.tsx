@@ -1,6 +1,7 @@
 import { collaborationFailure } from './collaboration-failure';
 import { uiErrorMessage } from '../shared/user-failure';
 import { ErrorLogLink } from './error-notice';
+import { isVisibleAgentProvider, visibleAgentLabels } from '../shared/visible-agents';
 import { supportsSessionResults } from '../shared/session-results';
 import { ResultDirectorySidebar, useResultDirectories, useResultDestination, moveResultDestinations } from './result-directories';
 import { resultDirectoryLabel, resultItemFolder, resultDirectoryPath } from '../shared/result-directories';
@@ -103,7 +104,9 @@ export function SharedContentLibrary({ project, username, admin, aliases, aliasS
     finally { if (scope === contentScope.current) setSavingId(''); }
   };
 
-  useEffect(() => { if (!mergeSessions.some(session => session.id === mergeSessionId)) setMergeSessionId(mergeSessions[0]?.id || ''); }, [mergeSessionId, mergeSessions]);
+  const mergeChoices = React.useMemo(() => mergeSessions.flatMap(session => isVisibleAgentProvider(session.provider)
+    ? [{ id: session.id, label: `${session.title} · ${visibleAgentLabels[session.provider]}${session.model ? ' · ' + session.model : ''}` }] : []), [mergeSessions]);
+  const currentMergeSessionId = mergeChoices.some(choice => choice.id === mergeSessionId) ? mergeSessionId : mergeChoices[0]?.id || '';
   useEffect(() => { setSelectingDelete(false); setDeleteSelection([]); setPendingDeleteMany([]); }, [project.id, username, admin, resultId]);
   const item = items.find(i => i.id === (resultId || selected)) || history.find(i => i.id === (resultId || selected));
   const open = (value: SharedContent) => { editingSnapshot.current = undefined; setSelected(value.id); setRevealedId(current => current === value.id ? current : ''); setEditing(false); setTitle(value.title); setBody(value.description); setRepo(value.repoUrl || ''); setEditCategory(resultCategory(value) || 'exploration'); setEditStatus(effectiveResultStatus(value)); setEditOwner(value.resultOwner || ''); };
@@ -158,8 +161,8 @@ export function SharedContentLibrary({ project, username, admin, aliases, aliasS
     finally { setBusy(false); }
   };
   const startMerge = async () => {
-    if (visibleMergeSelection.length < 2 || !mergeSessionId) return; setBusy(true); setError('');
-    try { const draft = await window.workbench.call<Draft>('content.merge.prepare', { projectId: project.id, sessionId: mergeSessionId, sourceIds: visibleMergeSelection }); mergeStarted(draft); }
+    if (visibleMergeSelection.length < 2 || !currentMergeSessionId) return; setBusy(true); setError('');
+    try { const draft = await window.workbench.call<Draft>('content.merge.prepare', { projectId: project.id, sessionId: currentMergeSessionId, sourceIds: visibleMergeSelection }); mergeStarted(draft); }
     catch (e: any) { setError(uiErrorMessage(e, { domain: 'central', operation: '操作团队成果' })); }
     finally { setBusy(false); }
   };
@@ -291,7 +294,7 @@ export function SharedContentLibrary({ project, username, admin, aliases, aliasS
     {backgroundRefreshing && hasCache && <p className="muted small" role="status">正在更新团队信息，当前内容可继续查看和操作。</p>}
     {refreshWarning && <p className="muted small" role="status">{refreshWarning}</p>}
     {error && !pendingDelete && !pendingDeleteMany.length && <div className="inline-error" role="alert">{error} <ErrorLogLink message={error}/>{checkWriteButton}</div>}
-    {admin && !resultId && selectingMerge && <section className="semantic-merge-bar" aria-label="语义合并设置"><div><b>已选择 {visibleMergeSelection.length} 条文字成果</b><small>至少选择 2 条同类成果；待办只合并同一事项的重复记录。</small></div>{mergeSessions.length ? <label>使用模型环境<select aria-label="合并使用的模型环境" value={mergeSessionId} onChange={e => setMergeSessionId(e.target.value)}>{mergeSessions.map(session => <option value={session.id} key={session.id}>{session.title} · {session.provider === 'codex' ? 'Codex' : session.provider === 'claude' ? 'Claude Code' : 'Cursor'}{session.model ? ' · ' + session.model : ''}</option>)}</select></label> : <p className="inline-error">请先为此项目创建一个工作会话，用于提供已登录的 AI 模型环境。</p>}<button className="primary" disabled={busy || visibleMergeSelection.length < 2 || !mergeSessionId} onClick={() => void startMerge()}>{busy ? '正在启动…' : `开始语义合并${visibleMergeSelection.length ? `（${visibleMergeSelection.length} 条）` : ''}`}</button></section>}
+    {admin && !resultId && selectingMerge && <section className="semantic-merge-bar" aria-label="语义合并设置"><div><b>已选择 {visibleMergeSelection.length} 条文字成果</b><small>至少选择 2 条同类成果；待办只合并同一事项的重复记录。</small></div>{mergeChoices.length ? <label>使用模型环境<select aria-label="合并使用的模型环境" value={currentMergeSessionId} onChange={e => setMergeSessionId(e.target.value)}>{mergeChoices.map(choice => <option value={choice.id} key={choice.id}>{choice.label}</option>)}</select></label> : <p className="inline-error">请先为此项目创建一个工作会话，用于提供已登录的 AI 模型环境。</p>}<button className="primary" disabled={busy || visibleMergeSelection.length < 2 || !currentMergeSessionId} onClick={() => void startMerge()}>{busy ? '正在启动…' : `开始语义合并${visibleMergeSelection.length ? `（${visibleMergeSelection.length} 条）` : ''}`}</button></section>}
     {selectingDelete && !resultId && <section className="semantic-merge-bar" aria-label="团队成果批量删除设置"><label className="check-row"><input type="checkbox" aria-label="全选当前可删除的团队成果" disabled={busy || !deletion.eligible.length} checked={!!deletion.eligible.length && deletion.selected.length === Math.min(100, deletion.eligible.length)} onChange={event => setDeleteSelection(event.target.checked ? deletion.eligible.slice(0, 100).map(item => item.id) : [])}/><span>全选当前可删除项（最多 100 项）</span></label><span>已选择 {deletion.selected.length} 项；切换目录、筛选或刷新后会清空选择</span>{!showHistory && <button className="secondary" disabled={busy || !deletion.selected.length} onClick={() => void move(deletion.selected)}>更改团队路径</button>}<button className="primary danger" disabled={busy || !deletion.selected.length} onClick={() => { setError(''); setPendingDeleteMany(structuredClone(deletion.selected)); }}>删除选中的 {deletion.selected.length} 项</button></section>}
     {resultId && activity && activityChanged && <ActivityResultActions event={activity} item={item && !history.includes(item) ? item : undefined} disabled={busy || editing || attachBusy} changed={async () => { await activityChanged(); await load(); }} notice={notice}/>}
     {resultId ? <div className="content-library single-content-result"><section className="content-detail">
